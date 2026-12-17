@@ -7,6 +7,11 @@
 #include <QMimeData>
 #include <QtEndian>
 
+#include <freerdp/channels/cliprdr.h>
+#include <winpr/clipboard.h>
+#include <winpr/shell.h>
+
+#include <cstdlib>
 #include <cstring>
 
 namespace
@@ -17,6 +22,43 @@ constexpr quint32 cfDib = 8;
 // Nothing larger is taken from either side: a picture this size is
 // already well past anything worth pasting.
 constexpr qsizetype maxBytes = 256 * 1024 * 1024;
+// The list of files has no fixed number: each side picks one and says it
+// by name.
+constexpr quint32 ownFilesFormat = 0xC0F1;
+char filesFormatName[] = "FileGroupDescriptorW";
+// On what this client puts on the desktop's clipboard, so it is not offered
+// back to the Windows it came from. Another machine's client does take it.
+const QString ownMark = QStringLiteral("application/x-lsw-clipboard");
+
+QByteArray ownMarkValue()
+{
+    return QByteArray::number(QCoreApplication::applicationPid());
+}
+
+struct SystemClipboard
+{
+    wClipboard *clip = ClipboardCreate();
+    ~SystemClipboard() { ClipboardDestroy(clip); }
+    // data in one format, as another; empty when it cannot be turned into it.
+    QByteArray convert(const char *from, const QByteArray &data, const char *to)
+    {
+        const UINT32 source = ClipboardRegisterFormat(clip, from);
+        const UINT32 target = ClipboardRegisterFormat(clip, to);
+        UINT32 size = 0;
+        if (!source || !target || !ClipboardSetData(clip, source, data.constData(), UINT32(data.size()))) {
+            return {};
+        }
+        void *out = ClipboardGetData(clip, target, &size);
+        const QByteArray result = out ? QByteArray(static_cast<const char *>(out), qsizetype(size)) : QByteArray();
+        std::free(out);
+        return result;
+    }
+};
+
+bool debugging()
+{
+    return qEnvironmentVariableIsSet("LSW_DEBUG");
+}
 
 QString fromWindowsText(const QByteArray &data)
 {
@@ -95,6 +137,7 @@ QByteArray toDib(const QImage &source)
 Clipboard::Clipboard(QObject *parent)
     : QObject(parent)
 {
+    m_worker.setMaxThreadCount(1);
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
         if (!m_settingOwn) {
             announce();
@@ -102,12 +145,31 @@ Clipboard::Clipboard(QObject *parent)
     });
 }
 
+Clipboard::~Clipboard()
+{
+    m_worker.waitForDone();
+    if (m_files) {
+        cliprdr_file_context_free(m_files);
+    }
+}
+
 void Clipboard::attach(CliprdrClientContext *context)
 {
     std::lock_guard lock(m_lock);
+    if (!m_files) {
+        m_files = cliprdr_file_context_new(this);
+        if (!m_files || !cliprdr_file_context_set_locally_available(m_files, TRUE)) {
+            qWarning("lsw-client: copy and paste is off: no folder for copied files could be made");
+            return;
+        }
+    }
+    // Takes context->custom for itself; self() finds the way back.
+    if (!cliprdr_file_context_init(m_files, context)) {
+        qWarning("lsw-client: copy and paste is off: the file clipboard did not start");
+        return;
+    }
     m_context = context;
     m_ready = false;
-    context->custom = this;
     context->MonitorReady = monitorReady;
     context->ServerCapabilities = serverCapabilities;
     context->ServerFormatList = serverFormatList;
@@ -118,22 +180,37 @@ void Clipboard::attach(CliprdrClientContext *context)
 
 void Clipboard::detach(CliprdrClientContext *context)
 {
-    std::lock_guard lock(m_lock);
-    if (m_context == context) {
+    {
+        std::lock_guard lock(m_lock);
+        if (m_context != context) {
+            return;
+        }
         m_context = nullptr;
         m_ready = false;
     }
-    context->custom = nullptr;
+    {
+        std::lock_guard lock(m_filesLock);
+        cliprdr_file_context_uninit(m_files, context);
+    }
+    QMetaObject::invokeMethod(this, &Clipboard::dropWindowsFiles, Qt::QueuedConnection);
+}
+
+namespace
+{
+Clipboard *self(CliprdrClientContext *context)
+{
+    return static_cast<Clipboard *>(cliprdr_file_context_get_context(static_cast<CliprdrFileContext *>(context->custom)));
+}
 }
 
 UINT Clipboard::monitorReady(CliprdrClientContext *context, const CLIPRDR_MONITOR_READY *)
 {
-    auto *self = static_cast<Clipboard *>(context->custom);
+    auto *self = ::self(context);
     CLIPRDR_GENERAL_CAPABILITY_SET general = {};
     general.capabilitySetType = CB_CAPSTYPE_GENERAL;
     general.capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN;
     general.version = CB_CAPS_VERSION_2;
-    general.generalFlags = CB_USE_LONG_FORMAT_NAMES;
+    general.generalFlags = CB_USE_LONG_FORMAT_NAMES | cliprdr_file_context_current_flags(self->m_files);
     CLIPRDR_CAPABILITIES caps = {};
     caps.cCapabilitiesSets = 1;
     caps.capabilitySets = reinterpret_cast<CLIPRDR_CAPABILITY_SET *>(&general);
@@ -151,33 +228,53 @@ UINT Clipboard::monitorReady(CliprdrClientContext *context, const CLIPRDR_MONITO
     return CHANNEL_RC_OK;
 }
 
-UINT Clipboard::serverCapabilities(CliprdrClientContext *, const CLIPRDR_CAPABILITIES *)
+UINT Clipboard::serverCapabilities(CliprdrClientContext *context, const CLIPRDR_CAPABILITIES *caps)
 {
+    // What Windows can do with files, which decides what is asked of it.
+    UINT32 flags = 0;
+    const auto *at = reinterpret_cast<const BYTE *>(caps->capabilitySets);
+    for (UINT32 i = 0; i < caps->cCapabilitiesSets; ++i) {
+        const auto *set = reinterpret_cast<const CLIPRDR_CAPABILITY_SET *>(at);
+        if (set->capabilitySetType == CB_CAPSTYPE_GENERAL) {
+            flags = reinterpret_cast<const CLIPRDR_GENERAL_CAPABILITY_SET *>(set)->generalFlags;
+        }
+        at += set->capabilitySetLength;
+    }
+    (void)cliprdr_file_context_remote_set_flags(self(context)->m_files, flags);
     return CHANNEL_RC_OK;
 }
 
 UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FORMAT_LIST *list)
 {
-    auto *self = static_cast<Clipboard *>(context->custom);
+    auto *self = ::self(context);
+    // The files Windows offered before are gone, whatever this list holds.
+    const bool filesWork = cliprdr_file_context_notify_new_server_format_list(self->m_files) == CHANNEL_RC_OK
+        && cliprdr_file_context_has_local_support(self->m_files);
+    quint32 files = 0;
     bool text = false;
     bool image = false;
     for (UINT32 i = 0; i < list->numFormats; ++i) {
         text |= list->formats[i].formatId == cfUnicodeText;
         image |= list->formats[i].formatId == cfDib;
+        if (filesWork && list->formats[i].formatName && std::strcmp(list->formats[i].formatName, filesFormatName) == 0) {
+            files = list->formats[i].formatId;
+        }
     }
     CLIPRDR_FORMAT_LIST_RESPONSE response = {};
     response.common.msgFlags = CB_RESPONSE_OK;
     const UINT rc = context->ClientFormatListResponse(context, &response);
-    if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
-        qInfo("clipboard: Windows offers text %d, picture %d", text, image);
+    if (debugging()) {
+        qInfo("clipboard: Windows offers text %d, picture %d, files %d", text, image, files != 0);
     }
     QMetaObject::invokeMethod(
         self,
-        [self, text, image] {
+        [self, text, image, files] {
             self->m_offerText = text;
             self->m_offerImage = image;
+            self->m_offerFiles = files;
             self->m_text.clear();
             self->m_image.clear();
+            self->m_fileList.clear();
             self->m_requested = 0;
             self->fetchNext();
         },
@@ -192,7 +289,7 @@ UINT Clipboard::serverFormatListResponse(CliprdrClientContext *, const CLIPRDR_F
 
 UINT Clipboard::serverDataRequest(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_REQUEST *request)
 {
-    auto *self = static_cast<Clipboard *>(context->custom);
+    auto *self = ::self(context);
     const quint32 format = request->requestedFormatId;
     QMetaObject::invokeMethod(self, [self, format] { self->answer(format); }, Qt::QueuedConnection);
     return CHANNEL_RC_OK;
@@ -200,7 +297,7 @@ UINT Clipboard::serverDataRequest(CliprdrClientContext *context, const CLIPRDR_F
 
 UINT Clipboard::serverDataResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_RESPONSE *response)
 {
-    auto *self = static_cast<Clipboard *>(context->custom);
+    auto *self = ::self(context);
     QByteArray data;
     if ((response->common.msgFlags & CB_RESPONSE_OK) && response->requestedFormatData && response->common.dataLen <= maxBytes) {
         data = QByteArray(reinterpret_cast<const char *>(response->requestedFormatData), qsizetype(response->common.dataLen));
@@ -216,9 +313,20 @@ void Clipboard::fetchNext()
         format = cfUnicodeText;
     } else if (m_offerImage && m_image.isNull()) {
         format = cfDib;
+    } else if (m_offerFiles && m_fileList.isNull()) {
+        format = m_offerFiles;
     }
     if (!format) {
         auto *mime = new QMimeData;
+        if (const QList<QUrl> urls = windowsFiles(); !urls.isEmpty()) {
+            mime->setUrls(urls);
+            // What file managers look for to tell a copy from a cut.
+            QByteArray copied("copy");
+            for (const QUrl &url : urls) {
+                copied += '\n' + url.toEncoded();
+            }
+            mime->setData(QStringLiteral("x-special/gnome-copied-files"), copied);
+        }
         if (!m_text.isEmpty()) {
             mime->setText(fromWindowsText(m_text));
         }
@@ -232,10 +340,11 @@ void Clipboard::fetchNext()
             delete mime;
             return;
         }
+        mime->setData(ownMark, ownMarkValue());
         m_settingOwn = true;
         QGuiApplication::clipboard()->setMimeData(mime);
         m_settingOwn = false;
-        if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
+        if (debugging()) {
             qInfo("clipboard: the desktop's clipboard now holds Windows' copy");
         }
         return;
@@ -254,7 +363,7 @@ void Clipboard::fetchNext()
 
 void Clipboard::received(quint32 format, const QByteArray &data)
 {
-    if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
+    if (debugging()) {
         qInfo("clipboard: format %u, %lld bytes from Windows", format, qint64(data.size()));
     }
     // A format Windows could not give is marked done with an empty array,
@@ -264,16 +373,93 @@ void Clipboard::received(quint32 format, const QByteArray &data)
         m_text = value;
     } else if (format == cfDib) {
         m_image = value;
+    } else if (format && format == m_offerFiles) {
+        m_fileList = value;
     } else {
         return;
     }
     fetchNext();
 }
 
+// The files Windows offers, where they can be read on this side.
+QList<QUrl> Clipboard::windowsFiles()
+{
+    if (m_fileList.isEmpty()) {
+        return {};
+    }
+    SystemClipboard system;
+    QByteArray uris;
+    {
+        std::lock_guard lock(m_lock);
+        // Windows names the files: FreeRDP refuses names that would lead
+        // out of the folder it shows them in.
+        if (!m_context || !cliprdr_file_context_update_server_data(m_files, system.clip, m_fileList.constData(), size_t(m_fileList.size()))) {
+            qWarning("lsw-client: the files copied in Windows cannot be pasted here");
+            return {};
+        }
+        uris = system.convert(filesFormatName, m_fileList, "text/uri-list");
+    }
+    QList<QUrl> urls;
+    for (const QByteArray &line : uris.split('\n')) {
+        const QByteArray uri = line.trimmed();
+        if (const QUrl url = QUrl::fromEncoded(uri); !uri.isEmpty() && url.isLocalFile()) {
+            urls.append(url);
+        }
+    }
+    if (debugging()) {
+        qInfo("clipboard: %lld files from Windows", qint64(urls.size()));
+    }
+    return urls;
+}
+
+// The connection is gone and the files with it: a paste would only fail.
+void Clipboard::dropWindowsFiles()
+{
+    const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+    if (mime && mime->hasUrls() && mime->data(ownMark) == ownMarkValue()) {
+        m_settingOwn = true;
+        QGuiApplication::clipboard()->clear();
+        m_settingOwn = false;
+    }
+}
+
+QByteArray Clipboard::localUriList(const QList<QUrl> &urls)
+{
+    QByteArray list;
+    for (const QUrl &url : urls) {
+        if (url.isLocalFile() && url.host().isEmpty()) {
+            list += url.toEncoded(QUrl::FullyEncoded) + "\r\n";
+        }
+    }
+    return list;
+}
+
+QByteArray Clipboard::toWindowsFiles(const QByteArray &uriList, quint32 flags)
+{
+    SystemClipboard system;
+    const QByteArray files = system.convert("text/uri-list", uriList, filesFormatName);
+    const UINT32 count = UINT32(size_t(files.size()) / sizeof(FILEDESCRIPTORW));
+    if (!count) {
+        return {};
+    }
+    BYTE *packed = nullptr;
+    UINT32 size = 0;
+    const UINT error = cliprdr_serialize_file_list_ex(flags, reinterpret_cast<const FILEDESCRIPTORW *>(files.constData()), count, &packed, &size);
+    const QByteArray result = error ? QByteArray() : QByteArray(reinterpret_cast<const char *>(packed), qsizetype(size));
+    std::free(packed);
+    return result;
+}
+
 void Clipboard::announce()
 {
     const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+    if (mime && mime->data(ownMark) == ownMarkValue()) {
+        return;
+    }
     QList<CLIPRDR_FORMAT> formats;
+    if (mime && mime->hasUrls() && !localUriList(mime->urls()).isEmpty()) {
+        formats.append({ownFilesFormat, filesFormatName});
+    }
     if (mime && mime->hasText()) {
         formats.append({cfUnicodeText, nullptr});
     }
@@ -288,11 +474,38 @@ void Clipboard::announce()
     list.common.msgType = CB_FORMAT_LIST;
     list.numFormats = UINT32(formats.size());
     list.formats = formats.data();
+    // What Windows had copied is replaced by this.
+    (void)cliprdr_file_context_notify_new_client_format_list(m_files);
+    if (debugging()) {
+        qInfo("clipboard: offering Windows %lld formats, files %d", qint64(formats.size()), !formats.isEmpty() && formats.first().formatId == ownFilesFormat);
+    }
     (void)m_context->ClientFormatList(m_context, &list);
+}
+
+// Windows asks which files were copied. Its later questions about what is
+// in them are answered by the file context, for the files in this list only.
+void Clipboard::answerFiles()
+{
+    const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+    const QByteArray uris = mime && mime->hasUrls() ? localUriList(mime->urls()) : QByteArray();
+    m_worker.start([this, uris] {
+        QByteArray list;
+        if (!uris.isEmpty()) {
+            std::lock_guard lock(m_filesLock);
+            if (cliprdr_file_context_update_client_data(m_files, uris.constData(), size_t(uris.size()))) {
+                list = toWindowsFiles(uris, cliprdr_file_context_remote_get_flags(m_files));
+            }
+        }
+        respond(list);
+    });
 }
 
 void Clipboard::answer(quint32 format)
 {
+    if (format == ownFilesFormat) {
+        answerFiles();
+        return;
+    }
     const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
     QByteArray data;
     if (mime && format == cfUnicodeText && mime->hasText()) {
@@ -300,6 +513,11 @@ void Clipboard::answer(quint32 format)
     } else if (mime && format == cfDib && mime->hasImage()) {
         data = toDib(qvariant_cast<QImage>(mime->imageData()));
     }
+    respond(data);
+}
+
+void Clipboard::respond(const QByteArray &data)
+{
     std::lock_guard lock(m_lock);
     if (!m_context) {
         return;

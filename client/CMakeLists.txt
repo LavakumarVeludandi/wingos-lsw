@@ -62,4 +62,8 @@ if(BUILD_TESTING)
     qt_add_executable(monitors-test tests/monitors-test.cpp)
     target_link_libraries(monitors-test PRIVATE Qt6::Test lsw-engine)
     add_test(NAME monitors COMMAND monitors-test)
+    # The list of copied files as Windows gets it.
+    qt_add_executable(clipboard-test tests/clipboard-test.cpp)
+    target_link_libraries(clipboard-test PRIVATE Qt6::Test lsw-engine)
+    add_test(NAME clipboard COMMAND clipboard-test)
 endif()
