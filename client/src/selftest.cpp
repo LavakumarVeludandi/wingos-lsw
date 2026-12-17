@@ -53,8 +53,15 @@ void key(QWindow *w, int evdev, bool down)
 
 void startSelfTest(Rail *rail, Client *client)
 {
-    const QString text = qEnvironmentVariable("LSW_TEST_TYPE");
-    const QString click = qEnvironmentVariable("LSW_TEST_CLICK");
+    // Typing is only ever done into a window whose title names the test's
+    // own file: an app that reopens someone's documents (Notepad's tabs)
+    // must never get the keystrokes. Without a title: pictures only.
+    const QString target = qEnvironmentVariable("LSW_TEST_TITLE");
+    const QString text = target.isEmpty() ? QString() : qEnvironmentVariable("LSW_TEST_TYPE");
+    const QString click = target.isEmpty() ? QString() : qEnvironmentVariable("LSW_TEST_CLICK");
+    if (target.isEmpty() && qEnvironmentVariableIsSet("LSW_TEST_TYPE")) {
+        qWarning("lsw-client: LSW_TEST_TYPE needs LSW_TEST_TITLE; not typing");
+    }
     const QString dump = qEnvironmentVariable("LSW_TEST_DUMP");
     const int quit = qEnvironmentVariableIntValue("LSW_TEST_QUIT");
     if (text.isEmpty() && click.isEmpty() && dump.isEmpty()) {
@@ -78,14 +85,33 @@ void startSelfTest(Rail *rail, Client *client)
             frames->start(250);
         });
     }
-    QObject::connect(rail, &Rail::windowShown, rail, [=](quint32 id) {
+    QObject::connect(rail, &Rail::windowShown, rail, [=](quint32) {
         static bool started = false;
         if (started) {
             return;
         }
         started = true;
-        // Long enough for the app to finish drawing and take the keyboard.
-        QTimer::singleShot(2500, rail, [=] {
+        auto *search = new QTimer(rail);
+        auto tries = std::make_shared<int>(0);
+        QObject::connect(search, &QTimer::timeout, rail, [=] {
+            quint32 id = 0;
+            for (quint32 other : rail->windowIds()) {
+                RailWindow *rw = rail->window(other);
+                if (rw && rw->isVisible() && (target.isEmpty() || rw->title().contains(target, Qt::CaseInsensitive))) {
+                    id = other;
+                }
+            }
+            if (!id && ++*tries < 40) {
+                return;
+            }
+            search->deleteLater();
+            if (!id) {
+                qWarning("lsw-client: no window titled with the test file; not typing");
+                return;
+            }
+            if (!target.isEmpty()) {
+                client->activate(id, true);
+            }
             QPointer<RailWindow> w = rail->window(id);
             if (!w) {
                 return;
@@ -156,5 +182,7 @@ void startSelfTest(Rail *rail, Client *client)
                 }
             });
         });
+        // Long enough for the app to finish drawing and take the keyboard.
+        search->start(500);
     });
 }

@@ -24,6 +24,7 @@ Service::Service(Rail *rail, Client *client, QObject *parent)
     connect(rail, &Rail::loadingDetails, this, [this](quint32 token) { Q_EMIT DetailsRequested(token); });
     connect(rail, &Rail::loadingRetry, this, [this](quint32 token) { Q_EMIT RetryRequested(token); });
     connect(rail, &Rail::loadingFinished, this, [this](quint32 token, const QString &reason, quint32 id) { Q_EMIT LoadingFinished(token, reason, id); });
+    connect(client, &Client::launchFailed, this, [this](quint16 result) { Q_EMIT LaunchFailed(result); });
     connect(client, &Client::connected, this, [this] {
         m_connected = true;
         Q_EMIT Connected();
@@ -71,6 +72,11 @@ void Service::SetWindowApp(qulonglong windowId, const QString &appId)
 void Service::CloseWindow(qulonglong windowId)
 {
     m_client->sysCommand(quint32(windowId), SC_CLOSE);
+}
+
+bool Service::Launch(const QString &program, const QString &arguments, const QString &workingDir)
+{
+    return m_connected && m_client->launch(program, arguments, workingDir);
 }
 
 void Service::Disconnect()

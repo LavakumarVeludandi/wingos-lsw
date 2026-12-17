@@ -37,6 +37,10 @@ public Q_SLOTS:
     // Closes a Windows window as its own close button does (Windows asks
     // about unsaved work first, as it always does).
     void CloseWindow(qulonglong windowId);
+    // Starts another program in the open session, with its arguments as one
+    // Windows command line and an optional working folder. Call Prepare
+    // first for its loading window. False when no session is open.
+    bool Launch(const QString &program, const QString &arguments, const QString &workingDir);
     // Ends the session.
     void Disconnect();
     // {"connected": bool, "windows": [{"id": n, "app": s, "visible": b}]}
@@ -69,6 +73,8 @@ Q_SIGNALS:
     void CloseStalled(qulonglong windowId, uint pid, const QString &program);
     void Connected();
     void Disconnected(const QString &error, bool authFailed);
+    // Windows could not start a program asked for with Launch.
+    void LaunchFailed(uint result);
 
 private:
     Rail *m_rail;

@@ -106,6 +106,9 @@ public:
     // RemoteApp requests.
     void activate(quint32 id, bool active);
     void sysCommand(quint32 id, quint16 command);
+    // Starts another program in the open session (RemoteApp's execute
+    // order). False when no RemoteApp channel is open yet.
+    bool launch(const QString &program, const QString &arguments, const QString &workingDir);
     void moveWindow(quint32 id, const QRect &frame);
     void systemMenu(quint32 id, int x, int y);
     void setWorkArea(const QRect &area);
@@ -141,6 +144,9 @@ Q_SIGNALS:
     void pointerHidden();
     void pointerDefault();
     void execFailed(quint16 result);
+    // A program started with launch() could not be started; the session
+    // stays open.
+    void launchFailed(quint16 result);
     // Windows has sent every window already open in the session (the end of
     // its desktop sync); the connection's app is asked for now.
     void desktopSynced();
@@ -178,6 +184,9 @@ private:
     // The connection's app has been asked for; a reconnection must not ask
     // again.
     std::atomic_bool m_appRequested = false;
+    // Windows has answered the connection's own app; later answers belong
+    // to launch().
+    std::atomic_bool m_execAnswered = false;
     // Only signing in: the session is made ready and no app is asked for.
     bool m_prepareOnly = false;
     RailClientContext *m_rail = nullptr;

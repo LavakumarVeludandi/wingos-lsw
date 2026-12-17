@@ -196,7 +196,8 @@ int main(int argc, char **argv)
     QObject::connect(&rail, &Rail::windowShown, &app, [&](quint32 id, const QString &title) {
         if (!firstFrame && connecting.isValid()) {
             firstFrame = true;
-            qInfo("lsw-client: first window (%08x \"%s\") %lld ms after connecting began", id, qPrintable(title), qint64(connecting.elapsed()));
+            Q_UNUSED(title) // titles name documents; kept out of the log
+            qInfo("lsw-client: first window (%08x) %lld ms after connecting began", id, qint64(connecting.elapsed()));
         }
     });
 
@@ -285,6 +286,29 @@ int main(int argc, char **argv)
         client.start();
     };
 
+    // The screen's real scale (150% say) is only known once a window is on
+    // screen; connecting earlier took 100% and drew every app too small. So
+    // with a loading window up, wait for it to show, but never long.
+    bool begun = false;
+    auto beginWhenScaled = [&](const QList<QByteArray> &args) {
+        auto go = [&, args] {
+            if (!begun) {
+                begun = true;
+                begin(args);
+            }
+        };
+        bool exposed = false;
+        for (QWindow *w : QGuiApplication::topLevelWindows()) {
+            exposed = exposed || w->isExposed();
+        }
+        if (!coldToken || exposed) {
+            go();
+            return;
+        }
+        QObject::connect(&rail, &Rail::loadingVisible, &app, [go](quint32, qint64) { QTimer::singleShot(50, go); });
+        QTimer::singleShot(1500, &app, go);
+    };
+
     QByteArray input;
     QSocketNotifier *reader = nullptr;
     if (options.fromStdin) {
@@ -320,10 +344,10 @@ int main(int argc, char **argv)
                 QCoreApplication::exit(1);
                 return;
             }
-            begin(args);
+            beginWhenScaled(args);
         });
     } else {
-        QTimer::singleShot(0, &app, [&] { begin(options.freerdp); });
+        QTimer::singleShot(0, &app, [&] { beginWhenScaled(options.freerdp); });
     }
 
     if (signalPipe[0] >= 0) {

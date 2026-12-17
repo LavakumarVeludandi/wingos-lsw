@@ -421,10 +421,16 @@ struct ClientCallbacks {
     {
         auto *self = static_cast<Client *>(rail->custom);
         step(5, "app started");
+        const bool first = !self->m_execAnswered.exchange(true);
         if (result->execResult != RAIL_EXEC_S_OK) {
             qWarning("lsw-client: Windows could not start the app (result %u, %u)", unsigned(result->execResult), unsigned(result->rawResult));
-            Q_EMIT self->execFailed(result->execResult);
-            freerdp_abort_connect_context(self->m_context);
+            if (first) {
+                // Nothing else is open in this connection: it ends.
+                Q_EMIT self->execFailed(result->execResult);
+                freerdp_abort_connect_context(self->m_context);
+            } else {
+                Q_EMIT self->launchFailed(result->execResult);
+            }
         }
         return CHANNEL_RC_OK;
     }
@@ -461,8 +467,18 @@ struct ClientCallbacks {
     static UINT appIdResponse(RailClientContext *rail, const RAIL_GET_APPID_RESP_EX *id)
     {
         auto *self = static_cast<Client *>(rail->custom);
-        const QString image = QString::fromUtf16(reinterpret_cast<const char16_t *>(id->processImageName));
-        const QString appUserModel = QString::fromUtf16(reinterpret_cast<const char16_t *>(id->applicationID));
+        // Fixed-size fields from the server: read up to the first NUL, never past the field.
+        auto fixed = [](const auto &field) {
+            const auto *text = reinterpret_cast<const char16_t *>(field);
+            const qsizetype max = qsizetype(sizeof(field) / sizeof(char16_t));
+            qsizetype n = 0;
+            while (n < max && text[n]) {
+                ++n;
+            }
+            return QString::fromUtf16(text, n);
+        };
+        const QString image = fixed(id->processImageName);
+        const QString appUserModel = fixed(id->applicationID);
         Q_EMIT self->windowProcess(id->windowID, image, appUserModel, id->processId);
         return CHANNEL_RC_OK;
     }
@@ -673,8 +689,10 @@ struct ClientCallbacks {
         Client *self = clientOf(gdi->context);
         const QRegion damage = regionOf(&surface->invalidRegion);
         region16_clear(&surface->invalidRegion);
-        const QSize size(int(surface->mappedWidth ? surface->mappedWidth : surface->width),
-                         int(surface->mappedHeight ? surface->mappedHeight : surface->height));
+        // The size Windows maps the surface to, but never more than the buffer:
+        // the server sends both numbers.
+        const QSize size(int(surface->mappedWidth ? std::min(surface->mappedWidth, surface->width) : surface->width),
+                         int(surface->mappedHeight ? std::min(surface->mappedHeight, surface->height) : surface->height));
         if (!damage.isEmpty()) {
             self->queueSurfaceDamage(surface->windowId, surface->surfaceId, damage, size);
         }
@@ -984,8 +1002,10 @@ bool Client::withSurface(quint16 surfaceId, const std::function<void(const uchar
     EnterCriticalSection(&m_gfx->mux);
     auto *surface = static_cast<gdiGfxSurface *>(m_gfx->GetSurfaceData(m_gfx, surfaceId));
     if (surface && surface->data) {
-        const QSize size(int(surface->mappedWidth ? surface->mappedWidth : surface->width),
-                         int(surface->mappedHeight ? surface->mappedHeight : surface->height));
+        // The size Windows maps the surface to, but never more than the buffer:
+        // the server sends both numbers.
+        const QSize size(int(surface->mappedWidth ? std::min(surface->mappedWidth, surface->width) : surface->width),
+                         int(surface->mappedHeight ? std::min(surface->mappedHeight, surface->height) : surface->height));
         paint(surface->data, int(surface->scanline), size);
     }
     LeaveCriticalSection(&m_gfx->mux);
@@ -1070,6 +1090,26 @@ void Client::activate(quint32 id, bool active)
         order.enabled = active;
         (void)m_rail->ClientActivate(m_rail, &order);
     }
+}
+
+bool Client::launch(const QString &program, const QString &arguments, const QString &workingDir)
+{
+    const QByteArray exe = program.toUtf8();
+    const QByteArray args = arguments.toUtf8();
+    const QByteArray dir = workingDir.toUtf8();
+    if (exe.isEmpty()) {
+        return false;
+    }
+    std::lock_guard lock(m_channels);
+    if (!m_rail) {
+        return false;
+    }
+    RAIL_EXEC_ORDER order = {};
+    order.flags = UINT16(TS_RAIL_EXEC_FLAG_EXPAND_ARGUMENTS | (dir.isEmpty() ? 0 : TS_RAIL_EXEC_FLAG_EXPAND_WORKINGDIRECTORY));
+    order.RemoteApplicationProgram = exe.constData();
+    order.RemoteApplicationArguments = args.isEmpty() ? nullptr : args.constData();
+    order.RemoteApplicationWorkingDir = dir.isEmpty() ? nullptr : dir.constData();
+    return m_rail->ClientExecute(m_rail, &order) == CHANNEL_RC_OK;
 }
 
 void Client::sysCommand(quint32 id, quint16 command)

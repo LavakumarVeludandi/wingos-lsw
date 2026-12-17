@@ -690,7 +690,9 @@ void Rail::order(const RailOrder &o)
     RailWindow *w = m_windows.value(o.id);
     const bool visible = s.showState != stateHidden && s.size.width() > 0 && s.size.height() > 0;
     if (o.created) {
-        log(o.id, QStringLiteral("created \"%1\" show %2").arg(s.title).arg(s.showState));
+        // Titles name documents: only in debug logs.
+        log(o.id, qEnvironmentVariableIsSet("LSW_DEBUG") ? QStringLiteral("created \"%1\" show %2").arg(s.title).arg(s.showState)
+                                                         : QStringLiteral("created, show %1").arg(s.showState));
     }
     if (!w) {
         if (visible) {

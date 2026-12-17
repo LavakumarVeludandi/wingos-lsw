@@ -10,6 +10,8 @@ class Client;
 //
 //   LSW_TEST_TYPE   text to type once the first window has drawn;
 //                          <ctrl+v> is a chord, <wait> half a second
+//   LSW_TEST_TITLE  required with LSW_TEST_TYPE: only a window whose
+//                   title contains this is typed into
 //   LSW_TEST_CLICK  x,y in the window to click before typing
 //   LSW_TEST_DUMP   folder for <window id>.png, written after typing
 //   LSW_TEST_QUIT   seconds after typing to end the session
