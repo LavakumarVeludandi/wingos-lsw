@@ -15,7 +15,7 @@ The rest can be done from the Linux side over RDP.
 | All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Partly: you pick the apps, no automatic update | Helper |
 | Opening an app starts or resumes Windows first | The same | Starts it; no resume | |
 | Windows tray icons in the Mac menu bar | Top bar | Works, with their menus and messages; not yet seen on a real desktop | |
-| Windows Start menu from the menu bar icon | Top bar icon listing the apps | Missing | |
+| Windows Start menu from the menu bar icon | Top bar icon listing the apps | Works while connected | |
 | Dock icon bounces when an app wants attention | "Window is ready" / urgent mark | Missing | Helper |
 | Force quit a frozen app | From the dash menu | Missing | Helper |
 | Move windows between Spaces | Workspaces | Expected to work, not tested | |
@@ -73,7 +73,7 @@ can't be paused.
 
 ## Order
 
-1. The top bar menu. (Done: formatted text except HTML, tray icons.)
+1. Done: formatted text except HTML, tray icons, the top bar menu.
 2. Sound, microphone, printers, chosen folders, pause when idle.
 3. `lsw-bridge` in Windows: app list kept current, attention and notifications,
    "Open in Linux", links, shared Desktop and Documents, true drag and drop,

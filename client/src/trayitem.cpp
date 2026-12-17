@@ -10,22 +10,6 @@
 namespace
 {
 const QString watcherName = QStringLiteral("org.kde.StatusNotifierWatcher");
-constexpr int openId = 1;
-constexpr int menuId = 2;
-
-QVariantMap entry(int id)
-{
-    if (id == 0) {
-        return {{QStringLiteral("children-display"), QStringLiteral("submenu")}};
-    }
-    if (id == openId || id == menuId) {
-        return {{QStringLiteral("label"), id == openId ? QStringLiteral("Open") : QStringLiteral("Show Windows menu")},
-                {QStringLiteral("enabled"), true},
-                {QStringLiteral("visible"), true}};
-    }
-    return {};
-}
-
 }
 
 // Found through their types, so not in the unnamed namespace.
@@ -132,21 +116,45 @@ void registerTypes()
 }
 }
 
+void TrayMenu::setEntries(const QList<MenuNode> &entries)
+{
+    m_root.children = entries;
+    Q_EMIT LayoutUpdated(++m_revision, 0);
+}
+
+const MenuNode *TrayMenu::find(int id) const
+{
+    QList<const MenuNode *> left{&m_root};
+    while (!left.isEmpty()) {
+        const MenuNode *node = left.takeLast();
+        if (node->id == id) {
+            return node;
+        }
+        for (const MenuNode &child : node->children) {
+            left.append(&child);
+        }
+    }
+    return nullptr;
+}
+
 uint TrayMenu::GetLayout(int parentId, int depth, const QStringList &, MenuNode &layout)
 {
-    layout = {parentId, entry(parentId), {}};
-    if (parentId == 0 && depth != 0) {
-        layout.children = {{openId, entry(openId), {}}, {menuId, entry(menuId), {}}};
+    // Whole, whatever depth is asked for: the entries below say so
+    // themselves, and no menu here is deeper than two.
+    const MenuNode *node = find(parentId);
+    layout = node ? *node : MenuNode{parentId, {}, {}};
+    if (depth == 0) {
+        layout.children.clear();
     }
-    return 1;
+    return m_revision;
 }
 
 MenuPropertiesList TrayMenu::GetGroupProperties(const QList<int> &ids, const QStringList &)
 {
     MenuPropertiesList out;
-    for (const int id : ids.isEmpty() ? QList<int>{0, openId, menuId} : ids) {
-        if (const QVariantMap properties = entry(id); !properties.isEmpty()) {
-            out.append({id, properties});
+    for (const int id : ids) {
+        if (const MenuNode *node = find(id)) {
+            out.append({id, node->properties});
         }
     }
     return out;
@@ -154,18 +162,14 @@ MenuPropertiesList TrayMenu::GetGroupProperties(const QList<int> &ids, const QSt
 
 QDBusVariant TrayMenu::GetProperty(int id, const QString &name)
 {
-    return QDBusVariant(entry(id).value(name, QString()));
+    const MenuNode *node = find(id);
+    return QDBusVariant(node ? node->properties.value(name, QString()) : QVariant(QString()));
 }
 
 void TrayMenu::Event(int id, const QString &type, const QDBusVariant &, uint)
 {
-    if (type != QLatin1String("clicked")) {
-        return;
-    }
-    if (id == openId) {
-        Q_EMIT open();
-    } else if (id == menuId) {
-        Q_EMIT windowsMenu();
+    if (type == QLatin1String("clicked")) {
+        Q_EMIT clicked(id);
     }
 }
 
@@ -177,27 +181,25 @@ QList<int> TrayMenu::EventGroup(const MenuEvents &events)
     return {};
 }
 
-bool TrayMenu::AboutToShow(int)
+bool TrayMenu::AboutToShow(int id)
 {
-    return false;
+    return id == 0 && beforeShown && beforeShown();
 }
 
-QList<int> TrayMenu::AboutToShowGroup(const QList<int> &, QList<int> &errors)
+QList<int> TrayMenu::AboutToShowGroup(const QList<int> &ids, QList<int> &errors)
 {
     errors.clear();
-    return {};
+    return ids.contains(0) && AboutToShow(0) ? QList<int>{0} : QList<int>{};
 }
 
-TrayItem::TrayItem(quint32 serial, QObject *parent)
+TrayItem::TrayItem(const QString &name, QObject *parent)
     : QObject(parent)
-    , m_id(QStringLiteral("lsw-tray-%1").arg(serial))
-    , m_service(QStringLiteral("org.kde.StatusNotifierItem-%1-%2").arg(QCoreApplication::applicationPid()).arg(serial))
+    , m_id(name)
+    , m_service(QStringLiteral("org.kde.StatusNotifierItem-%1-%2").arg(QCoreApplication::applicationPid()).arg(name))
     // Trays tell icons apart by connection, so each has its own.
     , m_bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, m_service))
 {
     registerTypes();
-    connect(&m_menu, &TrayMenu::open, this, &TrayItem::open);
-    connect(&m_menu, &TrayMenu::windowsMenu, this, &TrayItem::windowsMenu);
 }
 
 TrayItem::~TrayItem()

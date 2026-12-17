@@ -280,7 +280,8 @@ def run(name, m, program, args, title=None, app=None):
     (STATE / "client-machine").write_text(name + "\n")
     log = open(STATE / f"client-{name}.log", "ab")
     env = dict(os.environ, QT_QPA_PLATFORM="wayland")
-    proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--icon", icon, "--program", image, "/args-from:stdin"],
+    proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--icon", icon, "--program", image,
+                             "--machine", name, "--lsw", str(Path(__file__).resolve()), "/args-from:stdin"],
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True)
     proc.stdin.write(("\n".join(lines) + "\n").encode())
     proc.stdin.close()

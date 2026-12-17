@@ -40,6 +40,7 @@ qt_add_executable(lsw-client
     src/pointer.cpp src/pointer.h
     src/service.cpp src/service.h
     src/tray.cpp src/tray.h src/trayitem.cpp src/trayitem.h
+    src/machinemenu.cpp src/machinemenu.h
     src/selftest.cpp src/selftest.h
     src/wayland.cpp src/wayland.h
     src/screens.cpp src/screens.h
@@ -67,4 +68,8 @@ if(BUILD_TESTING)
     qt_add_executable(clipboard-test tests/clipboard-test.cpp)
     target_link_libraries(clipboard-test PRIVATE Qt6::Test lsw-engine)
     add_test(NAME clipboard COMMAND clipboard-test)
+    # The apps in lsw's tray menu.
+    qt_add_executable(menu-test tests/menu-test.cpp src/machinemenu.cpp src/machinemenu.h src/trayitem.cpp src/trayitem.h)
+    target_link_libraries(menu-test PRIVATE Qt6::Test Qt6::DBus lsw-engine)
+    add_test(NAME menu COMMAND menu-test)
 endif()

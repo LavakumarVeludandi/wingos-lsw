@@ -20,6 +20,8 @@ constexpr int maxItems = 64;
 constexpr int maxMessages = 5;
 constexpr int maxMessagesWithin = 10;
 constexpr qint64 messagesWithinMs = 30000;
+constexpr int openId = 1;
+constexpr int menuId = 2;
 constexpr quint32 leftDown = 0x0201;
 constexpr quint32 leftUp = 0x0202;
 constexpr quint32 rightDown = 0x0204;
@@ -56,8 +58,20 @@ void Tray::order(const TrayOrder &o)
         if (m_items.size() >= maxItems) {
             return;
         }
-        item = new TrayItem(++m_serial, this);
+        item = new TrayItem(QStringLiteral("tray%1").arg(++m_serial), this);
         m_items.insert(key, item);
+        // The same two entries on every desktop, since clicks are not.
+        auto entry = [](int id, const QString &label) {
+            return MenuNode{id, {{QStringLiteral("label"), label}, {QStringLiteral("enabled"), true}, {QStringLiteral("visible"), true}}, {}};
+        };
+        item->menuObject().setEntries({entry(openId, QStringLiteral("Open")), entry(menuId, QStringLiteral("Show Windows menu"))});
+        connect(&item->menuObject(), &TrayMenu::clicked, item, [item](int id) {
+            if (id == openId) {
+                Q_EMIT item->open();
+            } else if (id == menuId) {
+                Q_EMIT item->windowsMenu();
+            }
+        });
         connect(item, &TrayItem::open, this, [this, key, item] {
             m_client->trayEvent(key.first, key.second, leftDown);
             m_client->trayEvent(key.first, key.second, leftUp);

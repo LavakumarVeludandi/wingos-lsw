@@ -19,8 +19,12 @@
 #include "railwindow.h"
 #include "screens.h"
 #include "selftest.h"
+#include "loading.h"
+#include "machinemenu.h"
 #include "service.h"
 #include "tray.h"
+
+#include <optional>
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -52,6 +56,9 @@ struct Options {
     QString icon;
     QString reason;
     QString program;
+    // The machine as lsw names it, and the lsw command, for the tray menu.
+    QString machine;
+    QString lsw;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -65,9 +72,9 @@ Options parse(int argc, char **argv)
     Options o;
     for (int i = 1; i < argc; ++i) {
         const QByteArray a(argv[i]);
-        if ((a == "--app-id" || a == "--title" || a == "--icon" || a == "--reason" || a == "--program") && i + 1 < argc) {
+        if ((a == "--app-id" || a == "--title" || a == "--icon" || a == "--reason" || a == "--program" || a == "--machine" || a == "--lsw") && i + 1 < argc) {
             const QString value = QString::fromUtf8(argv[++i]);
-            (a == "--app-id" ? o.appId : a == "--title" ? o.title : a == "--icon" ? o.icon : a == "--reason" ? o.reason : o.program) = value;
+            (a == "--app-id" ? o.appId : a == "--title" ? o.title : a == "--icon" ? o.icon : a == "--reason" ? o.reason : a == "--machine" ? o.machine : a == "--lsw" ? o.lsw : o.program) = value;
         } else if (a == "/args-from:stdin") {
             o.fromStdin = true;
         } else if (a == "--prepare-session") {
@@ -175,6 +182,11 @@ int main(int argc, char **argv)
     Rail rail(&client, screen ? screen->devicePixelRatio() : 1.0);
     Service service(&rail, &client);
     Tray tray(&client);
+    LoadingView::setMachineName(options.machine);
+    std::optional<MachineMenu> machineMenu;
+    if (!options.machine.isEmpty() && !options.lsw.isEmpty() && !options.prepareSession) {
+        machineMenu.emplace(&client, options.machine, options.lsw);
+    }
     if (!service.registerOnBus()) {
         qInfo("lsw-client: org.lsw.Client is not available on the session bus");
     }
