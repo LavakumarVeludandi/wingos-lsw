@@ -14,7 +14,7 @@ The rest can be done from the Linux side over RDP.
 | Each app has its own Dock icon and can be kept there | Dash, pin to dash | Works | |
 | All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Partly: you pick the apps, no automatic update | Helper |
 | Opening an app starts or resumes Windows first | The same | Starts it; no resume | |
-| Windows tray icons in the Mac menu bar | Top bar | Missing | RDP has messages for this; untested |
+| Windows tray icons in the Mac menu bar | Top bar | Works, with their menus and messages; not yet seen on a real desktop | |
 | Windows Start menu from the menu bar icon | Top bar icon listing the apps | Missing | |
 | Dock icon bounces when an app wants attention | "Window is ready" / urgent mark | Missing | Helper |
 | Force quit a frozen app | From the dash menu | Missing | Helper |
@@ -54,7 +54,8 @@ The rest can be done from the Linux side over RDP.
 | One switch to isolate Windows from the Mac | Per machine | Missing | |
 
 Not in the guide pages read, but part of feeling native: Windows notifications
-in GNOME, and dark mode following GNOME. Both need the helper.
+in GNOME (messages from tray icons work; the newer kind needs the helper), and
+dark mode following GNOME (needs the helper).
 
 ## What lsw does that Parallels does not aim at
 
@@ -72,7 +73,7 @@ can't be paused.
 
 ## Order
 
-1. Tray icons and the top bar menu. (Formatted text: done, except HTML.)
+1. The top bar menu. (Done: formatted text except HTML, tray icons.)
 2. Sound, microphone, printers, chosen folders, pause when idle.
 3. `lsw-bridge` in Windows: app list kept current, attention and notifications,
    "Open in Linux", links, shared Desktop and Documents, true drag and drop,

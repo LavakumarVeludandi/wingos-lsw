@@ -39,6 +39,7 @@ qt_add_executable(lsw-client
     src/style.cpp src/style.h
     src/pointer.cpp src/pointer.h
     src/service.cpp src/service.h
+    src/tray.cpp src/tray.h src/trayitem.cpp src/trayitem.h
     src/selftest.cpp src/selftest.h
     src/wayland.cpp src/wayland.h
     src/screens.cpp src/screens.h

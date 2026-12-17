@@ -328,6 +328,9 @@ struct ClientCallbacks {
             window->WindowIcon = windowIcon;
             window->WindowCachedIcon = windowCachedIcon;
             window->WindowDelete = windowDelete;
+            window->NotifyIconCreate = trayIcon;
+            window->NotifyIconUpdate = trayIcon;
+            window->NotifyIconDelete = trayIconDelete;
             window->MonitoredDesktop = monitoredDesktop;
             window->NonMonitoredDesktop = nonMonitoredDesktop;
             std::lock_guard lock(self->m_channels);
@@ -551,6 +554,45 @@ struct ClientCallbacks {
         if (!image.isNull()) {
             Q_EMIT self->windowIcon(info->windowId, image, info->fieldFlags & WINDOW_ORDER_FIELD_ICON_BIG);
         }
+        return TRUE;
+    }
+
+    static BOOL trayIcon(rdpContext *context, const WINDOW_ORDER_INFO *info, const NOTIFY_ICON_STATE_ORDER *order)
+    {
+        Client *self = clientOf(context);
+        auto text = [](const RAIL_UNICODE_STRING &s) {
+            return s.string ? QString::fromUtf16(reinterpret_cast<const char16_t *>(s.string), s.length / 2) : QString();
+        };
+        TrayOrder o;
+        o.window = info->windowId;
+        o.id = info->notifyIconId;
+        if (info->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_VERSION) {
+            o.version = int(order->version);
+        }
+        if (info->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_TIP) {
+            o.hasTip = true;
+            o.tip = text(order->toolTip);
+        }
+        if (info->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_INFO_TIP) {
+            o.hasMessage = true;
+            o.messageTitle = text(order->infoTip.title);
+            o.messageText = text(order->infoTip.text);
+        }
+        if (info->fieldFlags & WINDOW_ORDER_ICON) {
+            o.icon = iconImage(&order->icon);
+            if (!o.icon.isNull() && order->icon.cacheId != 0xFF) {
+                self->m_icons.insert((order->icon.cacheId << 16) | order->icon.cacheEntry, o.icon);
+            }
+        } else if (info->fieldFlags & WINDOW_ORDER_CACHED_ICON) {
+            o.icon = self->m_icons.value((order->cachedIcon.cacheId << 16) | order->cachedIcon.cacheEntry);
+        }
+        Q_EMIT self->trayOrder(o);
+        return TRUE;
+    }
+
+    static BOOL trayIconDelete(rdpContext *context, const WINDOW_ORDER_INFO *info)
+    {
+        Q_EMIT clientOf(context)->trayRemoved(info->windowId, info->notifyIconId);
         return TRUE;
     }
 
@@ -1120,6 +1162,15 @@ void Client::sysCommand(quint32 id, quint16 command)
         order.windowId = id;
         order.command = command;
         (void)m_rail->ClientSystemCommand(m_rail, &order);
+    }
+}
+
+void Client::trayEvent(quint32 window, quint32 icon, quint32 message)
+{
+    std::lock_guard lock(m_channels);
+    if (m_rail) {
+        const RAIL_NOTIFY_EVENT_ORDER order{window, icon, message};
+        (void)m_rail->ClientNotifyEvent(m_rail, &order);
     }
 }
 

@@ -8,6 +8,7 @@
 #include <QRect>
 #include <QRegion>
 
+#include "tray.h"
 #include "monitors.h"
 
 #include <freerdp/client.h>
@@ -104,6 +105,8 @@ public:
     void sendFocusIn(quint16 toggles);
 
     // RemoteApp requests.
+    // A click on one of Windows' tray icons, as the window message it is.
+    void trayEvent(quint32 window, quint32 icon, quint32 message);
     void activate(quint32 id, bool active);
     void sysCommand(quint32 id, quint16 command);
     // Starts another program in the open session (RemoteApp's execute
@@ -135,6 +138,8 @@ Q_SIGNALS:
     void windowChanged(const RailOrder &order);
     void windowDeleted(quint32 id);
     void windowIcon(quint32 id, const QImage &icon, bool big);
+    void trayOrder(const TrayOrder &order);
+    void trayRemoved(quint32 window, quint32 icon);
     void desktopChanged(quint32 activeId, bool hasActive, const QList<quint32> &zOrder, bool hasZOrder);
     void surfaceDamaged(quint64 windowId, quint16 surfaceId, const QRegion &damage, const QSize &size);
     void primaryDamaged(const QRegion &damage);

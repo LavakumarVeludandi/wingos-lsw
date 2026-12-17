@@ -20,6 +20,7 @@
 #include "screens.h"
 #include "selftest.h"
 #include "service.h"
+#include "tray.h"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -173,6 +174,7 @@ int main(int argc, char **argv)
     QScreen *screen = QGuiApplication::primaryScreen();
     Rail rail(&client, screen ? screen->devicePixelRatio() : 1.0);
     Service service(&rail, &client);
+    Tray tray(&client);
     if (!service.registerOnBus()) {
         qInfo("lsw-client: org.lsw.Client is not available on the session bus");
     }
