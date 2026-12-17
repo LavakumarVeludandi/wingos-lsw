@@ -1686,6 +1686,9 @@ void Rail::dropFiles(RailWindow *window, const QList<QUrl> &urls, bool dryRun)
     const quint32 id = window->remoteId();
     Clipboard *clipboard = m_client->clipboard();
     disconnect(clipboard, &Clipboard::dropReady, this, nullptr);
+    // An earlier drop still waiting for its window must not paste these.
+    delete m_dropWait;
+    m_dropWait = nullptr;
     connect(
         clipboard, &Clipboard::dropReady, this,
         [this, id, dryRun](bool ok) {
@@ -1711,16 +1714,17 @@ void Rail::pasteDropped(quint32 id, bool dryRun)
     }
     // Windows has to say twice in a row that this window is in front: a
     // question it opens, or another app stepping forward, gets nothing.
-    auto *wait = new QTimer(this);
+    m_dropWait = new QTimer(this);
     auto tries = std::make_shared<int>(0);
     auto inFront = std::make_shared<int>(0);
-    connect(wait, &QTimer::timeout, this, [=, this] {
+    connect(m_dropWait, &QTimer::timeout, this, [=, this] {
         *inFront = m_front == id ? *inFront + 1 : 0;
         if (*inFront < 2 && ++*tries < 20) {
             return;
         }
-        wait->stop();
-        wait->deleteLater();
+        m_dropWait->stop();
+        m_dropWait->deleteLater();
+        m_dropWait = nullptr;
         // Anything else on offer by now is not what was dropped.
         if (*inFront < 2 || !m_windows.contains(id) || !m_client->clipboard()->dropOffered()) {
             dropFailed(id);
@@ -1733,7 +1737,7 @@ void Rail::pasteDropped(quint32 id, bool dryRun)
         }
         m_client->clipboard()->finishDrop(true);
     });
-    wait->start(100);
+    m_dropWait->start(100);
 }
 
 void Rail::dropFailed(quint32 id)

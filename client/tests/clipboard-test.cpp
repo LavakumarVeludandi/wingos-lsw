@@ -57,6 +57,16 @@ private Q_SLOTS:
         QVERIFY(files.value(QStringLiteral("folder")).folder);
     }
 
+    void readingEndsWithTheOffer()
+    {
+        const qint64 now = 1'000'000;
+        QVERIFY(Clipboard::mayRead(3, 3, 0, now));
+        // Replaced: never read from, in the middle of a copy, long done.
+        QVERIFY(!Clipboard::mayRead(3, 4, 0, now));
+        QVERIFY(Clipboard::mayRead(3, 4, now - 500, now));
+        QVERIFY(!Clipboard::mayRead(3, 4, now - 60'000, now));
+    }
+
     void onlyLocalFiles()
     {
         QVERIFY(Clipboard::localUriList({QUrl(QStringLiteral("https://example.org/x")), QUrl(QStringLiteral("smb://nas/x")),

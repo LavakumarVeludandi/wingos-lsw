@@ -47,6 +47,10 @@ public:
     // The files were pasted, or will not be: once Windows has stopped
     // reading them, it is offered the desktop's clipboard again.
     void finishDrop(bool pasted);
+    // Whether Windows may read the files it was last given: while they are
+    // what is offered, and after that only to finish a copy it is in the
+    // middle of. FreeRDP itself would let it read them until the next files.
+    static bool mayRead(quint64 given, quint64 offered, qint64 lastRead, qint64 now);
 
     // On FreeRDP's channel threads.
     void attach(CliprdrClientContext *context);
@@ -65,7 +69,7 @@ private:
     static UINT serverDataResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_RESPONSE *response);
 
     // On the GUI thread.
-    void announce();
+    void announce(bool afterDrop = false);
     bool offer(QList<CLIPRDR_FORMAT> formats);
     void offerAnswered(bool ok);
     void fetchNext();
@@ -102,10 +106,13 @@ private:
     // Offers Windows has not answered yet; it answers each, in order.
     int m_unanswered = 0;
     QTimer m_dropEnd;
+    qint64 m_pasted = 0;
     // FreeRDP's own answer to Windows reading a file, and when it last did.
     pcCliprdrServerFileContentsRequest m_fileContents = nullptr;
     std::atomic<qint64> m_lastRead = 0;
     // Counts offers: a list of files still being made for an earlier one is
     // thrown away.
     std::atomic<quint64> m_offers = 0;
+    // The offer whose files Windows was given.
+    std::atomic<quint64> m_given = 0;
 };

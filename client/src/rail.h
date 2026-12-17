@@ -216,6 +216,8 @@ private:
     quint32 m_front = 0;
     void pasteDropped(quint32 id, bool dryRun);
     void dropFailed(quint32 id);
+    // Waits for the window a drop is for; a new drop ends it.
+    QTimer *m_dropWait = nullptr;
     quint32 m_active = 0;
     QCursor m_cursor;
 
