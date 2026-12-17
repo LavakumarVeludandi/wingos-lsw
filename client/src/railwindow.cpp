@@ -3,10 +3,8 @@
 #include "wayland.h"
 #include "client.h"
 #include "input.h"
-#include "kwin.h"
 #include "rail.h"
 
-#include <KWindowEffects>
 
 #include <QGuiApplication>
 #include <QPainter>
@@ -29,7 +27,6 @@ constexpr quint32 stateMaximized = 0x03;
 // The largest size a window can have, Qt's own limit for "none".
 constexpr int sizeLimit = (1 << 24) - 1;
 constexpr quint32 stateHidden = 0x00;
-constexpr qreal cornerRadius = 12;
 // Once the app has drawn, how long it may take to come to the loading
 // window's size before it is shown at the size Windows gave it.
 constexpr int handoffResizeMs = 400;
@@ -62,13 +59,6 @@ QRect logicalRect(const QRect &device, qreal dpr)
     const int x1 = int(std::ceil((device.left() + device.width()) / dpr));
     const int y1 = int(std::ceil((device.top() + device.height()) / dpr));
     return QRect(x0, y0, x1 - x0, y1 - y0);
-}
-
-QPainterPath roundedPath(const QSizeF &size)
-{
-    QPainterPath path;
-    path.addRoundedRect(QRectF(QPointF(0, 0), size).adjusted(0.5, 0.5, -0.5, -0.5), cornerRadius, cornerRadius);
-    return path;
 }
 
 Qt::Edges edgesFor(quint16 type)
@@ -202,7 +192,7 @@ void RailWindow::moveToMonitor(int to, const QSize &logical)
     m_follow.monitor = to;
     m_follow.logical = logical;
     m_follow.since.start();
-    qInfo("wildos-rdp: window %08x goes to Windows' monitor %s (scale %.2f) at %d,%d %dx%d", m_id, qPrintable(target.name), target.scale,
+    qInfo("lsw-client: window %08x goes to Windows' monitor %s (scale %.2f) at %d,%d %dx%d", m_id, qPrintable(target.name), target.scale,
           rect.x(), rect.y(), rect.width(), rect.height());
     m_client->moveWindow(m_id, rect);
     // Windows may be slow to move a busy app; the first frame from it
@@ -235,14 +225,14 @@ void RailWindow::followSettled()
         // its own keeps it.
         m_follow.corrected = true;
         const QSize wanted(int(std::lround(m_follow.logical.width() * scale())), int(std::lround(m_follow.logical.height() * scale())));
-        qInfo("wildos-rdp: window %08x arrived at %dx%d; asked for %dx%d", m_id, m_frame.width(), m_frame.height(), wanted.width(), wanted.height());
+        qInfo("lsw-client: window %08x arrived at %dx%d; asked for %dx%d", m_id, m_frame.width(), m_frame.height(), wanted.width(), wanted.height());
         m_client->moveWindow(m_id, QRect(m_frame.topLeft(), wanted));
         m_followSettle.start(600);
         return;
     }
     m_follow.monitor = -1;
     if (!there) {
-        qInfo("wildos-rdp: window %08x stayed on its monitor in Windows", m_id);
+        qInfo("lsw-client: window %08x stayed on its monitor in Windows", m_id);
     }
     if (off && !m_loading && !maximized) {
         resize(got);
@@ -265,7 +255,6 @@ void RailWindow::startLoading(const QString &title, const QIcon &icon, const QSi
     setTitle(title);
     resize(size);
     m_view.start(title, icon, Style::read().reducedMotion);
-    KWindowEffects::enableBlurBehind(this, true, QRegion(roundedPath(size).toFillPolygon().toPolygon()));
 }
 
 void RailWindow::stopLoading()
@@ -275,7 +264,6 @@ void RailWindow::stopLoading()
     }
     m_loading = false;
     m_handoffTimer.stop();
-    KWindowEffects::enableBlurBehind(this, false);
     const QString title = property("remoteTitle").toString();
     if (!title.isEmpty()) {
         setTitle(title);
@@ -302,17 +290,10 @@ void RailWindow::resizeAroundCentre(const QSize &to)
     if (to == intendedSize()) {
         return;
     }
+    // Wayland gives a client no way to keep its centre in place while it
+    // resizes, so the window grows from its top left corner.
     m_targetSize = to;
-    if (!KWinPlace::resizeAroundCentre(this, m_appId, to)) {
-        resize(to);
-        return;
-    }
-    QTimer::singleShot(400, this, [this, to] {
-        if (m_targetSize == to && size() != to) {
-            // KWin did not do it: the size matters more than the place.
-            resize(to);
-        }
-    });
+    resize(to);
 }
 
 void RailWindow::setLoadingStage(LoadingView::Stage stage)
@@ -462,7 +443,7 @@ void RailWindow::setRemoteState(quint32 id, quint32 style, quint32 exStyle, bool
     m_layered = (exStyle & WS_EX_LAYERED) && popup;
     // A see-through window Windows passes clicks through (an app's overlay,
     // a dimmed backdrop) does the same here. Taking the clicks, one that
-    // covered the screen left nothing under it usable, Wild OS's own apps
+    // covered the screen left nothing under it usable, the desktop's own apps
     // included (issue 92).
     const bool clickThrough = (exStyle & WS_EX_TRANSPARENT) && (exStyle & WS_EX_LAYERED);
     if (clickThrough != flags().testFlag(Qt::WindowTransparentForInput)) {
@@ -803,9 +784,6 @@ void RailWindow::resizeEvent(QResizeEvent *event)
     m_loadingPainted = false;
     if (event->size() == m_targetSize) {
         m_targetSize = QSize();
-    }
-    if (m_loading) {
-        KWindowEffects::enableBlurBehind(this, true, QRegion(roundedPath(event->size()).toFillPolygon().toPolygon()));
     }
     if (m_hasSurface) {
         m_damage = QRect(QPoint(0, 0), m_surfaceSize);
@@ -1182,7 +1160,7 @@ void RailWindow::maximiseTimeout()
         // Windows would not maximise the app (one with no maximise, or a
         // largest size of its own): this window goes back to the app's
         // size rather than show it in a corner of a bigger one.
-        qInfo("wildos-rdp: window %08x was not maximised by Windows; shown at its own size", m_id);
+        qInfo("lsw-client: window %08x was not maximised by Windows; shown at its own size", m_id);
         showNormal();
         resize(logicalSize(m_frame.size()));
     }
@@ -1191,7 +1169,7 @@ void RailWindow::maximiseTimeout()
 void RailWindow::sendWorkArea(const QSize &logical)
 {
     const int monitor = m_rail->monitorFor(screen());
-    // KWin's own work area for the screen, the same one every monitor is
+    // The compositor's work area for the screen, when known (none on GNOME), the same one every monitor is
     // given from the start; it also knows a taskbar at the top or left.
     if (const QRect known = m_rail->workAreaFor(monitor); known.isValid()) {
         m_client->setWorkArea(known);

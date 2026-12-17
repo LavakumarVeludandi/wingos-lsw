@@ -8,7 +8,7 @@ class Client;
 class QKeyEvent;
 
 // The keyboard and pointer as RDP takes them, for every window the engine
-// draws into: a Windows mode app's window and a whole remote desktop.
+// draws into: a lsw app's window and a whole remote desktop.
 // Points are in the remote desktop's pixels.
 namespace rdpinput
 {

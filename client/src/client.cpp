@@ -40,7 +40,7 @@ void step(int which, const char *what)
         }
         firstOf[which] = true;
     }
-    qInfo("wildos-rdp: step %s at %lld ms", what, connectClock.isValid() ? qint64(connectClock.elapsed()) : -1);
+    qInfo("lsw-client: step %s at %lld ms", what, connectClock.isValid() ? qint64(connectClock.elapsed()) : -1);
 }
 
 Client *clientOf(rdpContext *context)
@@ -180,7 +180,7 @@ struct ClientCallbacks {
         (void)freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, FALSE);
         // For trying full-colour video compression (AVC444) where Windows
         // has a graphics card to do it, without changing anyone else's.
-        if (qEnvironmentVariableIsSet("WILDOS_RDP_AVC444")) {
+        if (qEnvironmentVariableIsSet("LSW_AVC444")) {
             (void)freerdp_settings_set_bool(settings, FreeRDP_GfxH264, TRUE);
             (void)freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, TRUE);
             (void)freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, TRUE);
@@ -228,7 +228,7 @@ struct ClientCallbacks {
     static UINT displayControlCaps(DispClientContext *disp, UINT32 monitors, UINT32, UINT32)
     {
         auto *self = static_cast<Client *>(disp->custom);
-        qInfo("wildos-rdp: Windows takes monitor layouts (up to %u monitors)", unsigned(monitors));
+        qInfo("lsw-client: Windows takes monitor layouts (up to %u monitors)", unsigned(monitors));
         self->m_dispReady = true;
         Q_EMIT self->displayControlReady();
         return CHANNEL_RC_OK;
@@ -277,20 +277,20 @@ struct ClientCallbacks {
     {
         // /cert:tofu accepts and remembers a certificate seen for the first
         // time before ever asking; anything that reaches here is refused.
-        qWarning("wildos-rdp: refused the certificate of %s", host);
+        qWarning("lsw-client: refused the certificate of %s", host);
         return 0;
     }
 
     static DWORD verifyChangedCertificate(freerdp *, const char *host, UINT16, const char *, const char *, const char *, const char *,
                                           const char *, const char *, const char *, DWORD)
     {
-        qWarning("wildos-rdp: %s presented a different certificate from the one it had; refused", host);
+        qWarning("lsw-client: %s presented a different certificate from the one it had; refused", host);
         return 0;
     }
 
     static int logonErrorInfo(freerdp *, UINT32 data, UINT32 type)
     {
-        qInfo("wildos-rdp: logon %s [%s] at %lld ms", freerdp_get_logon_error_info_data(data), freerdp_get_logon_error_info_type(type),
+        qInfo("lsw-client: logon %s [%s] at %lld ms", freerdp_get_logon_error_info_data(data), freerdp_get_logon_error_info_type(type),
               connectClock.isValid() ? qint64(connectClock.elapsed()) : -1);
         return 1;
     }
@@ -299,13 +299,13 @@ struct ClientCallbacks {
     {
         // Windows is on this PC: a dropped connection is back within a
         // second or two, or not at all.
-        qInfo("wildos-rdp: reconnecting %s, attempt %zu", what, current + 1);
+        qInfo("lsw-client: reconnecting %s, attempt %zu", what, current + 1);
         return current < 2 ? 500 : 2000;
     }
 
     static void channelConnected(void *ctx, const ChannelConnectedEventArgs *e)
     {
-        if (qEnvironmentVariableIsSet("WILDOS_RDP_DEBUG")) {
+        if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
             qInfo("channel %s connected", e->name);
         }
         auto *context = static_cast<rdpContext *>(ctx);
@@ -338,7 +338,7 @@ struct ClientCallbacks {
             freerdp_client_OnChannelConnectedEventHandler(ctx, e);
             auto *gfx = static_cast<RdpgfxClientContext *>(e->pInterface);
             gfx->UpdateWindowFromSurface = updateWindowFromSurface;
-            if (qEnvironmentVariableIsSet("WILDOS_RDP_DEBUG")) {
+            if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
                 watchGfx(gfx);
             }
             std::lock_guard lock(self->m_channels);
@@ -422,7 +422,7 @@ struct ClientCallbacks {
         auto *self = static_cast<Client *>(rail->custom);
         step(5, "app started");
         if (result->execResult != RAIL_EXEC_S_OK) {
-            qWarning("wildos-rdp: Windows could not start the app (result %u, %u)", unsigned(result->execResult), unsigned(result->rawResult));
+            qWarning("lsw-client: Windows could not start the app (result %u, %u)", unsigned(result->execResult), unsigned(result->rawResult));
             Q_EMIT self->execFailed(result->execResult);
             freerdp_abort_connect_context(self->m_context);
         }
@@ -569,7 +569,7 @@ struct ClientCallbacks {
             freerdp_settings_set_string(settings, FreeRDP_RemoteApplicationProgram, program.isEmpty() ? nullptr : program.constData());
         }
         if (rc != CHANNEL_RC_OK && !(again && rc == ERROR_INVALID_PARAMETER)) {
-            qWarning("wildos-rdp: the app could not be asked for");
+            qWarning("lsw-client: the app could not be asked for");
             return false;
         }
         Q_EMIT self->railStarted();
@@ -636,7 +636,7 @@ struct ClientCallbacks {
         return TRUE;
     }
 
-    // With WILDOS_RDP_DEBUG: which surfaces Windows makes and which codecs it
+    // With LSW_DEBUG: which surfaces Windows makes and which codecs it
     // draws them with, to see where memory and time go.
     static inline pcRdpgfxCreateSurface createSurface = nullptr;
     static inline pcRdpgfxDeleteSurface deleteSurface = nullptr;
@@ -777,7 +777,7 @@ bool Client::configure(const QList<QByteArray> &args, QString *error)
     }
     std::vector<QByteArray> storage;
     storage.reserve(size_t(args.size()) + 1);
-    storage.push_back(QByteArrayLiteral("wildos-rdp"));
+    storage.push_back(QByteArrayLiteral("lsw-client"));
     for (const QByteArray &a : args) {
         storage.push_back(a);
     }
@@ -885,7 +885,7 @@ void Client::run()
         error = QString::fromUtf8(freerdp_get_last_error_name(code));
         authFailed = code == FREERDP_ERROR_AUTHENTICATION_FAILED || code == FREERDP_ERROR_CONNECT_LOGON_FAILURE
                      || code == FREERDP_ERROR_CONNECT_WRONG_PASSWORD || code == FREERDP_ERROR_CONNECT_ACCOUNT_RESTRICTION;
-        qWarning("wildos-rdp: connection failed: %s: %s", qPrintable(error), freerdp_get_last_error_string(code));
+        qWarning("lsw-client: connection failed: %s: %s", qPrintable(error), freerdp_get_last_error_string(code));
     } else {
         while (!freerdp_shall_disconnect_context(m_context)) {
             HANDLE handles[MAXIMUM_WAIT_OBJECTS] = {};
@@ -917,7 +917,7 @@ void Client::run()
             error = QString::fromUtf8(freerdp_get_error_info_name(info));
         }
         if (!error.isEmpty()) {
-            qWarning("wildos-rdp: disconnected: %s", qPrintable(error));
+            qWarning("lsw-client: disconnected: %s", qPrintable(error));
         }
     }
     if (m_stopping) {

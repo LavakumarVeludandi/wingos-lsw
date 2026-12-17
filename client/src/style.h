@@ -2,14 +2,15 @@
 
 #include <QColor>
 
-// The few WildOS.UI tokens the loading window needs, read the way
-// wildos-ui's Theme reads them (kdeglobals, wildosrc and the theme's JSON),
-// so the window matches the rest of the desktop without loading QML.
+// The desktop's look, read once from the XDG desktop portal's Settings
+// (works on GNOME, KDE and any desktop with a portal): light or dark, the
+// accent colour, high contrast and reduced motion. Without a portal it falls
+// back to a light look with the default accent.
 struct Style {
-    bool dark = true;
+    bool dark = false;
     bool contrast = false;
     bool reducedMotion = false;
-    // Style.glassWindow, Style.borderGlass and Style.ink.
+    // The window's background, its outline, and text on it.
     QColor glass;
     QColor border;
     QColor ink;

@@ -168,7 +168,7 @@ UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FO
     CLIPRDR_FORMAT_LIST_RESPONSE response = {};
     response.common.msgFlags = CB_RESPONSE_OK;
     const UINT rc = context->ClientFormatListResponse(context, &response);
-    if (qEnvironmentVariableIsSet("WILDOS_RDP_DEBUG")) {
+    if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
         qInfo("clipboard: Windows offers text %d, picture %d", text, image);
     }
     QMetaObject::invokeMethod(
@@ -235,7 +235,7 @@ void Clipboard::fetchNext()
         m_settingOwn = true;
         QGuiApplication::clipboard()->setMimeData(mime);
         m_settingOwn = false;
-        if (qEnvironmentVariableIsSet("WILDOS_RDP_DEBUG")) {
+        if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
             qInfo("clipboard: the desktop's clipboard now holds Windows' copy");
         }
         return;
@@ -254,7 +254,7 @@ void Clipboard::fetchNext()
 
 void Clipboard::received(quint32 format, const QByteArray &data)
 {
-    if (qEnvironmentVariableIsSet("WILDOS_RDP_DEBUG")) {
+    if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
         qInfo("clipboard: format %u, %lld bytes from Windows", format, qint64(data.size()));
     }
     // A format Windows could not give is marked done with an empty array,

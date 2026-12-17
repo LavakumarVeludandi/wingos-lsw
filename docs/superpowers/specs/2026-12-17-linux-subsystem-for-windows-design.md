@@ -1,6 +1,6 @@
 # Linux Subsystem for Windows (`lsw`): design
 
-Status: waiting for approval. Date: 2026-12-17.
+Status: approved 2026-12-17. Rust (with IronRDP) was tried the same day and dropped; back to the C++ fork.
 
 "Decided" means the project owner chose it. "Proposed" is a call made while writing this, open to change.
 
@@ -38,8 +38,8 @@ GPU passthrough, USB passthrough, pausing or saving Windows to disk, Windows Hom
 
 | | Approach | Trade-off |
 |---|---|---|
-| **A (decided)** | Fork `wildos-rdp`, then replace it module by module | Apps open early and existing fixes are kept; starts out looking like their code |
-| B | From scratch in Rust | Cleanest, slowest, rediscovers fixed bugs |
+| **A (decided)** | Fork `wildos-rdp` (C++), then replace it module by module | Apps open early and existing fixes are kept |
+| B (tried, dropped) | Rust with IronRDP | IronRDP connected and launched Notepad, but no app window reached the screen; too much to build on |
 | C | Port all of Windows mode | Most features, but tied to Debian, libvirt and WildOS |
 
 ## What the test showed (2026-12-17)
@@ -102,6 +102,8 @@ The home folder is shared through RDP's drive channel, as WinApps does now, so e
 - It reaches the client on standard input only, never on a command line or in a log.
 - RDP listens on `127.0.0.1` only. The certificate is remembered on first use and a change is refused.
 - Adopting a container never recreates or deletes it or its disk.
+- Everything the Windows side sends is untrusted: surface sizes are checked against the real buffer, and strings are read only within their fixed length. (Both were flagged in `wildos-rdp`'s C++.)
+- Window titles and file names stay out of normal logs; they appear only with debug logging on.
 
 ### Errors
 

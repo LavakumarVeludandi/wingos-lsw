@@ -15,11 +15,11 @@
 
 class Client;
 
-// A whole remote desktop, the engine's second mode beside Windows mode's
+// A whole remote desktop, the engine's second mode beside lsw's
 // RemoteApp windows: the same Client (connection, graphics pipeline,
 // clipboard, sound, drives, reconnecting), drawn as one picture.
 //
-// Where Windows mode trusts its own VM without asking, a desktop belongs to
+// Where lsw trusts its own VM without asking, a desktop belongs to
 // someone else: the certificate, the sign-in and each reconnection attempt
 // are questions for the person. FreeRDP asks them on its own thread, which
 // waits here until the GUI thread answers.

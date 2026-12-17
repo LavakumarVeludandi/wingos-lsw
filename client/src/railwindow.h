@@ -40,7 +40,7 @@ public:
     // Where Windows has the window, in its desktop's pixels.
     QRect frame() const { return m_frame; }
     Rail *rail() const { return m_rail; }
-    // Ties the window to the one the org.wildos.rdp.place KWin script sees:
+    // Ties the window to the one the window-placement extension sees:
     // a Wayland client can't learn where its own window is.
     quint64 placeKey() const { return m_placeKey; }
     // Where it is on this desktop, in logical units, as KWin last said.

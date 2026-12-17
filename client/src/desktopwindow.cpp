@@ -64,9 +64,9 @@ DesktopWindow::DesktopWindow(const QString &title)
     connect(m_session, &DesktopSession::finished, this, [this](const QString &code, bool authFailed) {
         m_connected = false;
         if (authFailed) {
-            // Windows mode's agent reads its log for this word, and sets a
+            // lsw reads the log for this word, and sets a
             // new password next time.
-            qWarning("wildos-rdp: LOGON_FAILURE, Windows refused the password");
+            qWarning("lsw-client: LOGON_FAILURE, Windows refused the password");
         }
         Q_EMIT ended(code);
     });

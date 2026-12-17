@@ -6,13 +6,13 @@
 class Rail;
 class Client;
 
-// org.wildos.RemoteApp on the session bus, for the Windows mode agent:
+// org.lsw.Client on the session bus, for the lsw agent:
 // it shows a loading window the moment an app is asked for, tells the
 // windows which app they belong to, and hears what happened to both.
 class Service : public QObject
 {
     Q_OBJECT
-    Q_CLASSINFO("D-Bus Interface", "org.wildos.RemoteApp")
+    Q_CLASSINFO("D-Bus Interface", "org.lsw.Client")
 
 public:
     Service(Rail *rail, Client *client, QObject *parent = nullptr);
@@ -41,8 +41,8 @@ public Q_SLOTS:
     void Disconnect();
     // {"connected": bool, "windows": [{"id": n, "app": s, "visible": b}]}
     QString Status();
-    // Where each app's window was last, for the org.wildos.rdp.place KWin
-    // script: {"wildos-winmode-word": {"x": n, "y": n}}.
+    // Where each app's window was last, for the window-placement extension KWin
+    // script: {"lsw-word": {"x": n, "y": n}}.
     QString Placements();
     // Doubles: the KWin script's numbers are JavaScript's, and D-Bus only
     // delivers a call whose argument types match exactly.

@@ -215,7 +215,7 @@ bool DesktopSession::configure(const QList<QByteArray> &args, QString *error)
         return false;
     }
     std::vector<QByteArray> storage;
-    storage.push_back(QByteArrayLiteral("wildos-remote"));
+    storage.push_back(QByteArrayLiteral("lsw-client"));
     for (const QByteArray &a : args) {
         storage.push_back(a);
     }

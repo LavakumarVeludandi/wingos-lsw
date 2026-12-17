@@ -96,7 +96,7 @@ public:
     // platform's bar along the screen's edge with its panels below) need
     // each where Windows has it, and Windows needs to hear where each is
     // moved to here, or the app saves a layout nobody sees. A window about
-    // to show is offered to the org.wildos.rdp.place KWin script, which
+    // to show is offered to the window-placement extension, which
     // takes it by app id and size as KWin maps it, puts it there and says
     // where it is after every move.
     void offerPlace(RailWindow *window, quint32 state);

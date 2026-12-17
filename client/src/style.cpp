@@ -1,99 +1,76 @@
 #include "style.h"
 
-#include <KConfigGroup>
-#include <KSharedConfig>
-
-#include <QFile>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QStandardPaths>
-
-#include <algorithm>
+#include <QDBusArgument>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusVariant>
 
 namespace
 {
-const QColor glacier(0x8f, 0xb4, 0xff);
-const QColor darkReference = QColor::fromRgbF(24 / 255.0, 26 / 255.0, 34 / 255.0, 0.95);
-const QColor lightReference = QColor::fromRgbF(243 / 255.0, 243 / 255.0, 243 / 255.0, 0.96);
+// GNOME's default accent (blue), used when the desktop names none.
+const QColor defaultAccent(0x35, 0x84, 0xe4);
 
-QColor parseColour(const QString &value)
+// One setting from org.freedesktop.portal.Settings, or an invalid QVariant.
+// A short timeout: the loading window must never wait on the portal.
+QVariant readSetting(const QString &ns, const QString &key)
 {
-    const QStringList parts = value.split(QLatin1Char(','));
-    if (parts.size() >= 3) {
-        return QColor(parts[0].trimmed().toInt(), parts[1].trimmed().toInt(), parts[2].trimmed().toInt());
+    QDBusMessage m = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.portal.Desktop"), QStringLiteral("/org/freedesktop/portal/desktop"),
+                                                    QStringLiteral("org.freedesktop.portal.Settings"), QStringLiteral("ReadOne"));
+    m.setArguments({ns, key});
+    const QDBusMessage reply = QDBusConnection::sessionBus().call(m, QDBus::Block, 300);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) {
+        return {};
     }
-    return value.isEmpty() ? QColor() : QColor(value);
+    QVariant v = reply.arguments().first();
+    // A variant may arrive wrapped once or twice, depending on the portal.
+    while (v.canConvert<QDBusVariant>()) {
+        v = v.value<QDBusVariant>().variant();
+    }
+    return v;
 }
 
-QColor jsonColour(const QJsonValue &value)
+// accent-color is a (ddd) struct of sRGB values from 0 to 1; anything out of
+// that range means the desktop has no accent set.
+QColor readAccent()
 {
-    if (value.isString()) {
-        return QColor(value.toString());
+    const QVariant v = readSetting(QStringLiteral("org.freedesktop.appearance"), QStringLiteral("accent-color"));
+    if (!v.canConvert<QDBusArgument>()) {
+        return {};
     }
-    const QJsonObject object = value.toObject();
-    QColor colour(object.value(QStringLiteral("colour")).toString());
-    if (colour.isValid()) {
-        colour.setAlphaF(object.value(QStringLiteral("alpha")).toDouble(1.0));
-    }
-    return colour;
-}
-
-// Style.tinted: each channel scaled by the theme's share of the reference
-// glass, the alpha moved by the theme's difference.
-QColor tinted(const QColor &tint, const QColor &ref, int r, int g, int b, double a)
-{
-    return QColor::fromRgbF(std::min(1.0, r / 255.0 * tint.redF() / ref.redF()), std::min(1.0, g / 255.0 * tint.greenF() / ref.greenF()),
-                            std::min(1.0, b / 255.0 * tint.blueF() / ref.blueF()),
-                            std::clamp(a + tint.alphaF() - ref.alphaF(), 0.0, 1.0));
+    const QDBusArgument arg = v.value<QDBusArgument>();
+    double r = -1, g = -1, b = -1;
+    arg.beginStructure();
+    arg >> r >> g >> b;
+    arg.endStructure();
+    auto ok = [](double c) { return c >= 0 && c <= 1; };
+    return ok(r) && ok(g) && ok(b) ? QColor::fromRgbF(float(r), float(g), float(b)) : QColor();
 }
 }
 
 Style Style::read()
 {
     Style s;
-    KSharedConfigPtr globals = KSharedConfig::openConfig(QStringLiteral("kdeglobals"));
-    const KConfigGroup general = globals->group(QStringLiteral("General"));
-    s.accent = parseColour(general.readEntry("AccentColor"));
+    // color-scheme: 1 prefers dark, 2 prefers light, 0 no preference (light).
+    s.dark = readSetting(QStringLiteral("org.freedesktop.appearance"), QStringLiteral("color-scheme")).toUInt() == 1;
+    s.contrast = readSetting(QStringLiteral("org.freedesktop.appearance"), QStringLiteral("contrast")).toUInt() == 1;
+    const QVariant animations = readSetting(QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("enable-animations"));
+    s.reducedMotion = animations.isValid() && !animations.toBool();
+    s.accent = readAccent();
     if (!s.accent.isValid()) {
-        s.accent = glacier;
+        s.accent = defaultAccent;
     }
-    const QString scheme = general.readEntry("ColorScheme", QStringLiteral("WildOS"));
-    const QColor window = parseColour(globals->group(QStringLiteral("Colors:Window")).readEntry("BackgroundNormal"));
-    s.contrast = scheme == QLatin1String("WildOSHighContrast");
     if (s.contrast) {
-        s.dark = true;
-    } else if (window.isValid()) {
-        s.dark = window.lightnessF() < 0.5;
-    } else {
-        s.dark = !scheme.contains(QLatin1String("Light"));
-    }
-    s.reducedMotion = globals->group(QStringLiteral("KDE")).readEntry("AnimationDurationFactor", 1.0) <= 0.0;
-
-    const QString id = KSharedConfig::openConfig(QStringLiteral("wildosrc"))->group(QStringLiteral("Theme")).readEntry("Id", QStringLiteral("dawn"));
-    QJsonObject theme;
-    const QString path = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QStringLiteral("wildos/themes/%1.json").arg(id));
-    QFile file(path);
-    if (!path.isEmpty() && file.open(QIODevice::ReadOnly)) {
-        theme = QJsonDocument::fromJson(file.readAll()).object();
-    }
-    const QString mode = theme.value(QStringLiteral("mode")).toString();
-    const QColor themeGlass = jsonColour(theme.value(QStringLiteral("glass")));
-    const QColor ref = s.dark ? darkReference : lightReference;
-    const bool themed = !s.contrast && !mode.isEmpty() && (mode == QLatin1String("dark")) == s.dark && themeGlass.isValid();
-    const QColor tint = themed ? themeGlass : ref;
-
-    if (s.contrast) {
-        s.glass = Qt::black;
-        s.border = Qt::white;
-        s.ink = Qt::white;
+        s.glass = s.dark ? Qt::black : Qt::white;
+        s.ink = s.dark ? Qt::white : Qt::black;
+        s.border = s.ink;
     } else if (s.dark) {
-        s.glass = tinted(tint, ref, 24, 26, 34, 0.95);
-        s.border = QColor::fromRgbF(1, 1, 1, 0.093);
+        s.glass = QColor(0x24, 0x24, 0x2a);
+        s.border = QColor::fromRgbF(1, 1, 1, 0.10f);
         s.ink = Qt::white;
     } else {
-        s.glass = tinted(tint, ref, 243, 243, 243, 0.96);
-        s.border = QColor::fromRgbF(0, 0, 0, 0.073);
-        s.ink = QColor::fromRgbF(0, 0, 0, 0.896);
+        s.glass = QColor(0xfa, 0xfa, 0xfb);
+        s.border = QColor::fromRgbF(0, 0, 0, 0.10f);
+        s.ink = QColor::fromRgbF(0, 0, 0, 0.85f);
     }
     return s;
 }

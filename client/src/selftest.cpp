@@ -53,10 +53,10 @@ void key(QWindow *w, int evdev, bool down)
 
 void startSelfTest(Rail *rail, Client *client)
 {
-    const QString text = qEnvironmentVariable("WILDOS_RDP_TEST_TYPE");
-    const QString click = qEnvironmentVariable("WILDOS_RDP_TEST_CLICK");
-    const QString dump = qEnvironmentVariable("WILDOS_RDP_TEST_DUMP");
-    const int quit = qEnvironmentVariableIntValue("WILDOS_RDP_TEST_QUIT");
+    const QString text = qEnvironmentVariable("LSW_TEST_TYPE");
+    const QString click = qEnvironmentVariable("LSW_TEST_CLICK");
+    const QString dump = qEnvironmentVariable("LSW_TEST_DUMP");
+    const int quit = qEnvironmentVariableIntValue("LSW_TEST_QUIT");
     if (text.isEmpty() && click.isEmpty() && dump.isEmpty()) {
         return;
     }
@@ -149,7 +149,7 @@ void startSelfTest(Rail *rail, Client *client)
                             }
                         }
                     }
-                    qInfo("wildos-rdp: test pictures in %s", qPrintable(dump));
+                    qInfo("lsw-client: test pictures in %s", qPrintable(dump));
                 }
                 if (quit > 0) {
                     QTimer::singleShot(quit * 1000, rail, [client] { client->stop(); });

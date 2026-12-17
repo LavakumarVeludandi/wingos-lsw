@@ -15,9 +15,9 @@ class DesktopSession;
 // the keyboard and pointer going to Windows. Windows lays its desktop out
 // again for each new window size.
 //
-// Windows mode's own VM is trusted the way its app windows trust it: a
+// lsw's own VM is trusted the way its app windows trust it: a
 // certificate seen for the first time is kept, and a changed one is refused
-// (Windows mode forgets the old one itself when Windows is set up again).
+// (lsw forgets the old one itself when Windows is set up again).
 //
 // Ctrl+Alt+Break, as in Windows' own Remote Desktop, or Ctrl+Alt+Enter on
 // keyboards without Break, switches it to full screen and back. In full
