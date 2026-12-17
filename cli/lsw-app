@@ -1,0 +1,517 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Windows Apps: the machines lsw knows, and their apps.
+
+A GTK 4 / libadwaita window over the lsw command's own functions, so the app
+and the terminal always do the same thing.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shlex
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+
+_here = Path(os.path.realpath(__file__)).parent
+_loader = importlib.machinery.SourceFileLoader("lsw", str(_here / "lsw"))
+_spec = importlib.util.spec_from_loader("lsw", _loader)
+lsw = importlib.util.module_from_spec(_spec)
+_loader.exec_module(lsw)
+
+APP_ID = "org.lsw.App"
+KIND_LABELS = {"docker": "Docker container", "podman": "Podman container", "libvirt": "Virtual machine", "remote": "Another PC"}
+REFRESH_SECONDS = 3
+
+
+def background(work, done):
+    """Runs work() off the GUI thread and done(result, error) back on it."""
+    def run():
+        try:
+            result, error = work(), None
+        except lsw.Failure as e:
+            result, error = None, str(e)
+        except Exception as e:  # noqa: BLE001 - shown to the user, never lost
+            result, error = None, f"{type(e).__name__}: {e}"
+
+        def finish():
+            done(result, error)
+            return False
+        GLib.idle_add(finish)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def machine_status(name, m):
+    """What the machine page shows; slow (asks docker, virsh), so off the GUI thread."""
+    state, why = lsw.runtime_state(m)
+    answering = lsw.port_open(m, timeout=0.5)
+    connected, shown, parked = False, 0, 0
+    current = lsw.connected_machine()
+    if current == name:
+        r = subprocess.run(["busctl", "--user", "--json=short", "call", lsw.BUS_NAME, lsw.BUS_PATH, lsw.BUS_NAME, "Status"],
+                           text=True, capture_output=True, timeout=5)
+        try:
+            status = json.loads(json.loads(r.stdout)["data"][0])
+            connected = status["connected"]
+            shown = sum(1 for w in status["windows"] if w.get("visible"))
+            parked = sum(1 for w in status["windows"] if w.get("parked"))
+        except (ValueError, KeyError, IndexError):
+            connected = True
+    return {"state": state, "why": why, "answering": answering, "connected": connected, "shown": shown, "parked": parked,
+            "other": current if current != name else None}
+
+
+def icon_image(path, size=32):
+    if path and Path(path).is_file():
+        image = Gtk.Image.new_from_file(path)
+    else:
+        image = Gtk.Image.new_from_icon_name("application-x-executable")
+    image.set_pixel_size(size)
+    return image
+
+
+class AddMachineDialog(Adw.Dialog):
+    def __init__(self, window):
+        super().__init__(title="Add a Machine", content_width=460)
+        self.window = window
+        view = Adw.ToolbarView()
+        header = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda *_: self.close())
+        self.add_button = Gtk.Button(label="Add", css_classes=["suggested-action"])
+        self.add_button.connect("clicked", self.on_add)
+        header.pack_start(cancel)
+        header.pack_end(self.add_button)
+        view.add_top_bar(header)
+
+        page = Adw.PreferencesPage()
+        machine = Adw.PreferencesGroup(description="Where Windows runs. Containers and virtual machines start when an app opens.")
+        self.name = Adw.EntryRow(title="Name (like office or work-pc)")
+        self.kind = Adw.ComboRow(title="Kind", model=Gtk.StringList.new(list(KIND_LABELS.values())))
+        self.container = Adw.EntryRow(title="Container name")
+        self.vm = Adw.EntryRow(title="Virtual machine name")
+        self.host = Adw.EntryRow(title="Address", text="127.0.0.1")
+        self.port = Adw.SpinRow.new_with_range(1, 65535, 1)
+        self.port.set_title("Port")
+        self.port.set_value(3389)
+        for row in (self.name, self.kind, self.container, self.vm, self.host, self.port):
+            machine.add(row)
+        self.kind.connect("notify::selected", lambda *_: self.update_kind())
+
+        account = Adw.PreferencesGroup(title="Windows Account", description="The password is kept in the keyring.")
+        self.user = Adw.EntryRow(title="User name")
+        self.password = Adw.PasswordEntryRow(title="Password")
+        self.domain = Adw.EntryRow(title="Domain (if any)")
+        for row in (self.user, self.password, self.domain):
+            account.add(row)
+
+        sharing = Adw.PreferencesGroup(title="Sharing")
+        self.share = Adw.SwitchRow(title="Share My Home Folder",
+                                   subtitle="Windows can read and change everything in it, keys included. Only for machines you trust.")
+        sharing.add(self.share)
+
+        for group in (machine, account, sharing):
+            page.add(group)
+        view.set_content(page)
+        self.set_child(view)
+        self.update_kind()
+
+    def kind_value(self):
+        return list(KIND_LABELS)[self.kind.get_selected()]
+
+    def update_kind(self):
+        kind = self.kind_value()
+        self.container.set_visible(kind in ("docker", "podman"))
+        self.vm.set_visible(kind == "libvirt")
+
+    def on_add(self, *_):
+        args = dict(name=self.name.get_text().strip(), kind=self.kind_value(), host=self.host.get_text().strip(),
+                    port=int(self.port.get_value()), user=self.user.get_text().strip(), password=self.password.get_text(),
+                    domain=self.domain.get_text().strip(), container=self.container.get_text().strip(),
+                    vm=self.vm.get_text().strip(), share_home=self.share.get_active())
+        self.add_button.set_sensitive(False)
+
+        def done(_, error):
+            self.add_button.set_sensitive(True)
+            if error:
+                self.window.toast(error)
+                return
+            self.close()
+            self.window.reload(select=args["name"])
+
+        background(lambda: lsw.add_machine(**args), done)
+
+
+class MachinePage(Adw.NavigationPage):
+    def __init__(self, window, name, m):
+        super().__init__(title=name, tag=name)
+        self.window, self.name, self.m = window, name, m
+        self.status = None
+        self.busy = False
+
+        view = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        menu = Gio.Menu()
+        menu.append("Make Default", "machine.default")
+        menu.append("Forget Machine…", "machine.remove")
+        header.pack_end(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, tooltip_text="Machine Menu"))
+        actions = Gio.SimpleActionGroup()
+        for action_name, callback in (("default", self.on_default), ("remove", self.on_remove)):
+            action = Gio.SimpleAction.new(action_name, None)
+            action.connect("activate", callback)
+            actions.add_action(action)
+        self.insert_action_group("machine", actions)
+        view.add_top_bar(header)
+
+        page = Adw.PreferencesPage()
+        overview = Adw.PreferencesGroup(title=KIND_LABELS[m["kind"]], description=GLib.markup_escape_text(self.describe()))
+        buttons = Gtk.Box(spacing=6)
+        self.start_button = Gtk.Button(label="Start", visible=False)
+        self.start_button.connect("clicked", self.on_start)
+        self.stop_button = Gtk.Button(label="Shut Down", visible=False)
+        self.stop_button.connect("clicked", self.on_stop)
+        self.disconnect_button = Gtk.Button(label="Disconnect", visible=False,
+                                            tooltip_text="Close the connection; apps keep running in Windows")
+        self.disconnect_button.connect("clicked", self.on_disconnect)
+        for b in (self.start_button, self.stop_button, self.disconnect_button):
+            buttons.append(b)
+        overview.set_header_suffix(buttons)
+        self.state_row = Adw.ActionRow(title="Windows", subtitle="Checking…")
+        self.dot = Gtk.Image(icon_name="media-record-symbolic", css_classes=["dim-label"])
+        self.state_row.add_prefix(self.dot)
+        self.connection_row = Adw.ActionRow(title="Connection", subtitle="Checking…")
+        self.connection_row.add_prefix(Gtk.Image(icon_name="network-wired-symbolic"))
+        overview.add(self.state_row)
+        overview.add(self.connection_row)
+        page.add(overview)
+
+        run_group = Adw.PreferencesGroup()
+        self.program = Adw.EntryRow(title="Open a program: a name like notepad, or C:\\path\\app.exe", show_apply_button=True)
+        self.program.connect("apply", self.on_run_program)
+        run_group.add(self.program)
+        page.add(run_group)
+
+        self.app_rows = []
+        apps = sorted(m.get("apps", []), key=lambda a: a["name"].lower())
+        if apps:
+            self.search = Gtk.SearchEntry(placeholder_text="Search apps")
+            self.search.connect("search-changed", lambda *_: self.filter_apps())
+            search_group = Adw.PreferencesGroup()
+            search_group.add(self.search)
+            page.add(search_group)
+        titles = {"winapps": ("Apps", "Set up in WinApps. The grid button puts an app in the app grid."),
+                  "": ("Apps", None), "found": ("Other Programs", "Found installed on the machine.")}
+        for source in ("winapps", "", "found"):
+            chosen = [a for a in apps if a.get("source", "") == source]
+            if not chosen:
+                continue
+            title, description = titles[source]
+            group = Adw.PreferencesGroup(title=title, description=description)
+            for app in chosen:
+                row = self.app_row(app)
+                group.add(row)
+                self.app_rows.append((row, group, app))
+            page.add(group)
+        if not apps:
+            page.add(Adw.PreferencesGroup(title="Apps", description="No apps saved for this machine yet. Open programs by name above."))
+
+        view.set_content(page)
+        self.set_child(view)
+
+    def describe(self):
+        m = self.m
+        where = m.get("container") or m.get("domain") or ""
+        share = "home folder shared" if m.get("share_home") else "nothing shared"
+        return " · ".join(p for p in (where, f"{m['user']} at {m['host']}:{m['port']}", share) if p)
+
+    def app_row(self, app):
+        row = Adw.ActionRow(title=GLib.markup_escape_text(app["name"]), subtitle=GLib.markup_escape_text(app["program"]),
+                            subtitle_lines=1, activatable=True)
+        row.add_prefix(icon_image(app.get("icon")))
+        grid = Gtk.ToggleButton(icon_name="view-app-grid-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
+                                tooltip_text="Show in the app grid", active=lsw.has_shortcut(self.name, app))
+        grid.connect("toggled", self.on_grid, app)
+        row.add_suffix(grid)
+        open_button = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+        open_button.connect("clicked", lambda *_: self.open_app(app))
+        row.add_suffix(open_button)
+        row.connect("activated", lambda *_: self.open_app(app))
+        return row
+
+    def filter_apps(self):
+        text = self.search.get_text().lower()
+        shown = {}
+        for row, group, app in self.app_rows:
+            show = not text or text in app["name"].lower() or text in app["program"].lower()
+            row.set_visible(show)
+            shown[group] = shown.get(group, False) or show
+        for group, any_shown in shown.items():
+            group.set_visible(any_shown)
+
+    # ---- status
+
+    def show_status(self, status):
+        self.status = status
+        state = status["state"]
+        if state == "running":
+            text, look = ("Running", "success") if status["answering"] else ("Starting up", "warning")
+        elif state == "stopped":
+            text, look = "Shut down", "dim-label"
+        else:
+            text, look = (f"Unknown: {status['why']}" if status["why"] else "Unknown"), "error"
+        self.state_row.set_subtitle(GLib.markup_escape_text(text))
+        self.dot.set_css_classes([look])
+        if status["connected"]:
+            hidden = f", {status['parked']} kept hidden" if status["parked"] else ""
+            self.connection_row.set_subtitle(f"Connected: {status['shown']} windows on this desktop{hidden}")
+        elif status["other"]:
+            self.connection_row.set_subtitle(f"Not connected; the connection is to {status['other']}")
+        else:
+            self.connection_row.set_subtitle("Not connected. Opening an app connects.")
+        kind = self.m["kind"]
+        self.start_button.set_visible(kind != "remote" and state == "stopped")
+        self.stop_button.set_visible(kind != "remote" and state == "running")
+        self.disconnect_button.set_visible(status["connected"])
+        for b in (self.start_button, self.stop_button, self.disconnect_button):
+            b.set_sensitive(not self.busy)
+
+    def refresh(self):
+        def done(status, error):
+            if status:
+                self.show_status(status)
+        background(lambda: machine_status(self.name, self.m), done)
+
+    def act(self, work, message):
+        self.busy = True
+        self.window.toast(message)
+        if self.status:
+            self.show_status(self.status)
+
+        def done(_, error):
+            self.busy = False
+            if error:
+                self.window.toast(error)
+            self.refresh()
+
+        background(work, done)
+
+    # ---- actions
+
+    def open_app(self, app):
+        self.act(lambda: lsw.run(self.name, self.m, None, [], app=app), f"Opening {app['name']}…")
+
+    def on_run_program(self, entry):
+        text = entry.get_text().strip()
+        if not text:
+            return
+        try:
+            parts = [p.strip('"') for p in shlex.split(text, posix=False)]
+        except ValueError as e:
+            self.window.toast(str(e))
+            return
+        entry.set_text("")
+        self.act(lambda: lsw.run(self.name, self.m, parts[0], parts[1:]), f"Opening {parts[0]}…")
+
+    def on_grid(self, button, app):
+        if button.get_active():
+            background(lambda: lsw.add_shortcut(self.name, self.m, app),
+                       lambda _, error: self.window.toast(error or f"{app['name']} is in the app grid"))
+        else:
+            background(lambda: lsw.remove_shortcut(self.name, app),
+                       lambda _, error: self.window.toast(error or f"{app['name']} is out of the app grid"))
+
+    def on_start(self, *_):
+        def work():
+            lsw.start_machine(self.m)
+            lsw.wait_for_rdp(self.m)
+        self.act(work, f"Starting {self.name}…")
+
+    def on_stop(self, *_):
+        dialog = Adw.AlertDialog(heading=f"Shut Down {self.name}?",
+                                 body="Windows shuts down as it would on its own. Unsaved work in its apps may be lost.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("stop", "Shut Down")
+        dialog.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def work():
+            if lsw.connected_machine() == self.name:
+                lsw.gdbus("Disconnect")
+            lsw.stop_machine(self.m)
+
+        def chosen(_, response):
+            if response == "stop":
+                self.act(work, f"Shutting down {self.name}…")
+
+        dialog.connect("response", chosen)
+        dialog.present(self.window)
+
+    def on_disconnect(self, *_):
+        self.act(lambda: lsw.gdbus("Disconnect"), "Disconnecting…")
+
+    def on_default(self, *_):
+        data = lsw.load()
+        data["default"] = self.name
+        lsw.save(data)
+        self.window.reload(select=self.name)
+
+    def on_remove(self, *_):
+        dialog = Adw.AlertDialog(heading=f"Forget {self.name}?",
+                                 body="Its saved settings, password and app grid entries are removed. "
+                                      "The machine itself, its container or VM and its files are not touched.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("remove", "Forget")
+        dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def done(_, error):
+            if error:
+                self.window.toast(error)
+            else:
+                self.window.reload()
+
+        def chosen(_, response):
+            if response == "remove":
+                background(lambda: lsw.remove_machine(self.name), done)
+
+        dialog.connect("response", chosen)
+        dialog.present(self.window)
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Windows Apps", default_width=980, default_height=720)
+        self.toasts = Adw.ToastOverlay()
+        self.split = Adw.NavigationSplitView(min_sidebar_width=220, max_sidebar_width=280)
+        self.toasts.set_child(self.split)
+        self.set_content(self.toasts)
+
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
+        narrow.add_setter(self.split, "collapsed", True)
+        self.add_breakpoint(narrow)
+
+        sidebar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        add_menu = Gio.Menu()
+        add_menu.append("Add a Machine…", "win.add")
+        add_menu.append("Use My WinApps Setup", "win.adopt")
+        header.pack_start(Gtk.MenuButton(icon_name="list-add-symbolic", menu_model=add_menu, tooltip_text="Add a Machine"))
+        sidebar.add_top_bar(header)
+        self.list = Gtk.ListBox(css_classes=["navigation-sidebar"])
+        self.list.connect("row-selected", self.on_selected)
+        sidebar.set_content(Gtk.ScrolledWindow(child=self.list, vexpand=True))
+        self.split.set_sidebar(Adw.NavigationPage(title="Machines", child=sidebar))
+
+        for name, callback in (("add", lambda *_: AddMachineDialog(self).present(self)), ("adopt", self.on_adopt)):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", callback)
+            self.add_action(action)
+
+        self.page = None
+        self.reload()
+        GLib.timeout_add_seconds(REFRESH_SECONDS, self.tick)
+
+    def toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=4))
+
+    def tick(self):
+        if self.page and self.is_visible():
+            self.page.refresh()
+        return True
+
+    def reload(self, select=None):
+        try:
+            self.data = lsw.load()
+        except lsw.Failure as e:
+            self.data = {"default": None, "machines": {}}
+            self.toast(str(e))
+        while (row := self.list.get_row_at_index(0)) is not None:
+            self.list.remove(row)
+        names = list(self.data["machines"])
+        for name in names:
+            m = self.data["machines"][name]
+            subtitle = KIND_LABELS[m["kind"]] + (" · default" if name == self.data["default"] else "")
+            row = Adw.ActionRow(title=name, subtitle=subtitle)
+            row.machine = name
+            self.list.append(row)
+        if not names:
+            self.page = None
+            self.split.set_content(self.empty_page())
+            return
+        chosen = select if select in names else (self.data["default"] if self.data["default"] in names else names[0])
+        self.list.select_row(self.list.get_row_at_index(names.index(chosen)))
+
+    def empty_page(self):
+        status = Adw.StatusPage(icon_name=APP_ID, title="No Machines Yet",
+                                description="Add the Windows you have: a container, a virtual machine or another PC.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER)
+        if lsw.WINAPPS_CONF.exists():
+            adopt = Gtk.Button(label="Use My WinApps Setup", css_classes=["pill", "suggested-action"])
+            adopt.connect("clicked", self.on_adopt)
+            box.append(adopt)
+        add = Gtk.Button(label="Add a Machine", css_classes=["pill"])
+        add.connect("clicked", lambda *_: AddMachineDialog(self).present(self))
+        box.append(add)
+        status.set_child(box)
+        view = Adw.ToolbarView(content=status)
+        view.add_top_bar(Adw.HeaderBar())
+        return Adw.NavigationPage(title="Windows Apps", child=view)
+
+    def on_selected(self, _, row):
+        if row is None:
+            return
+        name = row.machine
+        self.page = MachinePage(self, name, self.data["machines"][name])
+        self.split.set_content(self.page)
+        self.split.set_show_content(True)
+        self.page.refresh()
+
+    def on_adopt(self, *_):
+        if not lsw.WINAPPS_CONF.exists():
+            self.toast("No WinApps setup found.")
+            return
+        name = "windows" if "windows" not in self.data["machines"] else "winapps"
+        args = type("Args", (), {"name": name, "force": False})()
+
+        def done(_, error):
+            if error:
+                self.toast(error)
+            else:
+                self.reload(select=name)
+
+        background(lambda: lsw.cmd_adopt_winapps(args), done)
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+
+    def do_activate(self):
+        window = self.get_active_window() or Window(self)
+        window.present()
+        if os.environ.get("LSW_APP_SHOT_DIALOG"):
+            GLib.timeout_add(800, lambda: AddMachineDialog(window).present(window) and False)
+        if shot := os.environ.get("LSW_APP_SHOT"):
+            # For checking the look: a picture of the window, then quit.
+            GLib.timeout_add(2500, self.save_shot, window, shot)
+
+    def save_shot(self, window, path):
+        paintable = Gtk.WidgetPaintable.new(window)
+        snapshot = Gtk.Snapshot()
+        paintable.snapshot(snapshot, window.get_width(), window.get_height())
+        node = snapshot.to_node()
+        if node:
+            window.get_renderer().render_texture(node, None).save_to_png(path)
+        self.quit()
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))

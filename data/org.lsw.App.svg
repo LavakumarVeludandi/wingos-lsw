@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Linux Subsystem for Windows: a Linux window with a Windows app's window in front. -->
+  <defs>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#62a0ea"/>
+      <stop offset="1" stop-color="#1c71d8"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="14" width="82" height="70" rx="12" fill="#deddda"/>
+  <rect x="10" y="10" width="82" height="70" rx="12" fill="#f6f5f4" stroke="#9a9996" stroke-width="3"/>
+  <path d="M11.5 30 H90.5" stroke="#9a9996" stroke-width="3"/>
+  <circle cx="24" cy="20" r="3.5" fill="#9a9996"/>
+  <circle cx="35" cy="20" r="3.5" fill="#9a9996"/>
+  <rect x="38" y="48" width="82" height="70" rx="12" fill="#1a5fb4"/>
+  <rect x="38" y="44" width="82" height="70" rx="12" fill="url(#front)" stroke="#ffffff" stroke-width="4"/>
+  <rect x="47" y="53" width="64" height="9" rx="4.5" fill="#ffffff" fill-opacity="0.35"/>
+  <rect x="47" y="72" width="64" height="6" rx="3" fill="#ffffff" fill-opacity="0.9"/>
+  <rect x="47" y="84" width="48" height="6" rx="3" fill="#ffffff" fill-opacity="0.9"/>
+  <rect x="47" y="96" width="56" height="6" rx="3" fill="#ffffff" fill-opacity="0.9"/>
+</svg>

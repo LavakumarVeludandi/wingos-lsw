@@ -42,5 +42,61 @@ class Programs(unittest.TestCase):
         self.assertEqual(lsw.program_parts(r"C:\Program Files\App\My App.exe")[1:], ("lsw-my-app", "My App"))
 
 
+class Detected(unittest.TestCase):
+    def test_lists_in_step(self):
+        text = 'NAMES=()\nNAMES+=("Paint .NET")\nEXES+=("C:\\Program Files\\paint.net\\paintdotnet.exe")\nICONS+=("iVBOR")\n'
+        self.assertEqual(lsw.parse_detected(text), [{"name": "Paint .NET", "program": "C:\\Program Files\\paint.net\\paintdotnet.exe", "icon": "iVBOR"}])
+
+
+class Paths(unittest.TestCase):
+    def test_home_files_and_refusals(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as home:
+            old = os.environ.get("HOME")
+            os.environ["HOME"] = home
+            try:
+                Path(home, "Docs").mkdir()
+                f = Path(home, "Docs", "a b.docx")
+                f.write_text("x")
+                self.assertEqual(lsw.to_windows_path(str(f), {"share_home": True}), "\\\\tsclient\\home\\Docs\\a b.docx")
+                self.assertEqual(lsw.to_windows_path("/c", {"share_home": True}), "/c")
+                with self.assertRaises(lsw.Failure):
+                    lsw.to_windows_path(str(f), {"share_home": False})
+                with self.assertRaises(lsw.Failure):
+                    lsw.to_windows_path("/etc/hostname", {"share_home": True})
+            finally:
+                os.environ["HOME"] = old
+
+
+class DesktopExec(unittest.TestCase):
+    def test_quote(self):
+        self.assertEqual(lsw.desktop_quote("run"), "run")
+        self.assertEqual(lsw.desktop_quote("/home/me/My Apps/lsw"), '"/home/me/My Apps/lsw"')
+        self.assertEqual(lsw.desktop_quote('a"$b'), '"a\\\\"\\\\$b"')
+
+
+class ImportWinApps(unittest.TestCase):
+    def test_entries_scan_and_duplicates(self):
+        import base64, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "apps" / "word-o365").mkdir(parents=True)
+            (d / "apps" / "word-o365" / "info").write_text('NAME="Word"\nFULL_NAME="Microsoft Word"\nWIN_EXECUTABLE="C:\\Office\\WINWORD.EXE"\nMIME_TYPES="application/msword;"\n')
+            (d / "apps" / "word-o365" / "icon.svg").write_text("<svg/>")
+            png = base64.b64encode(b"\x89PNG\r\n\x1a\nrest").decode()
+            (d / "detected").write_text(f'NAMES+=("Word again")\nEXES+=("C:\\office\\winword.exe")\nICONS+=("{png}")\n'
+                                        f'NAMES+=("Tool")\nEXES+=("C:\\Tools\\tool.exe")\nICONS+=("{png}")\n'
+                                        'NAMES+=("Bad icon")\nEXES+=("C:\\Tools\\bad.exe")\nICONS+=("not base64!")\n')
+            lsw.WINAPPS_DATA, lsw.ICONS = d, d / "icons"
+            m = {}
+            self.assertEqual(lsw.import_winapps_apps("pc", m), 3)
+            self.assertEqual([a["id"] for a in m["apps"]], ["word-o365", "tool", "bad"])
+            self.assertEqual(m["apps"][0]["mime"], ["application/msword"])
+            self.assertTrue(Path(m["apps"][0]["icon"]).is_file())
+            self.assertTrue(Path(m["apps"][1]["icon"]).read_bytes().startswith(b"\x89PNG"))
+            self.assertNotIn("icon", m["apps"][2])
+            self.assertEqual(lsw.import_winapps_apps("pc", m), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

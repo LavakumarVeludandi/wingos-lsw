@@ -7,6 +7,7 @@ Windows apps as windows on this desktop, through lsw-client.
 """
 
 import argparse
+import base64
 import getpass
 import json
 import os
@@ -26,6 +27,11 @@ CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
 CONFIG = CONFIG_HOME / "lsw" / "machines.json"
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "lsw"
 WINAPPS_CONF = CONFIG_HOME / "winapps" / "winapps.conf"
+DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+WINAPPS_DATA = DATA / "winapps"
+ICONS = DATA / "lsw" / "icons"
+APPLICATIONS = DATA / "applications"
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 
 
@@ -182,6 +188,16 @@ def gdbus(method, *args):
     return r.stdout.strip()
 
 
+def connected_machine():
+    """Which machine the running lsw-client is connected to, or None."""
+    if not client_running():
+        return None
+    try:
+        return (STATE / "client-machine").read_text().strip() or None
+    except OSError:
+        return None
+
+
 def client_running():
     r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
                         "--method", "org.freedesktop.DBus.NameHasOwner", BUS_NAME], text=True, capture_output=True)
@@ -217,13 +233,21 @@ def windows_args(args):
     return " ".join(out)
 
 
-def run(name, m, program, args, title=None):
+def run(name, m, program, args, title=None, app=None):
+    if app:
+        program, title = app["program"], title or app["name"]
     exe, app_id, stem = program_parts(program)
+    if app:
+        app_id = window_app_id(name, app)
     title = title or stem
+    icon = (app or {}).get("icon", "")
     image = re.split(r"[\\/]", exe)[-1]
-    cmdline = windows_args(args)
+    cmdline = windows_args([to_windows_path(x, m) for x in args])
     if client_running():
-        gdbus("Prepare", gvariant_string(app_id), gvariant_string(title), "''", gvariant_string(image), "uint32 0")
+        current = connected_machine()
+        if current and current != name:
+            raise Failure(f"Connected to '{current}'. Disconnect it first ('lsw disconnect'); several at once comes later.")
+        gdbus("Prepare", gvariant_string(app_id), gvariant_string(title), gvariant_string(icon), gvariant_string(image), "uint32 0")
         if "true" not in gdbus("Launch", gvariant_string(exe), gvariant_string(cmdline), "''"):
             raise Failure("lsw-client is still connecting or closing; try again in a moment.")
         return
@@ -253,17 +277,167 @@ def run(name, m, program, args, title=None):
     lines.append(f"/p:{password}")  # Last, and only ever on stdin.
 
     STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "client-machine").write_text(name + "\n")
     log = open(STATE / f"client-{name}.log", "ab")
     env = dict(os.environ, QT_QPA_PLATFORM="wayland")
-    proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--program", image, "/args-from:stdin"],
+    proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--icon", icon, "--program", image, "/args-from:stdin"],
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True)
     proc.stdin.write(("\n".join(lines) + "\n").encode())
     proc.stdin.close()
 
 
+# ---------------------------------------------------------------- apps
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "app"
+
+
+def find_app(m, app_id):
+    for app in m.get("apps", []):
+        if app["id"] == app_id:
+            return app
+    raise Failure(f"No app '{app_id}' on this machine. 'lsw apps' lists them.")
+
+
+def window_app_id(machine_name, app):
+    """The app id its windows carry, and the name of its shortcut file."""
+    return f"lsw-{machine_name}-{app['id']}"
+
+
+def parse_detected(text):
+    """WinApps' scan: NAMES+=("..."), EXES+=("..."), ICONS+=("base64 png") in step."""
+    lists = {"NAMES": [], "EXES": [], "ICONS": []}
+    for line in text.splitlines():
+        m = re.match(r"\s*(NAMES|EXES|ICONS)\+=\((.*)\)\s*$", line)
+        if not m:
+            continue
+        try:
+            parts = shlex.split(m.group(2))
+        except ValueError:
+            parts = []
+        lists[m.group(1)].append(parts[0] if parts else "")
+    return [{"name": n, "program": e, "icon": i} for n, e, i in zip(lists["NAMES"], lists["EXES"], lists["ICONS"])]
+
+
+def import_winapps_apps(machine_name, m):
+    """Adds WinApps' app entries and the programs its scan found. Returns how many are new."""
+    apps = m.setdefault("apps", [])
+    known = {a["program"].lower() for a in apps}
+    ids = {a["id"] for a in apps}
+    icons = ICONS / machine_name
+    icons.mkdir(parents=True, exist_ok=True)
+    added = 0
+
+    def add(app_id, name, program, mime, source, write_icon):
+        nonlocal added
+        if not program or program.lower() in known:
+            return
+        app_id = base = slug(app_id)
+        n = 2
+        while app_id in ids:
+            app_id, n = f"{base}-{n}", n + 1
+        app = {"id": app_id, "name": name or app_id, "program": program, "mime": mime, "source": source}
+        icon = write_icon(icons / app_id)
+        if icon:
+            app["icon"] = str(icon)
+        apps.append(app)
+        known.add(program.lower())
+        ids.add(app_id)
+        added += 1
+
+    for info in sorted((WINAPPS_DATA / "apps").glob("*/info")):
+        conf = parse_shell_conf(info.read_text(errors="replace"))
+        mime = [t for t in conf.get("MIME_TYPES", "").split(";") if t]
+
+        def copy_icon(stem, folder=info.parent):
+            for src in (folder / "icon.svg", folder / "icon.png"):
+                if src.is_file():
+                    dest = stem.with_suffix(src.suffix)
+                    shutil.copyfile(src, dest)
+                    return dest
+            return None
+
+        add(info.parent.name, conf.get("FULL_NAME") or conf.get("NAME"), conf.get("WIN_EXECUTABLE", ""), mime, "winapps", copy_icon)
+
+    detected = WINAPPS_DATA / "detected"
+    if detected.is_file():
+        for entry in parse_detected(detected.read_text(errors="replace")):
+            def write_png(stem, data=entry["icon"]):
+                try:
+                    raw = base64.b64decode(data, validate=True)
+                except ValueError:
+                    return None
+                if not raw.startswith(b"\x89PNG") or len(raw) > 1_000_000:
+                    return None
+                dest = stem.with_suffix(".png")
+                dest.write_bytes(raw)
+                return dest
+
+            stem = re.split(r"[\\/]", entry["program"])[-1].rsplit(".", 1)[0]
+            add(stem, entry["name"], entry["program"], [], "found", write_png)
+    return added
+
+
+def to_windows_path(arg, m):
+    """A Linux file named on the command line, as the Windows machine sees it."""
+    if not arg.startswith("/") or not os.path.exists(arg):
+        return arg
+    home = Path.home().resolve()
+    path = Path(arg).resolve()
+    if not m.get("share_home") or not path.is_relative_to(home):
+        raise Failure(f"{arg} is not in a folder shared with this machine, so Windows cannot open it.")
+    return "\\\\tsclient\\home\\" + "\\".join(path.relative_to(home).parts)
+
+
+def desktop_quote(arg):
+    """One argument of a desktop file's Exec line."""
+    if re.fullmatch(r"[A-Za-z0-9_./:=@+-]+", arg):
+        return arg
+    escaped = re.sub(r'(["`$\\])', r"\\\1", arg)
+    return '"' + escaped.replace("\\", "\\\\") + '"'
+
+
+def shortcut_path(machine_name, app):
+    return APPLICATIONS / f"{window_app_id(machine_name, app)}.desktop"
+
+
+def add_shortcut(machine_name, m, app):
+    APPLICATIONS.mkdir(parents=True, exist_ok=True)
+    lsw = os.path.realpath(__file__)
+    exec_line = " ".join(desktop_quote(x) for x in (lsw, "run", "-m", machine_name, "--app", app["id"])) + (" %F" if app.get("mime") else "")
+    name = app["name"].replace("\n", " ")
+    lines = ["[Desktop Entry]", "Type=Application", f"Name={name}", f"Comment=Windows app on {machine_name}",
+             f"Exec={exec_line}", f"Icon={app.get('icon') or 'application-x-executable'}",
+             f"StartupWMClass={window_app_id(machine_name, app)}", "Categories=Utility;X-Windows;", "Keywords=Windows;", f"X-LSW-Machine={machine_name}"]
+    if app.get("mime"):
+        lines.append("MimeType=" + ";".join(app["mime"]) + ";")
+    shortcut_path(machine_name, app).write_text("\n".join(lines) + "\n")
+    refresh_applications()
+
+
+def remove_shortcut(machine_name, app):
+    shortcut_path(machine_name, app).unlink(missing_ok=True)
+    refresh_applications()
+
+
+def has_shortcut(machine_name, app):
+    return shortcut_path(machine_name, app).exists()
+
+
+def refresh_applications():
+    if shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", str(APPLICATIONS)], capture_output=True)
+
+
 # ---------------------------------------------------------------- commands
 
+def check_name(name):
+    if not NAME_RE.match(name):
+        raise Failure(f"'{name}' cannot be a machine name: use lower-case letters, digits, - and _ (up to 32).")
+
+
 def cmd_adopt_winapps(a):
+    check_name(a.name)
     if not WINAPPS_CONF.exists():
         raise Failure(f"No WinApps setup found ({WINAPPS_CONF}).")
     conf = parse_shell_conf(WINAPPS_CONF.read_text())
@@ -283,32 +457,98 @@ def cmd_adopt_winapps(a):
     if a.name in data["machines"] and not a.force:
         raise Failure(f"'{a.name}' exists already; add --force to replace it.")
     store_password(a.name, conf["RDP_PASS"])
+    old = data["machines"].get(a.name, {})
+    m["apps"] = old.get("apps", [])
     data["machines"][a.name] = m
     data["default"] = data["default"] or a.name
+    count = import_winapps_apps(a.name, m)
     save(data)
     target = m.get("container") or m.get("domain") or m["host"]
     print(f"Added '{a.name}': {m['kind']} {target}, {m['user']}@{m['host']}:{m['port']}. The password is in the keyring.")
-    print("Nothing in the WinApps setup was changed.")
+    print(f"{count} apps found in WinApps' lists. Nothing in the WinApps setup was changed.")
+
+
+def add_machine(name, kind, host, port, user, password, domain="", container="", vm="", uri="qemu:///system",
+                share_home=False, replace=False):
+    """Saves a machine and its password. Used by 'lsw add' and the app."""
+    check_name(name)
+    if kind not in KINDS:
+        raise Failure(f"Unknown kind '{kind}'.")
+    if not host or not user:
+        raise Failure("An address and a Windows user name are needed.")
+    if not 0 < int(port) < 65536:
+        raise Failure(f"{port} is not a port number.")
+    data = load()
+    if name in data["machines"] and not replace:
+        raise Failure(f"'{name}' exists already.")
+    m = {"kind": kind, "host": host, "port": int(port), "user": user, "domain": domain or "", "share_home": bool(share_home)}
+    if kind in ("docker", "podman"):
+        if not container:
+            raise Failure("The container's name is needed.")
+        m["container"] = container
+    elif kind == "libvirt":
+        if not vm:
+            raise Failure("The virtual machine's name is needed.")
+        m.update(domain=vm, uri=uri)
+    if not password:
+        raise Failure("The Windows password is needed.")
+    store_password(name, password)
+    m["apps"] = data["machines"].get(name, {}).get("apps", [])
+    data["machines"][name] = m
+    data["default"] = data["default"] or name
+    save(data)
+
+
+def remove_machine(name):
+    """Forgets a machine: its entry, password, shortcuts and icons. Windows itself is not touched."""
+    data = load()
+    name, m = machine(data, name)
+    if connected_machine() == name:
+        gdbus("Disconnect")
+    for app in m.get("apps", []):
+        shortcut_path(name, app).unlink(missing_ok=True)
+    refresh_applications()
+    subprocess.run(["secret-tool", "clear", "application", "lsw", "machine", name], capture_output=True)
+    shutil.rmtree(ICONS / name, ignore_errors=True)
+    del data["machines"][name]
+    if data["default"] == name:
+        data["default"] = next(iter(data["machines"]), None)
+    save(data)
 
 
 def cmd_add(a):
-    data = load()
-    if a.name in data["machines"] and not a.force:
-        raise Failure(f"'{a.name}' exists already; add --force to replace it.")
-    m = {"kind": a.kind, "host": a.host, "port": a.port, "user": a.user, "domain": a.domain or "", "share_home": a.share_home}
-    if a.kind in ("docker", "podman"):
-        if not a.container:
-            raise Failure("--container is needed for docker and podman.")
-        m["container"] = a.container
-    elif a.kind == "libvirt":
-        if not a.vm:
-            raise Failure("--vm is needed for libvirt.")
-        m.update(domain=a.vm, uri=a.uri)
-    store_password(a.name, getpass.getpass(f"Windows password for {a.user}: "))
-    data["machines"][a.name] = m
-    data["default"] = data["default"] or a.name
-    save(data)
+    add_machine(a.name, a.kind, a.host, a.port, a.user, getpass.getpass(f"Windows password for {a.user}: "), a.domain,
+                a.container, a.vm, a.uri, a.share_home, a.force)
     print(f"Added '{a.name}'.")
+
+
+def cmd_remove(a):
+    remove_machine(a.machine)
+    print(f"Removed '{a.machine}'. The machine itself was not touched.")
+
+
+def install_desktop():
+    """The app in the app grid, and the client's own (hidden) entry."""
+    here = Path(os.path.realpath(__file__)).parent
+    root = here.parent
+    APPLICATIONS.mkdir(parents=True, exist_ok=True)
+    icon_dir = DATA / "icons" / "hicolor" / "scalable" / "apps"
+    icon_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(root / "data" / "org.lsw.App.svg", icon_dir / "org.lsw.App.svg")
+    (APPLICATIONS / "org.lsw.App.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Windows Apps\nGenericName=Linux Subsystem for Windows\n"
+        "Comment=Windows machines and their apps\n"
+        f"Exec={desktop_quote(str(here / 'lsw-app'))}\nIcon=org.lsw.App\nCategories=System;\n"
+        "Keywords=Windows;RDP;RemoteApp;WinApps;VM;\nStartupNotify=true\nDBusActivatable=false\n")
+    (APPLICATIONS / "lsw.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Linux Subsystem for Windows\nIcon=org.lsw.App\n"
+        f"Exec={desktop_quote(os.path.realpath(__file__))}\nNoDisplay=true\n")
+    refresh_applications()
+
+
+def cmd_install_desktop(a):
+    install_desktop()
+    print("Added 'Windows Apps' to the app grid.")
 
 
 def cmd_machines(a):
@@ -377,7 +617,33 @@ def cmd_default(a):
 
 def cmd_run(a):
     name, m = machine(load(), a.machine)
-    run(name, m, a.program, a.args, a.title)
+    if a.app:
+        run(name, m, None, ([a.program] if a.program else []) + a.args, a.title, find_app(m, a.app))
+    elif a.program:
+        run(name, m, a.program, a.args, a.title)
+    else:
+        raise Failure("Name a program, or an app with --app.")
+
+
+def cmd_apps(a):
+    data = load()
+    name, m = machine(data, a.machine)
+    if a.import_winapps:
+        print(f"{import_winapps_apps(name, m)} new apps.")
+        save(data)
+    for app in m.get("apps", []):
+        mark = "+" if has_shortcut(name, app) else " "
+        print(f"{mark} {app['id']:<28} {app['name']:<36} {app['program']}")
+
+
+def cmd_shortcut(a):
+    data = load()
+    name, m = machine(data, a.machine)
+    app = find_app(m, a.app)
+    if a.action == "add":
+        add_shortcut(name, m, app)
+    else:
+        remove_shortcut(name, app)
 
 
 def cmd_logs(a):
@@ -412,6 +678,10 @@ def main(argv=None):
     s.set_defaults(func=cmd_add)
 
     sub.add_parser("machines", help="list machines (* is the default)").set_defaults(func=cmd_machines)
+    s = sub.add_parser("remove", help="forget a machine (the machine itself is not touched)")
+    s.add_argument("machine")
+    s.set_defaults(func=cmd_remove)
+    sub.add_parser("install-desktop", help="add the Windows Apps app to the app grid").set_defaults(func=cmd_install_desktop)
     for cmd, f, h in (("status", cmd_status, "is it running, is it connected"), ("start", cmd_start, "start a machine"),
                       ("stop", cmd_stop, "disconnect and shut a machine down"), ("password", cmd_password, "change the saved password"),
                       ("logs", cmd_logs, "the client's log")):
@@ -426,15 +696,30 @@ def main(argv=None):
     s = sub.add_parser("run", help="open a Windows app")
     s.add_argument("-m", "--machine")
     s.add_argument("--title")
-    s.add_argument("program", help=r"notepad, winword.exe or C:\path\app.exe")
-    s.add_argument("args", nargs=argparse.REMAINDER)
+    s.add_argument("--app", help="an app from 'lsw apps'")
+    s.add_argument("program", nargs="?", help=r"notepad, winword.exe or C:\path\app.exe")
+    s.add_argument("args", nargs=argparse.REMAINDER, help="arguments; Linux files become \\\\tsclient\\home paths")
     s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("apps", help="a machine's apps (+ is in the app grid)")
+    s.add_argument("-m", "--machine")
+    s.add_argument("--import-winapps", action="store_true", help="add the apps WinApps knows about")
+    s.set_defaults(func=cmd_apps)
+
+    s = sub.add_parser("shortcut", help="put an app in the app grid, or take it out")
+    s.add_argument("action", choices=("add", "remove"))
+    s.add_argument("app")
+    s.add_argument("-m", "--machine")
+    s.set_defaults(func=cmd_shortcut)
 
     a = p.parse_args(argv)
     try:
         a.func(a)
     except Failure as e:
         print(f"lsw: {e}", file=sys.stderr)
+        if not sys.stderr.isatty() and shutil.which("notify-send"):
+            # Started from a launcher: nobody reads stderr.
+            subprocess.run(["notify-send", "--app-name=Linux Subsystem for Windows", "Could not open the app", str(e)])
         return 1
     except FileNotFoundError as e:
         print(f"lsw: {e.filename} is not installed.", file=sys.stderr)
