@@ -37,6 +37,12 @@ public:
     // The local files among what was copied, as text/uri-list.
     static QByteArray localUriList(const QList<QUrl> &urls);
 
+    // Formatted text as Windows keeps it ("HTML Format": UTF-8 with the places
+    // the page and the copied part of it start and end) and back. Empty when
+    // what Windows sent is not that.
+    static QByteArray toWindowsHtml(const QString &html);
+    static QString fromWindowsHtml(const QByteArray &data);
+
     // Offers Windows these files in place of what the desktop's clipboard
     // holds, whatever happens to that meanwhile (a window getting the focus
     // is enough for it to be announced anew). dropReady follows once Windows
@@ -49,8 +55,9 @@ public:
     void finishDrop(bool pasted);
     // Whether Windows may read the files it was last given: while they are
     // what is offered, and after that only to finish a copy it is in the
-    // middle of. FreeRDP itself would let it read them until the next files.
-    static bool mayRead(quint64 given, quint64 offered, qint64 lastRead, qint64 now);
+    // middle of, and not for ever. FreeRDP itself would let it read them
+    // until the next files.
+    static bool mayRead(quint64 given, quint64 offered, qint64 lastRead, qint64 replaced, qint64 now);
 
     // On FreeRDP's channel threads.
     void attach(CliprdrClientContext *context);
@@ -72,6 +79,7 @@ private:
     void announce(bool afterDrop = false);
     bool offer(QList<CLIPRDR_FORMAT> formats);
     void offerAnswered(bool ok);
+    void replaceOffer();
     void fetchNext();
     void received(quint32 format, const QByteArray &data);
     void answer(quint32 format);
@@ -95,8 +103,13 @@ private:
     bool m_offerImage = false;
     // Windows' own number for its list of files; 0 when it offers none.
     quint32 m_offerFiles = 0;
+    // The same for formatted text, as a web page and as RTF.
+    quint32 m_offerHtml = 0;
+    quint32 m_offerRtf = 0;
     quint32 m_requested = 0;
     QByteArray m_text;
+    QByteArray m_html;
+    QByteArray m_rtf;
     QByteArray m_image;
     QByteArray m_fileList;
     bool m_settingOwn = false;
@@ -115,4 +128,6 @@ private:
     std::atomic<quint64> m_offers = 0;
     // The offer whose files Windows was given.
     std::atomic<quint64> m_given = 0;
+    // When the files Windows was given stopped being what is offered.
+    std::atomic<qint64> m_replaced = 0;
 };

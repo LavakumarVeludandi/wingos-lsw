@@ -30,8 +30,19 @@ constexpr qsizetype maxBytes = 256 * 1024 * 1024;
 // How long Windows may go without reading dropped files before they count as
 // copied: a question such as "Replace the file?" holds it up.
 constexpr int quietMs = 10000;
+// How long a copy under way may go on once its files are no longer offered.
+constexpr int finishMs = 15 * 60 * 1000;
 constexpr quint32 ownFilesFormat = 0xC0F1;
 char filesFormatName[] = "FileGroupDescriptorW";
+// Windows 11 (26200) leaves this one out in both directions whenever long
+// format names are on, which files need. RTF gets through. Temporary folder,
+// file flags, shared drives and the name's case make no difference.
+constexpr quint32 ownHtmlFormat = 0xC0F2;
+char htmlFormatName[] = "HTML Format";
+constexpr quint32 ownRtfFormat = 0xC0F3;
+char rtfFormatName[] = "Rich Text Format";
+// What Linux apps call RTF; the first is the usual one.
+const QStringList rtfTypes{QStringLiteral("text/rtf"), QStringLiteral("application/rtf"), QStringLiteral("text/richtext")};
 // On what this client puts on the desktop's clipboard, so it is not offered
 // back to the Windows it came from. Another machine's client does take it.
 const QString ownMark = QStringLiteral("application/x-lsw-clipboard");
@@ -88,6 +99,16 @@ QByteArray toWindowsText(QString text)
     QByteArray out(reinterpret_cast<const char *>(text.utf16()), text.size() * 2);
     out.append(2, '\0');
     return out;
+}
+
+QByteArray rtfOf(const QMimeData *mime)
+{
+    for (const QString &type : rtfTypes) {
+        if (mime && mime->hasFormat(type)) {
+            return mime->data(type);
+        }
+    }
+    return {};
 }
 
 // A device-independent bitmap as Windows keeps it on the clipboard is a
@@ -182,6 +203,10 @@ void Clipboard::attach(CliprdrClientContext *context)
     }
     m_fileContents = context->ServerFileContentsRequest;
     context->ServerFileContentsRequest = serverFileContents;
+    // Locking keeps an older list of files readable next to the current one.
+    // It is not among the capabilities sent, so Windows has no use for it.
+    context->ServerLockClipboardData = [](CliprdrClientContext *, const CLIPRDR_LOCK_CLIPBOARD_DATA *) -> UINT { return CHANNEL_RC_OK; };
+    context->ServerUnlockClipboardData = [](CliprdrClientContext *, const CLIPRDR_UNLOCK_CLIPBOARD_DATA *) -> UINT { return CHANNEL_RC_OK; };
     m_context = context;
     m_ready = false;
     context->MonitorReady = monitorReady;
@@ -201,7 +226,7 @@ void Clipboard::detach(CliprdrClientContext *context)
         }
         m_context = nullptr;
         m_ready = false;
-        ++m_offers;
+        replaceOffer();
     }
     {
         std::lock_guard lock(m_filesLock);
@@ -266,32 +291,49 @@ UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FO
     const bool filesWork = cliprdr_file_context_notify_new_server_format_list(self->m_files) == CHANNEL_RC_OK
         && cliprdr_file_context_has_local_support(self->m_files);
     quint32 files = 0;
+    quint32 html = 0;
+    quint32 rtf = 0;
     bool text = false;
     bool image = false;
     for (UINT32 i = 0; i < list->numFormats; ++i) {
         text |= list->formats[i].formatId == cfUnicodeText;
         image |= list->formats[i].formatId == cfDib;
-        if (filesWork && list->formats[i].formatName && std::strcmp(list->formats[i].formatName, filesFormatName) == 0) {
+        const char *name = list->formats[i].formatName;
+        if (debugging()) {
+            qInfo("clipboard: Windows has format %u %s", list->formats[i].formatId, name ? name : "");
+        }
+        if (!name) {
+            continue;
+        }
+        if (filesWork && std::strcmp(name, filesFormatName) == 0) {
             files = list->formats[i].formatId;
+        } else if (std::strcmp(name, htmlFormatName) == 0) {
+            html = list->formats[i].formatId;
+        } else if (std::strcmp(name, rtfFormatName) == 0) {
+            rtf = list->formats[i].formatId;
         }
     }
     CLIPRDR_FORMAT_LIST_RESPONSE response = {};
     response.common.msgFlags = CB_RESPONSE_OK;
     const UINT rc = context->ClientFormatListResponse(context, &response);
     if (debugging()) {
-        qInfo("clipboard: Windows offers text %d, picture %d, files %d", text, image, files != 0);
+        qInfo("clipboard: Windows offers text %d, html %d, rtf %d, picture %d, files %d", text, html != 0, rtf != 0, image, files != 0);
     }
-    ++self->m_offers;
+    self->replaceOffer();
     QMetaObject::invokeMethod(
         self,
-        [self, text, image, files] {
+        [self, text, html, rtf, image, files] {
             // Something was copied in Windows: that is what it has now.
             self->m_dropped.clear();
             self->m_dropEnd.stop();
             self->m_offerText = text;
             self->m_offerImage = image;
             self->m_offerFiles = files;
+            self->m_offerHtml = html;
+            self->m_offerRtf = rtf;
             self->m_text.clear();
+            self->m_html.clear();
+            self->m_rtf.clear();
             self->m_image.clear();
             self->m_fileList.clear();
             self->m_requested = 0;
@@ -321,7 +363,7 @@ UINT Clipboard::serverFileContents(CliprdrClientContext *context, const CLIPRDR_
 {
     auto *self = ::self(context);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (!mayRead(self->m_given, self->m_offers, self->m_lastRead, now)) {
+    if (!mayRead(self->m_given, self->m_offers, self->m_lastRead, self->m_replaced, now)) {
         qWarning("lsw-client: Windows asked for files that are no longer offered to it; refused");
         CLIPRDR_FILE_CONTENTS_RESPONSE response = {};
         response.common.msgFlags = CB_RESPONSE_FAIL;
@@ -348,6 +390,10 @@ void Clipboard::fetchNext()
     quint32 format = 0;
     if (m_offerText && m_text.isNull()) {
         format = cfUnicodeText;
+    } else if (m_offerHtml && m_html.isNull()) {
+        format = m_offerHtml;
+    } else if (m_offerRtf && m_rtf.isNull()) {
+        format = m_offerRtf;
     } else if (m_offerImage && m_image.isNull()) {
         format = cfDib;
     } else if (m_offerFiles && m_fileList.isNull()) {
@@ -366,6 +412,14 @@ void Clipboard::fetchNext()
         }
         if (!m_text.isEmpty()) {
             mime->setText(fromWindowsText(m_text));
+        }
+        if (const QString html = fromWindowsHtml(m_html); !html.isEmpty()) {
+            mime->setHtml(html);
+        }
+        // RTF is 7-bit text; Windows ends it with a zero.
+        if (const QByteArray rtf = m_rtf.split('\0').first(); rtf.startsWith("{\\rtf")) {
+            mime->setData(rtfTypes[0], rtf);
+            mime->setData(rtfTypes[1], rtf);
         }
         if (!m_image.isEmpty()) {
             const QImage image = fromDib(m_image);
@@ -412,6 +466,10 @@ void Clipboard::received(quint32 format, const QByteArray &data)
         m_image = value;
     } else if (format && format == m_offerFiles) {
         m_fileList = value;
+    } else if (format && format == m_offerHtml) {
+        m_html = value;
+    } else if (format && format == m_offerRtf) {
+        m_rtf = value;
     } else {
         return;
     }
@@ -502,12 +560,85 @@ QByteArray Clipboard::toWindowsFiles(const QByteArray &uriList, quint32 flags)
     return result;
 }
 
+QByteArray Clipboard::toWindowsHtml(const QString &source)
+{
+    QByteArray html = source.toUtf8();
+    html.replace('\0', "");
+    if (html.trimmed().isEmpty()) {
+        return {};
+    }
+    // A whole page keeps its head, where the styles are; the copied part is
+    // what is in its body. Anything less gets a page around it.
+    const QByteArray lower = html.toLower();
+    qsizetype start = lower.indexOf("<body");
+    start = start < 0 ? -1 : lower.indexOf('>', start) + 1;
+    qsizetype end = lower.lastIndexOf("</body");
+    if (start <= 0 || end < start) {
+        const QByteArray before("<html><body>");
+        start = before.size();
+        end = start + html.size();
+        html = before + html + "</body></html>";
+    }
+    const QByteArray startMark("<!--StartFragment-->");
+    html.insert(end, "<!--EndFragment-->");
+    html.insert(start, startMark);
+    start += startMark.size();
+    end += startMark.size();
+    auto header = [](qsizetype a, qsizetype b, qsizetype c, qsizetype d) {
+        return QString::asprintf("Version:0.9\r\nStartHTML:%010lld\r\nEndHTML:%010lld\r\nStartFragment:%010lld\r\nEndFragment:%010lld\r\n", qint64(a),
+                                 qint64(b), qint64(c), qint64(d))
+            .toLatin1();
+    };
+    const qsizetype at = header(0, 0, 0, 0).size();
+    return header(at, at + html.size(), at + start, at + end) + html + '\0';
+}
+
+QString Clipboard::fromWindowsHtml(const QByteArray &data)
+{
+    // The numbers are the sender's: none is used before it is checked.
+    auto between = [&data](const char *from, const char *to) -> QByteArray {
+        auto number = [&data](const char *name) -> qsizetype {
+            const qsizetype head = data.indexOf('<');
+            const qsizetype at = data.indexOf(name);
+            if (at < 0 || head < at) {
+                return -1;
+            }
+            const qsizetype value = at + qsizetype(std::strlen(name));
+            qsizetype stop = value;
+            while (stop < head && data[stop] != '\r' && data[stop] != '\n') {
+                ++stop;
+            }
+            bool ok = false;
+            const qlonglong n = data.mid(value, stop - value).trimmed().toLongLong(&ok);
+            return ok ? qsizetype(n) : -1;
+        };
+        const qsizetype a = number(from);
+        const qsizetype b = number(to);
+        return a > 0 && b > a && b <= data.size() ? data.mid(a, b - a) : QByteArray();
+    };
+    // The whole page, with its styles, or only the copied part when the app
+    // gave no page.
+    QByteArray html = between("StartHTML:", "EndHTML:");
+    if (html.isEmpty()) {
+        html = between("StartFragment:", "EndFragment:");
+    }
+    html.replace('\0', "");
+    if (html.trimmed().isEmpty()) {
+        return {};
+    }
+    // Windows' format is always UTF-8 and does not say so; apps here guess
+    // when nobody tells them.
+    return QStringLiteral("<meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\">") + QString::fromUtf8(html);
+}
+
 void Clipboard::announce(bool afterDrop)
 {
     const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
     // Windows' own copy is not offered back to it, except that after a drop
     // something has to take the dropped files' place, if only nothing.
-    const bool own = mime && mime->data(ownMark) == ownMarkValue();
+    // The mark without its value is our copy just being replaced by a new one.
+    const QByteArray mark = mime && mime->hasFormat(ownMark) ? mime->data(ownMark) : QByteArray("none");
+    const bool own = mark.isEmpty() || mark == ownMarkValue();
     if (own && !afterDrop) {
         return;
     }
@@ -519,18 +650,35 @@ void Clipboard::announce(bool afterDrop)
     if (mime && !own && mime->hasUrls() && !localUriList(mime->urls()).isEmpty()) {
         formats.append({ownFilesFormat, filesFormatName});
     }
+    if (mime && mime->hasHtml()) {
+        formats.append({ownHtmlFormat, htmlFormatName});
+    }
+    if (mime && std::any_of(rtfTypes.begin(), rtfTypes.end(), [mime](const QString &type) { return mime->hasFormat(type); })) {
+        formats.append({ownRtfFormat, rtfFormatName});
+    }
     if (mime && mime->hasText()) {
         formats.append({cfUnicodeText, nullptr});
     }
     if (mime && mime->hasImage()) {
         formats.append({cfDib, nullptr});
     }
+    if (debugging()) {
+        qInfo("clipboard: the desktop has %s", qPrintable(mime ? mime->formats().join(u' ') : QString()));
+    }
     (void)offer(formats);
 }
 
-bool Clipboard::mayRead(quint64 given, quint64 offered, qint64 lastRead, qint64 now)
+bool Clipboard::mayRead(quint64 given, quint64 offered, qint64 lastRead, qint64 replaced, qint64 now)
 {
-    return given == offered || (lastRead > 0 && now - lastRead < quietMs);
+    return given == offered || (lastRead > 0 && now - lastRead < quietMs && now - replaced < finishMs);
+}
+
+void Clipboard::replaceOffer()
+{
+    if (m_given == m_offers) {
+        m_replaced = QDateTime::currentMSecsSinceEpoch();
+    }
+    ++m_offers;
 }
 
 bool Clipboard::offerDrop(const QList<QUrl> &urls)
@@ -581,7 +729,7 @@ bool Clipboard::offer(QList<CLIPRDR_FORMAT> formats)
     list.common.msgType = CB_FORMAT_LIST;
     list.numFormats = UINT32(formats.size());
     list.formats = formats.data();
-    ++m_offers;
+    replaceOffer();
     // What Windows had copied is replaced by this.
     (void)cliprdr_file_context_notify_new_client_format_list(m_files);
     if (debugging()) {
@@ -627,6 +775,13 @@ void Clipboard::answer(quint32 format)
     QByteArray data;
     if (mime && format == cfUnicodeText && mime->hasText()) {
         data = toWindowsText(mime->text());
+    } else if (mime && format == ownHtmlFormat && mime->hasHtml()) {
+        data = toWindowsHtml(mime->html());
+    } else if (format == ownRtfFormat) {
+        data = rtfOf(mime);
+        if (!data.isEmpty() && !data.endsWith('\0')) {
+            data.append('\0');
+        }
     } else if (mime && format == cfDib && mime->hasImage()) {
         data = toDib(qvariant_cast<QImage>(mime->imageData()));
     }

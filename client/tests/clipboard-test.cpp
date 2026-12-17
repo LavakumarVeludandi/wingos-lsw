@@ -59,12 +59,43 @@ private Q_SLOTS:
 
     void readingEndsWithTheOffer()
     {
-        const qint64 now = 1'000'000;
-        QVERIFY(Clipboard::mayRead(3, 3, 0, now));
+        const qint64 now = 100'000'000;
+        QVERIFY(Clipboard::mayRead(3, 3, 0, 0, now));
         // Replaced: never read from, in the middle of a copy, long done.
-        QVERIFY(!Clipboard::mayRead(3, 4, 0, now));
-        QVERIFY(Clipboard::mayRead(3, 4, now - 500, now));
-        QVERIFY(!Clipboard::mayRead(3, 4, now - 60'000, now));
+        QVERIFY(!Clipboard::mayRead(3, 4, 0, now - 500, now));
+        QVERIFY(Clipboard::mayRead(3, 4, now - 500, now - 60'000, now));
+        QVERIFY(!Clipboard::mayRead(3, 4, now - 60'000, now - 60'000, now));
+        // Reading on and on does not keep it open.
+        QVERIFY(!Clipboard::mayRead(3, 4, now - 500, now - 16 * 60'000, now));
+    }
+
+    void formattedText()
+    {
+        auto part = [](const QByteArray &d, const char *from, const char *to) {
+            auto n = [&](const char *name) { return d.mid(d.indexOf(name) + qstrlen(name), 10).toLongLong(); };
+            return d.mid(n(from), n(to) - n(from));
+        };
+        // A piece of a page; lengths are in bytes, not letters.
+        const QByteArray piece = Clipboard::toWindowsHtml(QStringLiteral("<b>é€</b> x"));
+        QCOMPARE(part(piece, "StartFragment:", "EndFragment:"), QByteArray("<b>é€</b> x"));
+        QVERIFY(part(piece, "StartHTML:", "EndHTML:").startsWith("<html>"));
+        QVERIFY(part(piece, "StartHTML:", "EndHTML:").endsWith("</html>"));
+        // A whole page keeps its styles.
+        const QByteArray page = Clipboard::toWindowsHtml(QStringLiteral("<HTML><head><style>b{color:red}</style></head><BODY class=x><b>é</b></BODY></HTML>"));
+        QCOMPARE(part(page, "StartFragment:", "EndFragment:"), QByteArray("<b>é</b>"));
+        QVERIFY(part(page, "StartHTML:", "EndHTML:").contains("color:red"));
+        QVERIFY(Clipboard::fromWindowsHtml(page).contains(QStringLiteral("color:red")));
+        QVERIFY(Clipboard::fromWindowsHtml(piece).contains(QStringLiteral("<b>é€</b> x")));
+        QVERIFY(Clipboard::toWindowsHtml(QString()).isEmpty());
+        // No page given, only the part.
+        const QByteArray noPage("Version:0.9\r\nStartHTML:-1\r\nEndHTML:-1\r\nStartFragment:0000000089\r\nEndFragment:0000000097\r\n<i>a</i>");
+        QCOMPARE(noPage.indexOf("<i>"), 89);
+        QVERIFY(Clipboard::fromWindowsHtml(noPage).endsWith(QStringLiteral("<i>a</i>")));
+        // Nonsense numbers and data.
+        for (const char *bad : {"", "hello", "<b>x</b>", "StartHTML:5\r\nEndHTML:99999\r\n<b>", "StartHTML:20\r\nEndHTML:3\r\n<b>", "StartHTML:-9\r\nEndHTML:9\r\n<b>",
+                                "StartHTML:99999999999999999999\r\nEndHTML:9\r\n<b>", "StartHTML:"}) {
+            QVERIFY2(Clipboard::fromWindowsHtml(bad).isEmpty(), bad);
+        }
     }
 
     void onlyLocalFiles()

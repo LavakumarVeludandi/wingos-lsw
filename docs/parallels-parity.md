@@ -26,8 +26,8 @@ The rest can be done from the Linux side over RDP.
 | Parallels on a Mac | On GNOME | lsw today | Needs |
 |---|---|---|---|
 | Copy and paste files, both ways | The same | Works | |
-| Copy and paste pictures | The same | Built, not tested live | |
-| Copy and paste formatted text | The same | Missing: plain text only | |
+| Copy and paste pictures | The same | Works | |
+| Copy and paste formatted text | The same | Works as RTF (office apps). HTML (browsers) arrives as plain text: Windows holds it back | Helper for HTML |
 | Drag files onto a Windows app | The same | Built as a paste into the window; see below | Helper for a true drop |
 | Drag files out of a Windows app | The same | Missing | Helper |
 
@@ -72,7 +72,7 @@ can't be paused.
 
 ## Order
 
-1. Formatted text; tray icons and the top bar menu.
+1. Tray icons and the top bar menu. (Formatted text: done, except HTML.)
 2. Sound, microphone, printers, chosen folders, pause when idle.
 3. `lsw-bridge` in Windows: app list kept current, attention and notifications,
    "Open in Linux", links, shared Desktop and Documents, true drag and drop,
