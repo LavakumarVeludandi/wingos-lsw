@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace
 {
@@ -25,6 +26,8 @@ constexpr quint32 cfDib = 8;
 // Nothing larger is taken from either side: a picture this size is
 // already well past anything worth pasting.
 constexpr qsizetype maxBytes = 256 * 1024 * 1024;
+// Formatted text past this is left out; the plain text still comes.
+constexpr qsizetype maxFormattedBytes = 32 * 1024 * 1024;
 // The list of files has no fixed number: each side picks one and says it
 // by name.
 // How long Windows may go without reading dropped files before they count as
@@ -32,6 +35,8 @@ constexpr qsizetype maxBytes = 256 * 1024 * 1024;
 constexpr int quietMs = 10000;
 // How long a copy under way may go on once its files are no longer offered.
 constexpr int finishMs = 15 * 60 * 1000;
+// After this long without an answer to a question, none is expected.
+constexpr int answerMs = 60000;
 constexpr quint32 ownFilesFormat = 0xC0F1;
 char filesFormatName[] = "FileGroupDescriptorW";
 // Windows 11 (26200) leaves this one out in both directions whenever long
@@ -336,7 +341,15 @@ UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FO
             self->m_rtf.clear();
             self->m_image.clear();
             self->m_fileList.clear();
+            if (self->m_requested && QDateTime::currentMSecsSinceEpoch() - self->m_requestedAt < answerMs) {
+                // The answer still on its way is about the copy before this
+                // one. Answers do not say what they are for, so asking now
+                // would take each for the next.
+                self->m_discard = true;
+                return;
+            }
             self->m_requested = 0;
+            self->m_discard = false;
             self->fetchNext();
         },
         Qt::QueuedConnection);
@@ -381,7 +394,7 @@ UINT Clipboard::serverDataResponse(CliprdrClientContext *context, const CLIPRDR_
     if ((response->common.msgFlags & CB_RESPONSE_OK) && response->requestedFormatData && response->common.dataLen <= maxBytes) {
         data = QByteArray(reinterpret_cast<const char *>(response->requestedFormatData), qsizetype(response->common.dataLen));
     }
-    QMetaObject::invokeMethod(self, [self, data] { self->received(self->m_requested, data); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(self, [self, data] { self->received(data); }, Qt::QueuedConnection);
     return CHANNEL_RC_OK;
 }
 
@@ -417,7 +430,9 @@ void Clipboard::fetchNext()
             mime->setHtml(html);
         }
         // RTF is 7-bit text; Windows ends it with a zero.
-        if (const QByteArray rtf = m_rtf.split('\0').first(); rtf.startsWith("{\\rtf")) {
+        if (m_rtf.startsWith("{\\rtf")) {
+            const qsizetype zero = m_rtf.indexOf('\0');
+            const QByteArray rtf = zero < 0 ? m_rtf : m_rtf.first(zero);
             mime->setData(rtfTypes[0], rtf);
             mime->setData(rtfTypes[1], rtf);
         }
@@ -445,6 +460,7 @@ void Clipboard::fetchNext()
         return;
     }
     m_requested = format;
+    m_requestedAt = QDateTime::currentMSecsSinceEpoch();
     CLIPRDR_FORMAT_DATA_REQUEST request = {};
     request.requestedFormatId = format;
     if (m_context->ClientFormatDataRequest(m_context, &request) != CHANNEL_RC_OK) {
@@ -452,8 +468,13 @@ void Clipboard::fetchNext()
     }
 }
 
-void Clipboard::received(quint32 format, const QByteArray &data)
+void Clipboard::received(const QByteArray &data)
 {
+    const quint32 format = std::exchange(m_requested, 0);
+    if (std::exchange(m_discard, false)) {
+        fetchNext();
+        return;
+    }
     if (debugging()) {
         qInfo("clipboard: format %u, %lld bytes from Windows", format, qint64(data.size()));
     }
@@ -467,9 +488,9 @@ void Clipboard::received(quint32 format, const QByteArray &data)
     } else if (format && format == m_offerFiles) {
         m_fileList = value;
     } else if (format && format == m_offerHtml) {
-        m_html = value;
+        m_html = value.size() > maxFormattedBytes ? QByteArray("") : value;
     } else if (format && format == m_offerRtf) {
-        m_rtf = value;
+        m_rtf = value.size() > maxFormattedBytes ? QByteArray("") : value;
     } else {
         return;
     }
@@ -519,6 +540,8 @@ QList<QUrl> Clipboard::windowsFiles()
 void Clipboard::dropWindowsFiles()
 {
     m_unanswered = 0;
+    m_requested = 0;
+    m_discard = false;
     m_dropEnd.stop();
     m_dropped.clear();
     if (m_dropPending) {

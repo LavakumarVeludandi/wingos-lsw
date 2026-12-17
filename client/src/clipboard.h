@@ -81,7 +81,7 @@ private:
     void offerAnswered(bool ok);
     void replaceOffer();
     void fetchNext();
-    void received(quint32 format, const QByteArray &data);
+    void received(const QByteArray &data);
     void answer(quint32 format);
     void answerFiles();
     void respond(const QByteArray &data);
@@ -106,7 +106,11 @@ private:
     // The same for formatted text, as a web page and as RTF.
     quint32 m_offerHtml = 0;
     quint32 m_offerRtf = 0;
+    // The format Windows was asked for and has not answered yet, one at a
+    // time; with m_discard its answer is about an older copy.
     quint32 m_requested = 0;
+    qint64 m_requestedAt = 0;
+    bool m_discard = false;
     QByteArray m_text;
     QByteArray m_html;
     QByteArray m_rtf;
