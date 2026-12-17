@@ -254,7 +254,7 @@ void RailWindow::startLoading(const QString &title, const QIcon &icon, const QSi
     m_loading = true;
     setTitle(title);
     resize(size);
-    m_view.start(title, icon, Style::read().reducedMotion);
+    m_view.start(title, icon, Style::read());
 }
 
 void RailWindow::stopLoading()

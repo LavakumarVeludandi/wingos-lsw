@@ -259,7 +259,7 @@ void DesktopWindow::showBar(int ms)
 
 static QFont barFont()
 {
-    QFont f(QStringLiteral("Albert Sans"));
+    QFont f = QGuiApplication::font();
     f.setPixelSize(14);
     return f;
 }

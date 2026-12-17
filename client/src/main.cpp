@@ -243,13 +243,9 @@ int main(int argc, char **argv)
             QCoreApplication::exit(1);
             return;
         }
-        // Without --program the app is the one /app names, unless that is
-        // wild-guest, which only starts the real app and ends.
+        // Without --program the app is the one /app names.
         if (coldToken && options.program.isEmpty()) {
-            const QString program = QString::fromUtf8(freerdp_settings_get_string(client.context()->settings, FreeRDP_RemoteApplicationProgram));
-            if (!program.endsWith(QLatin1String("wild-guest.exe"), Qt::CaseInsensitive)) {
-                rail.setProgram(coldToken, program);
-            }
+            rail.setProgram(coldToken, QString::fromUtf8(freerdp_settings_get_string(client.context()->settings, FreeRDP_RemoteApplicationProgram)));
         }
         // The screen's scale as a window on it reports it, which on a
         // fractional scale is only known once one has been shown.

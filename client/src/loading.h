@@ -1,9 +1,11 @@
 #pragma once
 
+#include "style.h"
+
 #include <QElapsedTimer>
 #include <QIcon>
-#include <QPainterPath>
 #include <QPointF>
+#include <QRectF>
 #include <QSizeF>
 #include <QString>
 
@@ -11,26 +13,27 @@
 
 class QPainter;
 
-// The window a Windows app opens in while Windows mode gets it ready
-// (boards 9.11 to 9.13, WinAppLaunch*.dc.html): a title bar with the app's
-// icon, name and the "Windows" chip, and the W from start-up drawing
-// itself, a light running laps round it while Windows connects, then one
-// full trace, the W filling with colour and the spark flashing as the app
-// fades in. After 20 seconds it says why it is taking longer and offers a
-// way out.
+// The window a Windows app opens in while its machine gets it ready: a title
+// bar with the app's icon, name and the machine's name, and in the middle
+// the lsw mark inside a spinning ring, "Opening <app>" and what is under way.
+// When the app is ready the ring closes, the loader fades out and the app
+// fades in where it will stay. After 20 seconds it says why it is taking
+// longer and offers a way out; if the app ends before it opens, it says so
+// and offers Try again.
 //
-// The timings are the board's: its keyframes are percentages of a 9 s
-// loop, evaluated here against the real moments (the click, the app being
-// ready), so the sequence looks the same however long Windows takes.
+// Colours, light or dark, the accent and reduced motion come from the
+// desktop (style.h).
 class LoadingView
 {
 public:
     enum class Stage { Starting, AlmostReady };
     enum class Hit { None, Drag, Minimise, Maximise, Close, Cancel, Details, Retry };
 
-    LoadingView();
+    // The machine the apps come from, shown in the title bar ("Windows" by
+    // default); set once at start-up.
+    static void setMachineName(const QString &name);
 
-    void start(const QString &appName, const QIcon &icon, bool reducedMotion);
+    void start(const QString &appName, const QIcon &icon, const Style &style);
     void setStage(Stage stage);
     // Why it is taking longer, in plain words, and how far along it is
     // (0 to 100) when there is anything to measure; -1 for no bar.
@@ -40,8 +43,7 @@ public:
     // The app's window is here and only has to draw: from now on opening is
     // not slow, whatever the clock says (unless it already showed as slow).
     void arrive() { m_arrived = !slow(); }
-    // The program ended without showing a window: the loading window says
-    // so and offers Try again and Close (the slow state's layout).
+    // The program ended without showing a window: Try again and Close.
     void setEnded();
     bool ended() const { return m_ended; }
     // The window it took was not the app's after all.
@@ -53,27 +55,40 @@ public:
     // Whether anything moves, so the window keeps asking for frames.
     bool animating() const;
     bool slow() const;
-    // The window has finished fading in (wlwin), so its frame stays as it is.
-    bool settled() const { return m_still || seconds() > 0.3; }
+    // The window has finished fading in, so its frame stays as it is.
+    bool settled() const { return m_still || seconds() > introSeconds; }
     // How much of the app shows through, 0 to 1.
     double appOpacity() const;
 
-    // The frame, glow and title bar (background) and the W and its words
+    // The frame and title bar (background) and the mark, words and buttons
     // (foreground), so a caller can keep the first and redraw the second.
     void paint(QPainter &p, const QSizeF &size, bool background = true, bool foreground = true) const;
-    // What changes while the light runs its laps: the mark, and the line
-    // under it until opening turns slow.
+    // What changes from frame to frame while it waits: the ring, and the
+    // status line under the title until opening turns slow.
     QRectF steadyArea(const QSizeF &size) const;
     Hit hitTest(const QPointF &at, const QSizeF &size) const;
     void setHover(Hit hit) { m_hover = hit; }
     Hit hover() const { return m_hover; }
 
 private:
+    static constexpr double introSeconds = 0.2;
+
+    // Where everything goes for a window of this size, shared by paint(),
+    // hitTest() and steadyArea() so the three always agree.
+    struct Layout {
+        QRectF ring;
+        QRectF title;
+        QRectF status;
+        QRectF reason;
+        QRectF bar;
+        QRectF first;
+        QRectF second;
+    };
+    Layout layout(const QSizeF &size) const;
     double seconds() const;
-    double introPercent() const;
-    double finishPercent() const;
-    void paintTitleBar(QPainter &p, const QSizeF &size, double chipOpacity) const;
-    void paintMark(QPainter &p, const QPointF &origin, double x, double t) const;
+    double finishProgress() const;
+    void paintTitleBar(QPainter &p, const QSizeF &size) const;
+    void paintMark(QPainter &p, const QRectF &ring) const;
     QRectF buttonRect(Hit which, const QSizeF &size) const;
     // The two buttons of the slow and ended states, with what each does.
     std::pair<std::pair<QString, Hit>, std::pair<QString, Hit>> buttons() const;
@@ -81,6 +96,7 @@ private:
     QElapsedTimer m_clock;
     QString m_app;
     QIcon m_icon;
+    Style m_style;
     bool m_still = false;
     Stage m_stage = Stage::Starting;
     double m_stageAt = 0;
@@ -91,10 +107,4 @@ private:
     int m_percent = -1;
     QString m_progress;
     Hit m_hover = Hit::None;
-    QPainterPath m_w;
-    QPainterPath m_spark;
-    double m_length = 441;
-    // The reason's height, measured once for the slow state's steady area.
-    mutable QString m_measured;
-    mutable double m_measuredHeight = 0;
 };
