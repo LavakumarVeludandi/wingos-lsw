@@ -245,7 +245,11 @@ def run(name, m, program, args, title=None):
     lines = [f"/v:{m['host']}:{m['port']}", f"/u:{m['user']}"]
     if m.get("domain"):
         lines.append(f"/d:{m['domain']}")
-    lines += ["/cert:tofu", "/sec:nla", "/auth-pkg-list:!kerberos", "+home-drive", "/sound", app, "/log-level:WARN"]
+    lines += ["/cert:tofu", "/sec:nla", "/auth-pkg-list:!kerberos", "/sound", app, "/log-level:WARN"]
+    if m.get("share_home"):
+        # Everything in home, keys included, is open to that Windows: only
+        # when asked for (adopt-winapps follows WinApps' own setting).
+        lines.append("+home-drive")
     lines.append(f"/p:{password}")  # Last, and only ever on stdin.
 
     STATE.mkdir(parents=True, exist_ok=True)
@@ -265,7 +269,8 @@ def cmd_adopt_winapps(a):
     conf = parse_shell_conf(WINAPPS_CONF.read_text())
     flavor = conf.get("WAFLAVOR", "docker")
     m = {"host": conf.get("RDP_IP") or "127.0.0.1", "port": int(conf.get("RDP_PORT") or 3389),
-         "user": conf.get("RDP_USER", ""), "domain": conf.get("RDP_DOMAIN", ""), "adopted": "winapps"}
+         "user": conf.get("RDP_USER", ""), "domain": conf.get("RDP_DOMAIN", ""), "adopted": "winapps",
+         "share_home": "+home-drive" in conf.get("RDP_FLAGS", "").split()}
     if flavor in ("docker", "podman"):
         m.update(kind=flavor, container="WinApps")
     elif flavor == "libvirt":
@@ -290,7 +295,7 @@ def cmd_add(a):
     data = load()
     if a.name in data["machines"] and not a.force:
         raise Failure(f"'{a.name}' exists already; add --force to replace it.")
-    m = {"kind": a.kind, "host": a.host, "port": a.port, "user": a.user, "domain": a.domain or ""}
+    m = {"kind": a.kind, "host": a.host, "port": a.port, "user": a.user, "domain": a.domain or "", "share_home": a.share_home}
     if a.kind in ("docker", "podman"):
         if not a.container:
             raise Failure("--container is needed for docker and podman.")
@@ -314,7 +319,8 @@ def cmd_machines(a):
     for name, m in data["machines"].items():
         target = m.get("container") or m.get("domain") or ""
         mark = "*" if name == data["default"] else " "
-        print(f"{mark} {name:<12} {m['kind']:<8} {target:<14} {m['user']}@{m['host']}:{m['port']}")
+        share = "home shared" if m.get("share_home") else "nothing shared"
+        print(f"{mark} {name:<12} {m['kind']:<8} {target:<14} {m['user']}@{m['host']}:{m['port']}  {share}")
 
 
 def cmd_status(a):
@@ -401,6 +407,7 @@ def main(argv=None):
     s.add_argument("--container")
     s.add_argument("--vm")
     s.add_argument("--uri", default="qemu:///system")
+    s.add_argument("--share-home", action="store_true", help="show this home folder to Windows as \\\\tsclient\\home (everything in it)")
     s.add_argument("--force", action="store_true")
     s.set_defaults(func=cmd_add)
 
