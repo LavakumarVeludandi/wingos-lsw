@@ -92,8 +92,16 @@ QString Service::Status()
         windows.append(QJsonObject{{QStringLiteral("id"), qint64(id)}, {QStringLiteral("app"), w ? w->appId() : QString()},
                                    {QStringLiteral("visible"), w && w->isVisible()}});
     }
+    for (quint32 id : m_rail->parkedIds()) {
+        windows.append(QJsonObject{{QStringLiteral("id"), qint64(id)}, {QStringLiteral("visible"), false}, {QStringLiteral("parked"), true}});
+    }
     return QString::fromUtf8(
         QJsonDocument(QJsonObject{{QStringLiteral("connected"), m_connected}, {QStringLiteral("windows"), windows}}).toJson(QJsonDocument::Compact));
+}
+
+bool Service::Restore(uint id)
+{
+    return m_rail->restore(id);
 }
 
 QString Service::Placements()

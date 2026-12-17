@@ -791,6 +791,18 @@ void Rail::realize(quint32 id)
         log(id, QStringLiteral("not shown: see-through, beside an app window rather than over one"));
         return;
     }
+    // Left minimised in Windows before this session (an admin console, an
+    // app from an earlier session): nobody here asked for it, so it does not
+    // turn up on the desktop as an empty window. It appears when Windows
+    // restores it; order() comes back here on every change.
+    if (!popup && m_preexisting.contains(id) && s.showState == stateMinimized) {
+        if (!m_parked.contains(id)) {
+            m_parked.insert(id);
+            log(id, QStringLiteral("not shown: minimised in Windows before connecting"));
+        }
+        return;
+    }
+    m_parked.remove(id);
     RailWindow *parent = nullptr;
     if (popup) {
         parent = parentFor(id);
@@ -953,6 +965,15 @@ void Rail::realize(quint32 id)
             }
         }
     });
+}
+
+bool Rail::restore(quint32 id)
+{
+    if (!m_parked.contains(id)) {
+        return false;
+    }
+    m_client->sysCommand(id, SC_RESTORE);
+    return true;
 }
 
 void Rail::stepAsideFor(quint32 id)
@@ -1385,6 +1406,7 @@ void Rail::deleted(quint32 id)
     m_cloaked.remove(id);
     m_deciding.remove(id);
     m_preexisting.remove(id);
+    m_parked.remove(id);
     RailWindow *w = m_windows.take(id);
     if (!w) {
         return;

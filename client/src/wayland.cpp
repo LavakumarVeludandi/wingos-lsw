@@ -27,9 +27,24 @@ WaylandExtras::WaylandExtras()
         return;
     }
     static const wl_registry_listener listener = {global, [](void *, wl_registry *, uint32_t) {}};
-    m_registry = wl_display_get_registry(app->display());
+    // On a queue of its own: a roundtrip on the main queue would also deliver
+    // other windows' events, and an expose among them comes straight back
+    // to instance() while this is still being built: the thread then waits
+    // on itself for good.
+    wl_display *display = app->display();
+    wl_event_queue *queue = wl_display_create_queue(display);
+    auto *wrapped = static_cast<wl_display *>(wl_proxy_create_wrapper(display));
+    wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(wrapped), queue);
+    m_registry = wl_display_get_registry(wrapped);
+    wl_proxy_wrapper_destroy(wrapped);
     wl_registry_add_listener(m_registry, &listener, this);
-    wl_display_roundtrip(app->display());
+    wl_display_roundtrip_queue(display, queue);
+    for (void *proxy : {static_cast<void *>(m_registry), static_cast<void *>(m_icons), static_cast<void *>(m_shm)}) {
+        if (proxy) {
+            wl_proxy_set_queue(static_cast<wl_proxy *>(proxy), nullptr);
+        }
+    }
+    wl_event_queue_destroy(queue);
 }
 
 void WaylandExtras::global(void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t /*version*/)

@@ -86,6 +86,10 @@ public:
         return w ? w : m_loadingByToken.value(token).data();
     }
     QList<quint32> windowIds() const { return m_windows.keys(); }
+    // Windows already minimised in Windows when the session began: kept off
+    // the desktop until Windows restores them (restore() asks it to).
+    QList<quint32> parkedIds() const { return m_parked.values(); }
+    bool restore(quint32 id);
     const QCursor &cursor() const { return m_cursor; }
 
     // Each app's last place on screen, kept between sessions.
@@ -281,6 +285,7 @@ private:
     bool m_synced = false;
     bool m_syncWaiting = false;
     QSet<quint32> m_preexisting;
+    QSet<quint32> m_parked;
     bool takeCancelled(const QString &program);
     QHash<quint32, quint32> m_notifications;
     QElapsedTimer m_lostAt;

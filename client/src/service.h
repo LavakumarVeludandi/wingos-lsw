@@ -43,8 +43,12 @@ public Q_SLOTS:
     bool Launch(const QString &program, const QString &arguments, const QString &workingDir);
     // Ends the session.
     void Disconnect();
-    // {"connected": bool, "windows": [{"id": n, "app": s, "visible": b}]}
+    // {"connected": bool, "windows": [{"id": n, "app": s, "visible": b}]};
+    // parked windows have "parked": true and no app.
     QString Status();
+    // Brings back a window Status lists as parked (minimised in Windows
+    // before the session began).
+    bool Restore(uint id);
     // Where each app's window was last, for the window-placement extension KWin
     // script: {"lsw-word": {"x": n, "y": n}}.
     QString Placements();
