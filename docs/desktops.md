@@ -31,8 +31,26 @@ The app (`lsw-app`) stays one GTK program: it runs on all of them and looks like
 a GNOME app. The `lsw` command does everything it does, so a KDE-style front end
 can be added later without touching the rest.
 
+## Tested so far (2026-12-18, with a real Windows 11)
+
+| | GNOME (Mutter 51) | KDE (KWin 6.8) | Sway 1.12 |
+|---|---|---|---|
+| Windows as windows | Yes | Yes | Yes |
+| Files, both ways; drop | Yes | Yes | Not until you type or click in an lsw window |
+| Formatted text, pictures | Yes | Yes | Same |
+| Tray icons, menus, messages | Yes | Yes | Yes |
+
+Sway, like every wlroots compositor, gives the clipboard only to an app that
+has had a key press or click from you. In real use that is the copy itself, so
+it should work, but the automatic tests send no keys into Windows and cannot
+show it. If it falls short, the fix is the data-control protocol, which KWin
+and Sway have and GNOME does not: lsw could then copy without your input.
+
+Tests ran on each desktop's own window system, started in a throwaway
+container, against the same Windows.
+
 ## To do
 
-- Run the live tests under KWin and Sway too, not only Mutter.
+- Make the KWin and Sway test runs part of the test scripts in the project.
 - `lsw doctor`: portal, tray, keyring and notifications, each with what to do.
 - A per-machine switch for tray icons.
