@@ -5,6 +5,8 @@
 #include <QObject>
 #include <QPair>
 
+#include <optional>
+
 class Client;
 class TrayItem;
 
@@ -45,14 +47,28 @@ public:
 
 private Q_SLOTS:
     void notificationAction(uint id, const QString &action);
+    void notificationClosed(uint id, uint reason);
 
 private:
     using Key = QPair<quint32, quint32>;
+    // An icon's message on screen. Windows decides when to send one and icons
+    // come and go as it likes, so how many show, and how fast, is kept here.
+    struct Message
+    {
+        quint32 serial = 0;
+        // The desktop's number for it; 0 until it has answered.
+        quint32 id = 0;
+        // What came while it had not, the latest only.
+        std::optional<TrayOrder> next;
+    };
     void notify(const Key &key, const TrayOrder &o);
+    void forget(const Key &key);
+    static void close(quint32 id);
 
     Client *m_client;
     QHash<Key, TrayItem *> m_items;
-    // The notification each icon has on screen.
-    QHash<Key, quint32> m_notifications;
+    QHash<Key, Message> m_messages;
+    // When the latest messages were shown, oldest first.
+    QList<qint64> m_shownAt;
     quint32 m_serial = 0;
 };
