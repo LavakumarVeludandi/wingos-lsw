@@ -2,11 +2,14 @@
 #include "style.h"
 #include "wayland.h"
 #include "client.h"
+#include "clipboard.h"
 #include "input.h"
 #include "rail.h"
 
 
+#include <QDropEvent>
 #include <QGuiApplication>
+#include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
 #include <QResizeEvent>
@@ -687,6 +690,30 @@ void RailWindow::scheduleRender()
 bool RailWindow::event(QEvent *event)
 {
     switch (event->type()) {
+    case QEvent::DragEnter:
+    case QEvent::DragMove: {
+        // Files from the desktop; they are copied, never moved.
+        auto *drag = static_cast<QDragMoveEvent *>(event);
+        if (m_id && !m_loading && !m_popup && !Clipboard::localUriList(drag->mimeData()->urls()).isEmpty()) {
+            drag->setDropAction(Qt::CopyAction);
+            drag->accept();
+        } else {
+            drag->ignore();
+        }
+        return true;
+    }
+    case QEvent::Drop: {
+        auto *drop = static_cast<QDropEvent *>(event);
+        const QList<QUrl> urls = drop->mimeData()->urls();
+        if (!m_id || m_loading || m_popup || Clipboard::localUriList(urls).isEmpty()) {
+            drop->ignore();
+            return true;
+        }
+        drop->setDropAction(Qt::CopyAction);
+        drop->accept();
+        m_rail->dropFiles(this, urls);
+        return true;
+    }
     case QEvent::NativeGesture:
         if (m_id && !m_loading) {
             const auto gesture = static_cast<QNativeGestureEvent *>(event);

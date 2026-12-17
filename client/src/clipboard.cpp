@@ -2,6 +2,8 @@
 
 #include <QBuffer>
 #include <QClipboard>
+#include <QDateTime>
+#include <QDir>
 #include <QGuiApplication>
 #include <QImage>
 #include <QMimeData>
@@ -11,6 +13,7 @@
 #include <winpr/clipboard.h>
 #include <winpr/shell.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -24,6 +27,9 @@ constexpr quint32 cfDib = 8;
 constexpr qsizetype maxBytes = 256 * 1024 * 1024;
 // The list of files has no fixed number: each side picks one and says it
 // by name.
+// How long Windows may go without reading dropped files before they count as
+// copied: a question such as "Replace the file?" holds it up.
+constexpr int dropQuietMs = 10000;
 constexpr quint32 ownFilesFormat = 0xC0F1;
 char filesFormatName[] = "FileGroupDescriptorW";
 // On what this client puts on the desktop's clipboard, so it is not offered
@@ -138,6 +144,12 @@ Clipboard::Clipboard(QObject *parent)
     : QObject(parent)
 {
     m_worker.setMaxThreadCount(1);
+    m_dropEnd.setInterval(1000);
+    connect(&m_dropEnd, &QTimer::timeout, this, [this] {
+        if (QDateTime::currentMSecsSinceEpoch() - m_lastRead >= dropQuietMs) {
+            finishDrop(false);
+        }
+    });
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
         if (!m_settingOwn) {
             announce();
@@ -168,6 +180,8 @@ void Clipboard::attach(CliprdrClientContext *context)
         qWarning("lsw-client: copy and paste is off: the file clipboard did not start");
         return;
     }
+    m_fileContents = context->ServerFileContentsRequest;
+    context->ServerFileContentsRequest = serverFileContents;
     m_context = context;
     m_ready = false;
     context->MonitorReady = monitorReady;
@@ -187,6 +201,7 @@ void Clipboard::detach(CliprdrClientContext *context)
         }
         m_context = nullptr;
         m_ready = false;
+        ++m_offers;
     }
     {
         std::lock_guard lock(m_filesLock);
@@ -269,6 +284,9 @@ UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FO
     QMetaObject::invokeMethod(
         self,
         [self, text, image, files] {
+            // Something was copied in Windows: that is what it has now.
+            self->m_dropped.clear();
+            self->m_dropEnd.stop();
             self->m_offerText = text;
             self->m_offerImage = image;
             self->m_offerFiles = files;
@@ -282,8 +300,11 @@ UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FO
     return rc;
 }
 
-UINT Clipboard::serverFormatListResponse(CliprdrClientContext *, const CLIPRDR_FORMAT_LIST_RESPONSE *)
+UINT Clipboard::serverFormatListResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_LIST_RESPONSE *response)
 {
+    auto *self = ::self(context);
+    const bool ok = response->common.msgFlags & CB_RESPONSE_OK;
+    QMetaObject::invokeMethod(self, [self, ok] { self->offerAnswered(ok); }, Qt::QueuedConnection);
     return CHANNEL_RC_OK;
 }
 
@@ -293,6 +314,13 @@ UINT Clipboard::serverDataRequest(CliprdrClientContext *context, const CLIPRDR_F
     const quint32 format = request->requestedFormatId;
     QMetaObject::invokeMethod(self, [self, format] { self->answer(format); }, Qt::QueuedConnection);
     return CHANNEL_RC_OK;
+}
+
+UINT Clipboard::serverFileContents(CliprdrClientContext *context, const CLIPRDR_FILE_CONTENTS_REQUEST *request)
+{
+    auto *self = ::self(context);
+    self->m_lastRead = QDateTime::currentMSecsSinceEpoch();
+    return self->m_fileContents(context, request);
 }
 
 UINT Clipboard::serverDataResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_RESPONSE *response)
@@ -399,10 +427,18 @@ QList<QUrl> Clipboard::windowsFiles()
         }
         uris = system.convert(filesFormatName, m_fileList, "text/uri-list");
     }
+    // FreeRDP checks the names too; a path outside its folder would be one of
+    // this computer's own files, so this is not left to it alone.
+    const QString folder = QDir::cleanPath(QString::fromUtf8(ClipboardGetDelegate(system.clip)->basePath)) + u'/';
     QList<QUrl> urls;
-    for (const QByteArray &line : uris.split('\n')) {
+    // The list comes with the zero that ends it.
+    for (const QByteArray &line : uris.replace('\0', "").split('\n')) {
         const QByteArray uri = line.trimmed();
-        if (const QUrl url = QUrl::fromEncoded(uri); !uri.isEmpty() && url.isLocalFile()) {
+        if (const QUrl url = QUrl::fromEncoded(uri); !uri.isEmpty()) {
+            if (!url.isLocalFile() || !QDir::cleanPath(url.toLocalFile()).startsWith(folder)) {
+                qWarning("lsw-client: a file copied in Windows has a name that leads elsewhere; none are taken");
+                return {};
+            }
             urls.append(url);
         }
     }
@@ -415,6 +451,13 @@ QList<QUrl> Clipboard::windowsFiles()
 // The connection is gone and the files with it: a paste would only fail.
 void Clipboard::dropWindowsFiles()
 {
+    m_unanswered = 0;
+    m_dropEnd.stop();
+    m_dropped.clear();
+    if (m_dropPending) {
+        m_dropPending = false;
+        Q_EMIT dropReady(false);
+    }
     const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
     if (mime && mime->hasUrls() && mime->data(ownMark) == ownMarkValue()) {
         m_settingOwn = true;
@@ -456,6 +499,10 @@ void Clipboard::announce()
     if (mime && mime->data(ownMark) == ownMarkValue()) {
         return;
     }
+    if (!m_dropped.isEmpty()) {
+        // Offered when the drop is done.
+        return;
+    }
     QList<CLIPRDR_FORMAT> formats;
     if (mime && mime->hasUrls() && !localUriList(mime->urls()).isEmpty()) {
         formats.append({ownFilesFormat, filesFormatName});
@@ -466,20 +513,67 @@ void Clipboard::announce()
     if (mime && mime->hasImage()) {
         formats.append({cfDib, nullptr});
     }
+    (void)offer(formats);
+}
+
+bool Clipboard::offerDrop(const QList<QUrl> &urls)
+{
+    if (localUriList(urls).isEmpty()) {
+        return false;
+    }
+    m_dropEnd.stop();
+    m_dropped = urls;
+    m_dropPending = offer({{ownFilesFormat, filesFormatName}});
+    if (!m_dropPending) {
+        m_dropped.clear();
+    }
+    return m_dropPending;
+}
+
+void Clipboard::finishDrop(bool pasted)
+{
+    if (pasted) {
+        m_lastRead = QDateTime::currentMSecsSinceEpoch();
+        m_dropEnd.start();
+        return;
+    }
+    m_dropEnd.stop();
+    if (!m_dropped.isEmpty()) {
+        m_dropped.clear();
+        announce();
+    }
+}
+
+void Clipboard::offerAnswered(bool ok)
+{
+    m_unanswered = std::max(0, m_unanswered - 1);
+    if (m_dropPending && !m_unanswered) {
+        m_dropPending = false;
+        Q_EMIT dropReady(ok && !m_dropped.isEmpty());
+    }
+}
+
+bool Clipboard::offer(QList<CLIPRDR_FORMAT> formats)
+{
     std::lock_guard lock(m_lock);
     if (!m_context || !m_ready) {
-        return;
+        return false;
     }
     CLIPRDR_FORMAT_LIST list = {};
     list.common.msgType = CB_FORMAT_LIST;
     list.numFormats = UINT32(formats.size());
     list.formats = formats.data();
+    ++m_offers;
     // What Windows had copied is replaced by this.
     (void)cliprdr_file_context_notify_new_client_format_list(m_files);
     if (debugging()) {
         qInfo("clipboard: offering Windows %lld formats, files %d", qint64(formats.size()), !formats.isEmpty() && formats.first().formatId == ownFilesFormat);
     }
-    (void)m_context->ClientFormatList(m_context, &list);
+    if (m_context->ClientFormatList(m_context, &list) != CHANNEL_RC_OK) {
+        return false;
+    }
+    ++m_unanswered;
+    return true;
 }
 
 // Windows asks which files were copied. Its later questions about what is
@@ -487,16 +581,21 @@ void Clipboard::announce()
 void Clipboard::answerFiles()
 {
     const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
-    const QByteArray uris = mime && mime->hasUrls() ? localUriList(mime->urls()) : QByteArray();
-    m_worker.start([this, uris] {
+    const QByteArray uris = localUriList(!m_dropped.isEmpty() ? m_dropped : mime && mime->hasUrls() ? mime->urls() : QList<QUrl>());
+    m_worker.start([this, uris, offer = m_offers.load()] {
         QByteArray list;
         if (!uris.isEmpty()) {
             std::lock_guard lock(m_filesLock);
-            if (cliprdr_file_context_update_client_data(m_files, uris.constData(), size_t(uris.size()))) {
+            if (offer == m_offers && cliprdr_file_context_update_client_data(m_files, uris.constData(), size_t(uris.size()))) {
                 list = toWindowsFiles(uris, cliprdr_file_context_remote_get_flags(m_files));
             }
+            if (offer != m_offers) {
+                // Replaced while it was being made: Windows may not read
+                // these files any more. A newer list is made after this one.
+                (void)cliprdr_file_context_notify_new_client_format_list(m_files);
+            }
         }
-        respond(list);
+        respond(offer == m_offers ? list : QByteArray());
     });
 }
 

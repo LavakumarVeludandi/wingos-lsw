@@ -1,0 +1,82 @@
+# The target: Parallels' Coherence, on Linux
+
+What Parallels Desktop does between Windows and macOS, from its own user guide
+(version 27, read 2026-12-17), and where lsw stands. This list is the target for lsw.
+
+"Helper" means it needs `lsw-bridge`, our small program inside Windows.
+The rest can be done from the Linux side over RDP.
+
+## Windows and launching
+
+| Parallels on a Mac | On GNOME | lsw today | Needs |
+|---|---|---|---|
+| Windows apps sit beside Mac apps, no Windows desktop | The same, as Wayland windows | Works | |
+| Each app has its own Dock icon and can be kept there | Dash, pin to dash | Works | |
+| All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Partly: you pick the apps, no automatic update | Helper |
+| Opening an app starts or resumes Windows first | The same | Starts it; no resume | |
+| Windows tray icons in the Mac menu bar | Top bar | Missing | RDP has messages for this; untested |
+| Windows Start menu from the menu bar icon | Top bar icon listing the apps | Missing | |
+| Dock icon bounces when an app wants attention | "Window is ready" / urgent mark | Missing | Helper |
+| Force quit a frozen app | From the dash menu | Missing | Helper |
+| Move windows between Spaces | Workspaces | Expected to work, not tested | |
+| Full-screen apps go full screen | The same | Not tested | |
+
+## Moving things between the two
+
+| Parallels on a Mac | On GNOME | lsw today | Needs |
+|---|---|---|---|
+| Copy and paste files, both ways | The same | Works | |
+| Copy and paste pictures | The same | Built, not tested live | |
+| Copy and paste formatted text | The same | Missing: plain text only | |
+| Drag files onto a Windows app | The same | Built as a paste into the window; see below | Helper for a true drop |
+| Drag files out of a Windows app | The same | Missing | Helper |
+
+## Files and links
+
+| Parallels on a Mac | On GNOME | lsw today | Needs |
+|---|---|---|---|
+| "Open With" a Windows app; make it the default for a type | Files, "Open With" | Built, not tested with a real file | |
+| Share chosen folders, read-only if wanted | The same | Home folder or nothing | |
+| Desktop, Documents, Pictures, Downloads are the same folders on both sides | The same | Missing | Helper |
+| Windows' disks in Finder | In Files' sidebar | Missing | Helper |
+| "Open on Mac" / "Show in Finder" inside Windows | "Open in Linux" / "Show in Files" | Missing | Helper |
+| Mac apps listed in Windows' Start menu and "Open With" | Linux apps there | Missing | Helper |
+| Links and mail open on the side you choose | The same | Missing | Helper |
+
+## Living together
+
+| Parallels on a Mac | On GNOME | lsw today | Needs |
+|---|---|---|---|
+| Sound | The same | Switched on, not tested | |
+| Microphone, webcam, Mac printers in Windows | The same | Missing | |
+| Pause Windows when no app is open; start it at login | The same | Missing | |
+| Clock kept in step | Time zone and clock | Missing | |
+| One switch to isolate Windows from the Mac | Per machine | Missing | |
+
+Not in the guide pages read, but part of feeling native: Windows notifications
+in GNOME, and dark mode following GNOME. Both need the helper.
+
+## What lsw does that Parallels does not aim at
+
+Docker and Podman machines, and remote PCs, next to local VMs. Because of
+those, everything goes through the RDP connection and nothing may depend on
+the machine being on this computer. Pausing is the exception: a remote PC
+can't be paused.
+
+## Limits
+
+- Dropping files on a window pastes them where the app's cursor or selected
+  folder is, not under the pointer, and only works in apps that accept pasted
+  files. RDP has no drag and drop of its own.
+- Some parts are GNOME's: the tray needs the AppIndicator extension.
+
+## Order
+
+1. Formatted text; tray icons and the top bar menu.
+2. Sound, microphone, printers, chosen folders, pause when idle.
+3. `lsw-bridge` in Windows: app list kept current, attention and notifications,
+   "Open in Linux", links, shared Desktop and Documents, true drag and drop,
+   dark mode.
+4. Several machines at once, and copying between them.
+
+Source: https://docs.parallels.com/landing/pdfm-ug/parallels-desktop-for-mac-27-users-guide

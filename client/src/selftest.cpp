@@ -62,6 +62,18 @@ void startSelfTest(Rail *rail, Client *client)
     if (target.isEmpty() && qEnvironmentVariableIsSet("LSW_TEST_TYPE")) {
         qWarning("lsw-client: LSW_TEST_TYPE needs LSW_TEST_TITLE; not typing");
     }
+    // LSW_TEST_DROP: everything a drop does on that window but the paste.
+    const QString dropped = target.isEmpty() ? QString() : qEnvironmentVariable("LSW_TEST_DROP");
+    if (!dropped.isEmpty()) {
+        QObject::connect(rail, &Rail::windowShown, rail, [=](quint32 id) {
+            QTimer::singleShot(1500, rail, [=] {
+                RailWindow *w = rail->window(id);
+                if (w && w->title().contains(target, Qt::CaseInsensitive)) {
+                    rail->dropFiles(w, {QUrl::fromLocalFile(dropped)}, true);
+                }
+            });
+        });
+    }
     const QString dump = qEnvironmentVariable("LSW_TEST_DUMP");
     const int quit = qEnvironmentVariableIntValue("LSW_TEST_QUIT");
     if (text.isEmpty() && click.isEmpty() && dump.isEmpty()) {

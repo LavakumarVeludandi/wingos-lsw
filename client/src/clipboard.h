@@ -4,11 +4,13 @@
 #include <QList>
 #include <QObject>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 
 #include <freerdp/client/client_cliprdr_file.h>
 #include <freerdp/client/cliprdr.h>
 
+#include <atomic>
 #include <mutex>
 
 // Copy and paste between Windows apps and the desktop: text, pictures and
@@ -35,9 +37,23 @@ public:
     // The local files among what was copied, as text/uri-list.
     static QByteArray localUriList(const QList<QUrl> &urls);
 
+    // Offers Windows these files in place of what the desktop's clipboard
+    // holds, whatever happens to that meanwhile (a window getting the focus
+    // is enough for it to be announced anew). dropReady follows once Windows
+    // has taken note of them. False when there is nothing to offer.
+    bool offerDrop(const QList<QUrl> &urls);
+    // Whether a paste in Windows would still get those files.
+    bool dropOffered() const { return !m_dropped.isEmpty() && !m_dropPending; }
+    // The files were pasted, or will not be: once Windows has stopped
+    // reading them, it is offered the desktop's clipboard again.
+    void finishDrop(bool pasted);
+
     // On FreeRDP's channel threads.
     void attach(CliprdrClientContext *context);
     void detach(CliprdrClientContext *context);
+
+Q_SIGNALS:
+    void dropReady(bool ok);
 
 private:
     static UINT monitorReady(CliprdrClientContext *context, const CLIPRDR_MONITOR_READY *ready);
@@ -45,10 +61,13 @@ private:
     static UINT serverFormatList(CliprdrClientContext *context, const CLIPRDR_FORMAT_LIST *list);
     static UINT serverFormatListResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_LIST_RESPONSE *response);
     static UINT serverDataRequest(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_REQUEST *request);
+    static UINT serverFileContents(CliprdrClientContext *context, const CLIPRDR_FILE_CONTENTS_REQUEST *request);
     static UINT serverDataResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_RESPONSE *response);
 
     // On the GUI thread.
     void announce();
+    bool offer(QList<CLIPRDR_FORMAT> formats);
+    void offerAnswered(bool ok);
     void fetchNext();
     void received(quint32 format, const QByteArray &data);
     void answer(quint32 format);
@@ -77,4 +96,16 @@ private:
     QByteArray m_image;
     QByteArray m_fileList;
     bool m_settingOwn = false;
+    // Files dropped on a window, offered instead of the clipboard's.
+    QList<QUrl> m_dropped;
+    bool m_dropPending = false;
+    // Offers Windows has not answered yet; it answers each, in order.
+    int m_unanswered = 0;
+    QTimer m_dropEnd;
+    // FreeRDP's own answer to Windows reading a file, and when it last did.
+    pcCliprdrServerFileContentsRequest m_fileContents = nullptr;
+    std::atomic<qint64> m_lastRead = 0;
+    // Counts offers: a list of files still being made for an earlier one is
+    // thrown away.
+    std::atomic<quint64> m_offers = 0;
 };

@@ -1,4 +1,6 @@
 #include "rail.h"
+#include "clipboard.h"
+#include "input.h"
 #include "pointer.h"
 #include "railwindow.h"
 
@@ -19,6 +21,7 @@
 #include <freerdp/window.h>
 
 #include <cmath>
+#include <memory>
 
 namespace
 {
@@ -1453,6 +1456,7 @@ void Rail::desktop(quint32 active, bool hasActive, const QList<quint32> &z, bool
         return;
     }
     m_active = active;
+    m_front = active;
     noticeActivation(active);
     RailWindow *w = m_windows.value(active);
     if (w && !w->isPopup() && w->isVisible() && QGuiApplication::focusWindow() != w) {
@@ -1675,6 +1679,72 @@ void Rail::closeUnanswered(quint32 id, bool end)
     }
     log(id, QStringLiteral("did not close in %1 s; asking for its program to be ended").arg(closeEndMs / 1000));
     Q_EMIT closeStalled(id, it->pid, m_processes.value(id));
+}
+
+void Rail::dropFiles(RailWindow *window, const QList<QUrl> &urls, bool dryRun)
+{
+    const quint32 id = window->remoteId();
+    Clipboard *clipboard = m_client->clipboard();
+    disconnect(clipboard, &Clipboard::dropReady, this, nullptr);
+    connect(
+        clipboard, &Clipboard::dropReady, this,
+        [this, id, dryRun](bool ok) {
+            if (ok) {
+                pasteDropped(id, dryRun);
+            } else {
+                dropFailed(id);
+            }
+        },
+        Qt::SingleShotConnection);
+    if (!clipboard->offerDrop(urls)) {
+        disconnect(clipboard, &Clipboard::dropReady, this, nullptr);
+        dropFailed(id);
+    }
+}
+
+void Rail::pasteDropped(quint32 id, bool dryRun)
+{
+    m_active = id;
+    m_client->activate(id, true);
+    if (RailWindow *w = m_windows.value(id)) {
+        w->requestActivate();
+    }
+    // Windows has to say twice in a row that this window is in front: a
+    // question it opens, or another app stepping forward, gets nothing.
+    auto *wait = new QTimer(this);
+    auto tries = std::make_shared<int>(0);
+    auto inFront = std::make_shared<int>(0);
+    connect(wait, &QTimer::timeout, this, [=, this] {
+        *inFront = m_front == id ? *inFront + 1 : 0;
+        if (*inFront < 2 && ++*tries < 20) {
+            return;
+        }
+        wait->stop();
+        wait->deleteLater();
+        // Anything else on offer by now is not what was dropped.
+        if (*inFront < 2 || !m_windows.contains(id) || !m_client->clipboard()->dropOffered()) {
+            dropFailed(id);
+            return;
+        }
+        log(id, dryRun ? QStringLiteral("dropped files would be pasted here") : QStringLiteral("dropped files pasted"));
+        if (!dryRun) {
+            constexpr quint32 v = 0x2F;
+            rdpinput::chord(m_client, {rdpinput::ctrl, v});
+        }
+        m_client->clipboard()->finishDrop(true);
+    });
+    wait->start(100);
+}
+
+void Rail::dropFailed(quint32 id)
+{
+    log(id, QStringLiteral("dropped files not pasted: the window did not come to the front, or the files were replaced"));
+    m_client->clipboard()->finishDrop(false);
+    QDBusMessage call = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
+                                                       QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+    call << QStringLiteral("Linux Subsystem for Windows") << quint32(0) << QString() << QStringLiteral("The files weren't dropped")
+         << QStringLiteral("The window wasn't ready for them. Copy the files and paste them there with Ctrl+V instead.") << QStringList() << QVariantMap() << qint32(-1);
+    QDBusConnection::sessionBus().asyncCall(call);
 }
 
 void Rail::notifyUnsaved(quint32 id)

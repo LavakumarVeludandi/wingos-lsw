@@ -11,6 +11,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
+#include <QUrl>
 
 class QScreen;
 class RailWindow;
@@ -113,6 +114,10 @@ public:
 
     // From the windows.
     void windowActivated(RailWindow *window, bool active);
+    // Files dropped on a window: pasted into it, RDP having no way to drop.
+    // Only once Windows says that window is the one in front, so they never
+    // land in another. With `dryRun` (the self-test) nothing is pasted.
+    void dropFiles(RailWindow *window, const QList<QUrl> &urls, bool dryRun = false);
     // Our close (taskbar, Alt+F4): off the screen now, Windows told after.
     void closeRequested(RailWindow *window);
     void loadingShown(quint32 token);
@@ -207,6 +212,10 @@ private:
     QHash<quint32, QString> m_apps;
     QHash<quint32, QPair<quint16, QSize>> m_surfaces;
     QList<quint32> m_zOrder;
+    // The window in front as Windows last said, not as asked for here.
+    quint32 m_front = 0;
+    void pasteDropped(quint32 id, bool dryRun);
+    void dropFailed(quint32 id);
     quint32 m_active = 0;
     QCursor m_cursor;
 
