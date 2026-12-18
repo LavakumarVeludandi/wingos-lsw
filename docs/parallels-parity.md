@@ -51,7 +51,7 @@ The rest can be done from the Linux side over RDP.
 | Microphone, webcam, Mac printers in Windows | The same | Microphone (off by default) and printers work; webcam missing | |
 | Pause Windows when no app is open; start it at login | The same | Pause works (a switch, off by default; waits for WinApps connections too); Start at Login is a switch too | |
 | Clock kept in step | Time zone and clock | Works: Windows shows Linux's time zone (from the connection after the helper first runs); the clock is the computer's own | |
-| One switch to isolate Windows from the Mac | Per machine | Missing | |
+| One switch to isolate Windows from the Mac | Per machine | Works: Isolate from Linux (off by default): sound only; no folders, clipboard, printers, microphone, drops, drags out or links, and Windows' folders become its own again | |
 
 Not in the guide pages read, but part of feeling native: Windows notifications
 in GNOME (messages from tray icons work; the newer kind needs the helper), and

@@ -34,7 +34,7 @@ ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
 AUTOSTART = CONFIG_HOME / "autostart" / "org.wingos.lsw.autostart.desktop"
 APP_FOLDER = "lsw-windows"
-SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme")
+SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 # Pause when idle: the client disconnects after this long with no window on
@@ -691,6 +691,8 @@ def open_from_windows(name, m, kind, target):
 
 def cmd_open_from_windows(a):
     name, m = machine(load(), a.machine)
+    if setting(m, "isolated"):
+        raise Failure("This machine is isolated from Linux: nothing it asks for is opened.")
     open_from_windows(name, m, a.kind, a.target)
 
 
@@ -711,6 +713,10 @@ def bridge_setup(name, m):
     shutil.copyfile(exe, folder / "lsw-bridge.exe")
     if not wanted:
         return ["--bridge-setup", "remove"], [f"/drive:lsw-setup,{folder}"]
+    if setting(m, "isolated"):
+        # Nothing of Linux's: no drops, no drags out, links stay in Windows
+        # and its folders are its own again.
+        return (["--bridge-setup", "install", "--links", "off", "--same-folders", "off"], [f"/drive:lsw-setup,{folder}"])
     # Files dropped on Windows apps: links to them, one folder per drop
     # (rmtree takes the links away, never what they point to).
     drop = runtime / "lsw" / f"drop-{name}"
@@ -733,6 +739,9 @@ def bridge_setup(name, m):
 
 def device_args(m):
     """What the machine is lent of this computer, as FreeRDP options."""
+    if setting(m, "isolated"):
+        # Isolated: sound only. No folders, clipboard, printers or microphone.
+        return (["/sound"] if setting(m, "sound") else []) + ["-clipboard"]
     out = []
     if setting(m, "sound"):
         out.append("/sound")
@@ -1075,6 +1084,8 @@ def lent(m):
         parts.append("links open in Linux")
     if setting(m, "follow_theme"):
         parts.append("light or dark as Linux")
+    if setting(m, "isolated"):
+        parts.append("ISOLATED from Linux")
     folders = shared_folders(m)
     parts.append(("folders: " + ", ".join(sorted(folders))) if folders else "no folders")
     return "; ".join(parts)
@@ -1092,7 +1103,7 @@ def cmd_set(a):
                                          ("share_home", a.share_home), ("pause_idle", a.pause_idle),
                                          ("bridge", a.bridge), ("start_at_login", a.start_at_login),
                                          ("same_folders", a.same_folders), ("links_in_linux", a.links_in_linux),
-                                         ("follow_theme", a.follow_theme)) if v}
+                                         ("follow_theme", a.follow_theme), ("isolated", a.isolated)) if v}
     if not changes:
         print(f"{name}: {lent(m)}")
         return
@@ -1314,7 +1325,7 @@ def main(argv=None):
         s.set_defaults(func=f)
     s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
     s.add_argument("machine", nargs="?")
-    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login", "same-folders", "links-in-linux", "follow-theme"):
+    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login", "same-folders", "links-in-linux", "follow-theme", "isolated"):
         s.add_argument(f"--{opt}", choices=("on", "off"))
     s.set_defaults(func=cmd_set)
     s = sub.add_parser("share", help="show a folder to a machine as \\\\tsclient\\NAME")

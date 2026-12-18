@@ -222,6 +222,8 @@ class MachinePage(Adw.NavigationPage):
         switches = [("bridge", "Windows Helper", "Installs lsw-bridge in Windows: formatted copy and paste, new apps in the app grid"),
                     ("links_in_linux", "Links Open in Linux",
                      "Every link clicked in Windows, Outlook's and Edge's too, opens in your Linux browser; Edge itself stays closed"),
+                    ("isolated", "Isolate from Linux",
+                     "Windows gets nothing of Linux's: no folders, clipboard, drag and drop, printers or links; for untrusted apps"),
                     ("follow_theme", "Light or Dark as Linux", "Windows and its apps switch to dark mode when GNOME does"),
                     ("same_folders", "Same Folders as Linux",
                      "Windows' Documents, Pictures, Music and Videos become yours here; what is in them moves over")]

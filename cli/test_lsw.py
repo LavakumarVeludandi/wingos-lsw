@@ -242,3 +242,9 @@ class OpenFromWindows(unittest.TestCase):
         self.assertIsNone(lsw.safe_link("mailto:a@b.org%3Fattach%3D%2Fetc%2Fpasswd"))
         self.assertIsNone(lsw.safe_link("mailto:a@b.org?cc=%2Dx"))
         self.assertEqual(lsw.safe_link("mailto:a@b.org,c@d.org"), "mailto:a@b.org,c@d.org")
+
+
+class Isolated(unittest.TestCase):
+    def test_nothing_shared(self):
+        m = {"isolated": True, "share_home": True, "folders": [{"name": "w", "path": "/tmp"}], "printers": True, "microphone": True}
+        self.assertEqual(lsw.device_args(m), ["/sound", "-clipboard"])
