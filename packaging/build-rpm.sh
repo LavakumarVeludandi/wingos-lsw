@@ -14,7 +14,7 @@ git -C "$root" archive --format=tar.gz --prefix="wingos-lsw-$version/" -o "$work
 cp "$root/packaging/wingos-lsw.spec" "$work/SPECS/"
 podman run --rm --security-opt label=disable -v "$work:/rpm" -v "$root/dist:/dist" "registry.fedoraproject.org/fedora:$release" bash -euc '
     dnf -y -q install rpm-build "dnf-command(builddep)" >/dev/null
-    dnf -y -q builddep /rpm/SPECS/wingos-lsw.spec >/dev/null
-    rpmbuild -q --define "_topdir /rpm" -ba /rpm/SPECS/wingos-lsw.spec
+    dnf -y -q builddep /rpm/SPECS/wingos-lsw.spec >/dev/null 2>&1
+    rpmbuild --quiet --define "_topdir /rpm" -ba /rpm/SPECS/wingos-lsw.spec
     cp /rpm/RPMS/*/*.rpm /rpm/SRPMS/*.rpm /dist/'
 ls -l "$root/dist"
