@@ -224,6 +224,7 @@ class MachinePage(Adw.NavigationPage):
                      "Every link clicked in Windows, Outlook's and Edge's too, opens in your Linux browser; Edge itself stays closed"),
                     ("isolated", "Isolate from Linux",
                      "Windows gets nothing of Linux's: no folders, clipboard, drag and drop, printers or links; for untrusted apps"),
+                    ("linux_apps", "Linux Apps in Windows", "Your Linux apps in Windows' Start menu and its \"Open with\""),
                     ("follow_theme", "Light or Dark as Linux", "Windows and its apps switch to dark mode when GNOME does"),
                     ("same_folders", "Same Folders as Linux",
                      "Windows' Documents, Pictures, Music and Videos become yours here; what is in them moves over")]

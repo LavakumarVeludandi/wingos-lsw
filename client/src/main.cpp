@@ -42,6 +42,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QStyleHints>
+#include <QIcon>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -95,6 +96,11 @@ struct Options {
     QString links;
     // Windows' light or dark mode follows GNOME's.
     bool followTheme = false;
+    // Isolated from Linux: nothing of Linux's goes through lsw-bridge
+    // either (formatted copies are its own channel, not the clipboard's).
+    bool isolated = false;
+    // Where Linux's apps are left for lsw-bridge (lsw-setup\linux-apps).
+    QString linuxAppsDir;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -115,6 +121,10 @@ Options parse(int argc, char **argv)
             o.bridgeSetup = QString::fromUtf8(argv[++i]);
         } else if (a == "--drop-dir" && i + 1 < argc) {
             o.dropDir = QString::fromUtf8(argv[++i]);
+        } else if (a == "--linux-apps-dir" && i + 1 < argc) {
+            o.linuxAppsDir = QString::fromUtf8(argv[++i]);
+        } else if (a == "--isolated") {
+            o.isolated = true;
         } else if (a == "--follow-theme") {
             o.followTheme = true;
         } else if (a == "--links" && i + 1 < argc) {
@@ -386,6 +396,44 @@ int main(int argc, char **argv)
         QElapsedTimer asked;
     } dragOut;
     quint32 dropWindow = 0;
+    // Linux's apps, as lsw lists them (none when isolated), with icons
+    // drawn here, for Windows' Start menu and "Open with".
+    const auto sendLinuxApps = [&] {
+        auto *lsw = new QProcess(&app);
+        QObject::connect(lsw, &QProcess::finished, &app, [&, lsw](int code) {
+            lsw->deleteLater();
+            const QJsonArray apps = QJsonDocument::fromJson(lsw->readAllStandardOutput()).object().value("apps").toArray();
+            if (code != 0) {
+                return;
+            }
+            const QDir dir(options.linuxAppsDir);
+            QByteArray list;
+            for (const QJsonValue &v : apps) {
+                const QJsonObject a = v.toObject();
+                const QString id = a.value("id").toString();
+                if (id.isEmpty() || id.contains('/') || id.startsWith('.')) {
+                    continue;
+                }
+                const QString name = a.value("icon").toString();
+                const QIcon icon = name.startsWith('/') ? QIcon(name) : QIcon::fromTheme(name);
+                if (!icon.isNull()) {
+                    icon.pixmap(48, 48).toImage().save(dir.filePath(id + ".png"), "PNG");
+                }
+                QStringList exts;
+                for (const QJsonValue &e : a.value("exts").toArray()) {
+                    exts << e.toString();
+                }
+                list += id.toUtf8() + '\t' + a.value("name").toString().simplified().remove('\t').toUtf8() + '\t' + exts.join(';').toUtf8() + '\n';
+            }
+            QFile file(dir.filePath("apps.txt"));
+            if (file.open(QIODevice::WriteOnly) && file.write(list) == list.size()) {
+                file.close();
+                qInfo("lsw-client: %lld Linux apps for Windows", qlonglong(apps.size()));
+                client.bridge().send(bridgeproto::LinuxApps, "ready");
+            }
+        });
+        lsw->start(options.lsw, {QStringLiteral("linux-apps"), options.machine});
+    };
     const auto sendTheme = [&] {
         const bool dark = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
         client.bridge().send(bridgeproto::Theme, dark ? "dark" : "light");
@@ -414,6 +462,9 @@ int main(int argc, char **argv)
                 if (version != helperRunning) {
                     return;  // Another helper said hello since; it gets its own.
                 }
+                if (version >= 28 && !options.linuxAppsDir.isEmpty() && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
+                    sendLinuxApps();
+                }
                 if (version >= 20 && options.followTheme) {
                     sendTheme();
                 }
@@ -432,7 +483,7 @@ int main(int argc, char **argv)
             for (const auto &[token, program] : rail.waitingPrograms()) {
                 client.bridge().send(bridgeproto::Watch, bridgeproto::u32(token) + program.toUtf8());
             }
-        } else if (type == bridgeproto::ClipHtml && payload.size() > 8 && client.clipboard()) {
+        } else if (type == bridgeproto::ClipHtml && payload.size() > 8 && client.clipboard() && !options.isolated) {
             client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
         } else if (type == bridgeproto::DropDone && payload.size() == 1) {
             qInfo("lsw-client: %s", payload[0] ? "the app took the drop" : "nothing there took the drop");
@@ -460,9 +511,9 @@ int main(int argc, char **argv)
             // its drag, on the helper's target.
             rdpinput::button(&client, Qt::LeftButton, false, at);
             dragOut.window.clear();
-        } else if (type == bridgeproto::OpenInLinux && payload.size() > 1 && payload.size() < 64 * 1024 && quint8(payload[0]) <= 2
+        } else if (type == bridgeproto::OpenInLinux && payload.size() > 1 && payload.size() < 64 * 1024 && quint8(payload[0]) <= 4
                    && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
-            static const char *const kinds[] = {"open", "show", "link"};
+            static const char *const kinds[] = {"open", "show", "link", "app", "with"};
             QProcess::startDetached(options.lsw, {QStringLiteral("open-from-windows"), options.machine, QLatin1String(kinds[quint8(payload[0])]),
                                                   QString::fromUtf8(payload.mid(1))});
         } else if (type == bridgeproto::Attention && payload.size() == 4) {
@@ -528,7 +579,7 @@ int main(int argc, char **argv)
     QObject::connect(&rail, &Rail::watchProgram, &app, [&client](quint32 token, const QString &program) {
         client.bridge().send(bridgeproto::Watch, bridgeproto::u32(token) + program.toUtf8());
     });
-    if (client.clipboard()) {
+    if (client.clipboard() && !options.isolated) {
         QObject::connect(client.clipboard(), &Clipboard::htmlForWindows, &app, [&client](quint64 hash, const QByteArray &html) {
             client.bridge().send(bridgeproto::ClipHtml, bridgeproto::withHash(hash, html));
         });

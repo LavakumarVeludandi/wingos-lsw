@@ -34,7 +34,7 @@ ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
 AUTOSTART = CONFIG_HOME / "autostart" / "org.wingos.lsw.autostart.desktop"
 APP_FOLDER = "lsw-windows"
-SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated")
+SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 # Pause when idle: the client disconnects after this long with no window on
@@ -536,7 +536,8 @@ def setting(m, key):
     # Printers and sound are no secret from a machine on this computer; a
     # remote PC gets them only when asked.
     return {"sound": True, "printers": m.get("kind") != "remote", "bridge": m.get("kind") != "remote",
-            "links_in_linux": m.get("kind") != "remote", "follow_theme": m.get("kind") != "remote"}.get(key, False)
+            "links_in_linux": m.get("kind") != "remote", "follow_theme": m.get("kind") != "remote",
+            "linux_apps": m.get("kind") != "remote"}.get(key, False)
 
 
 def shared_folders(m):
@@ -666,6 +667,22 @@ def safe_link(target):
 
 def open_from_windows(name, m, kind, target):
     """Windows' "Open in Linux", "Show in Linux Files", or a link clicked in a Windows app."""
+    if kind in ("app", "with"):
+        # A Linux app from Windows' Start menu or "Open with": only one of
+        # those Linux lists, and a file only as Open in Linux would take it.
+        app_id, _, file = target.partition("\n")
+        if not setting(m, "linux_apps") or app_id not in {x["id"] for x in linux_apps()}:
+            raise Failure("Not a Linux app Windows was given.")
+        args = ["gtk-launch", app_id]
+        if kind == "with":
+            path = linux_path_of(file, name, m)
+            r = subprocess.run(["xdg-mime", "query", "filetype", str(path)], text=True, capture_output=True)
+            if not may_open(path, r.stdout.strip()):
+                notify("Not opened in Linux", f"{path.name} is a program or script; Windows can't have Linux run it.")
+                raise Failure(f"{path.name} is a program or script: not opened.")
+            args.append(str(path))
+        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
     if kind == "link":
         link = safe_link(target)
         if link is None:
@@ -687,6 +704,73 @@ def open_from_windows(name, m, kind, target):
         notify("Not opened in Linux", f"{path.name} is a program or script; Windows can't have Linux run it.")
         raise Failure(f"{path.name} is a program or script: not opened.")
     subprocess.Popen(["xdg-open", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def desktop_entry(path):
+    """The [Desktop Entry] keys of a .desktop file (no translations)."""
+    keys, inside = {}, False
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return {}
+    for line in text.splitlines():
+        if line.startswith("["):
+            inside = line.strip() == "[Desktop Entry]"
+        elif inside and "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            keys.setdefault(k.strip(), v.strip())
+    return keys
+
+
+def extensions_by_type():
+    """MIME type -> file extensions, from shared-mime-info's globs."""
+    out = {}
+    for base in [str(DATA)] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":"):
+        try:
+            lines = Path(base, "mime", "globs2").read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split(":")
+            if len(parts) >= 3 and re.fullmatch(r"\*\.[A-Za-z0-9_+-]{1,12}", parts[2]):
+                exts = out.setdefault(parts[1], [])
+                if parts[2][2:].lower() not in exts:
+                    exts.append(parts[2][2:].lower())
+    return out
+
+
+def linux_apps():
+    """The Linux apps the app grid shows: [{id, name, icon, exts}], for
+    Windows' Start menu and "Open with". Not lsw's own entries."""
+    desktops = set(filter(None, os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")))
+    dirs = [DATA / "applications"] + [Path(b, "applications") for b in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if b]
+    by_type = None
+    apps, seen = [], set()
+    for d in dirs:
+        for path in sorted(d.glob("*.desktop")) if d.is_dir() else []:
+            app_id = path.name[:-len(".desktop")]
+            if app_id in seen:
+                continue
+            seen.add(app_id)
+            e = desktop_entry(path)
+            if (e.get("Type") != "Application" or e.get("NoDisplay") == "true" or e.get("Hidden") == "true" or not e.get("Exec")
+                    or not e.get("Name") or app_id.startswith(("lsw-", "org.wingos.")) or not re.fullmatch(r"[\w.+-]{1,200}", app_id)):
+                continue
+            only = set(filter(None, e.get("OnlyShowIn", "").split(";")))
+            if (only and not only & desktops) or set(filter(None, e.get("NotShowIn", "").split(";"))) & desktops:
+                continue
+            exts = []
+            if e.get("MimeType"):
+                by_type = extensions_by_type() if by_type is None else by_type
+                for t in filter(None, e["MimeType"].split(";")):
+                    exts += [x for x in by_type.get(t, []) if x not in exts]
+            apps.append({"id": app_id, "name": e["Name"][:100], "icon": e.get("Icon", ""), "exts": exts[:60]})
+    return sorted(apps, key=lambda a: a["name"].lower())[:400]
+
+
+def cmd_linux_apps(a):
+    name, m = machine(load(), a.machine)
+    print(json.dumps({"apps": [] if setting(m, "isolated") or not setting(m, "linux_apps") else linux_apps()}))
 
 
 def cmd_open_from_windows(a):
@@ -716,7 +800,7 @@ def bridge_setup(name, m):
     if setting(m, "isolated"):
         # Nothing of Linux's: no drops, no drags out, links stay in Windows
         # and its folders are its own again.
-        return (["--bridge-setup", "install", "--links", "off", "--same-folders", "off"], [f"/drive:lsw-setup,{folder}"])
+        return (["--bridge-setup", "install", "--isolated", "--links", "off", "--same-folders", "off"], [f"/drive:lsw-setup,{folder}"])
     # Files dropped on Windows apps: links to them, one folder per drop
     # (rmtree takes the links away, never what they point to).
     drop = runtime / "lsw" / f"drop-{name}"
@@ -732,7 +816,13 @@ def bridge_setup(name, m):
     folders = "\n".join(same_folders(m)) if setting(m, "same_folders") else ("off" if m.get("same_folders") is False else "")
     # Every link in Windows, Edge's included, opens in Linux.
     links = ["--links", "on" if setting(m, "links_in_linux") else "off"] + (["--follow-theme"] if setting(m, "follow_theme") else [])
-    return (["--bridge-setup", "install", "--drop-dir", str(drop), "--out-dir", str(out)] + links
+    # Linux's apps for Windows' Start menu: the client leaves the list and
+    # icons here, where the helper reads them (\\\\tsclient\\lsw-setup\\linux-apps).
+    apps = []
+    if setting(m, "linux_apps"):
+        (folder / "linux-apps").mkdir(mode=0o700)
+        apps = ["--linux-apps-dir", str(folder / "linux-apps")]
+    return (["--bridge-setup", "install", "--drop-dir", str(drop), "--out-dir", str(out)] + links + apps
             + (["--same-folders", folders] if folders else []),
             [f"/drive:lsw-setup,{folder}", f"/drive:lsw-drop,{drop}", f"/drive:lsw-out,{out}"])
 
@@ -1103,7 +1193,8 @@ def cmd_set(a):
                                          ("share_home", a.share_home), ("pause_idle", a.pause_idle),
                                          ("bridge", a.bridge), ("start_at_login", a.start_at_login),
                                          ("same_folders", a.same_folders), ("links_in_linux", a.links_in_linux),
-                                         ("follow_theme", a.follow_theme), ("isolated", a.isolated)) if v}
+                                         ("follow_theme", a.follow_theme), ("isolated", a.isolated),
+                                         ("linux_apps", a.linux_apps)) if v}
     if not changes:
         print(f"{name}: {lent(m)}")
         return
@@ -1325,7 +1416,7 @@ def main(argv=None):
         s.set_defaults(func=f)
     s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
     s.add_argument("machine", nargs="?")
-    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login", "same-folders", "links-in-linux", "follow-theme", "isolated"):
+    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login", "same-folders", "links-in-linux", "follow-theme", "isolated", "linux-apps"):
         s.add_argument(f"--{opt}", choices=("on", "off"))
     s.set_defaults(func=cmd_set)
     s = sub.add_parser("share", help="show a folder to a machine as \\\\tsclient\\NAME")
@@ -1345,9 +1436,12 @@ def main(argv=None):
     s.add_argument("-m", "--machine")
     s.add_argument("--app", required=True)
     s.set_defaults(func=cmd_force_quit)
+    s = sub.add_parser("linux-apps")  # lsw-client, for Windows' Start menu
+    s.add_argument("machine")
+    s.set_defaults(func=cmd_linux_apps)
     s = sub.add_parser("open-from-windows")  # lsw-client, for lsw-bridge
     s.add_argument("machine")
-    s.add_argument("kind", choices=("open", "show", "link"))
+    s.add_argument("kind", choices=("open", "show", "link", "app", "with"))
     s.add_argument("target")
     s.set_defaults(func=cmd_open_from_windows)
     s = sub.add_parser("idle-watch")  # started by run; not for people

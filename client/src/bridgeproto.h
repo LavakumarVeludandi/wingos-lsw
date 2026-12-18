@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 22;
+inline constexpr int helperVersion = 28;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -81,6 +81,11 @@ enum Type : quint8 {
     ForceQuit = 17,
     // Client to helper: "dark" or "light", as GNOME is.
     Theme = 18,
+    // Client to helper: "ready": Linux's apps for Windows' Start menu and
+    // "Open with" are in \\tsclient\lsw-setup\linux-apps (apps.txt, a line
+    // "id<TAB>name<TAB>pdf;png" each, and id.png icons). Not in the message:
+    // a long message from Linux stalls the channel.
+    LinuxApps = 19,
 };
 
 inline quint32 u32At(const QByteArray &b, qsizetype at = 0)

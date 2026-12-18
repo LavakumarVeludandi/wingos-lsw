@@ -27,14 +27,14 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "22";
+constexpr char version[] = "28";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
-                   Attention = 16, ForceQuit = 17, Theme = 18 };
+                   Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -123,6 +123,7 @@ DWORD WINAPI dropThread(void *arg);
 DWORD WINAPI foldersThread(void *arg);
 void sendLinksToLinux(bool on);
 void forceQuit(uint32_t pid);
+DWORD WINAPI linuxAppsThread(void *arg);
 void setTheme(bool dark);
 // The drag-out thread and what it is told (see "drags out").
 DWORD dragOutThread = 0;
@@ -133,6 +134,12 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
 {
     if (type == DropFiles && payload.size() > 8 && payload.size() < 1024 * 1024) {
         CloseHandle(CreateThread(nullptr, 0, dropThread, new std::string(payload), 0, nullptr));
+        return;
+    }
+    // The list itself is in \\tsclient\lsw-setup\linux-apps: a long
+    // message from Linux stalls the channel.
+    if (type == LinuxApps && payload == "ready") {
+        CloseHandle(CreateThread(nullptr, 0, linuxAppsThread, nullptr, 0, nullptr));
         return;
     }
     if (type == ForceQuit && payload.size() == 4) {
@@ -299,7 +306,7 @@ LRESULT CALLBACK listen(HWND window, UINT message, WPARAM w, LPARAM l)
     // program started by Explorer's menu or as the browser: kind, then path.
     if (message == WM_COPYDATA) {
         const auto *data = reinterpret_cast<const COPYDATASTRUCT *>(l);
-        if (data && data->dwData <= 2 && data->cbData > 0 && data->cbData < 64 * 1024 && data->cbData % 2 == 0) {
+        if (data && data->dwData <= 4 && data->cbData > 0 && data->cbData < 64 * 1024 && data->cbData % 2 == 0) {
             auto *job = new std::pair<uint8_t, std::wstring>(uint8_t(data->dwData),
                                                              std::wstring(static_cast<const wchar_t *>(data->lpData), data->cbData / 2));
             while (!job->second.empty() && job->second.back() == L'\0') {
@@ -1155,7 +1162,8 @@ void watchAttention()
 
 // ---------------------------------------------------------------- open in Linux
 
-enum OpenKind : uint8_t { OpenLinuxFile = 0, ShowLinuxFile = 1, OpenLinuxLink = 2 };
+// 3: a Linux app (its id); 4: a file with a Linux app ("id\npath").
+enum OpenKind : uint8_t { OpenLinuxFile = 0, ShowLinuxFile = 1, OpenLinuxLink = 2, StartLinuxApp = 3, OpenWithLinuxApp = 4 };
 
 // A Windows file Linux can't see is copied to \\tsclient\lsw-out first;
 // one in a shared folder goes as it is. Linux works out where it is.
@@ -1163,8 +1171,14 @@ DWORD WINAPI openThread(void *arg)
 {
     auto *job = static_cast<std::pair<uint8_t, std::wstring> *>(arg);
     std::wstring path = job->second;
+    std::wstring app;  // Open with: the Linux app, then the file as for Open in Linux.
+    if (job->first == OpenWithLinuxApp) {
+        const size_t cut = path.find(L'\n');
+        app = path.substr(0, cut);
+        path = cut == std::wstring::npos ? L"" : path.substr(cut + 1);
+    }
     const bool shared = lower(path).rfind(L"\\\\tsclient\\", 0) == 0;
-    if (job->first == OpenLinuxFile && !shared) {
+    if ((job->first == OpenLinuxFile || job->first == OpenWithLinuxApp) && !shared) {
         const DWORD attributes = GetFileAttributesW(path.c_str());
         const wchar_t *slash = std::wcsrchr(path.c_str(), L'\\');
         if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) || !slash) {
@@ -1185,6 +1199,9 @@ DWORD WINAPI openThread(void *arg)
         say("only files Linux shares can be shown in its Files");
         delete job;
         return 0;
+    }
+    if (job->first == OpenWithLinuxApp) {
+        path = app + L"\n" + path;
     }
     if (!sendNow(OpenInLinux, std::string(1, char(job->first)) + utf8(path))) {
         say("not connected: nothing opened in Linux");
@@ -1387,9 +1404,193 @@ int asEdge(int argc, wchar_t **argv)
     return 0;  // Edge on its own, or its background start: nothing to open.
 }
 
+// ---------------------------------------------------------------- Linux apps
+
+// A PNG as a one-picture .ico (Windows takes PNG inside since Vista).
+bool writeIco(const std::wstring &path, const std::string &png)
+{
+    if (png.size() < 24) {
+        return false;
+    }
+    auto be32 = [&](size_t at) { return uint32_t(uint8_t(png[at])) << 24 | uint32_t(uint8_t(png[at + 1])) << 16 | uint32_t(uint8_t(png[at + 2])) << 8 | uint8_t(png[at + 3]); };
+    const uint32_t w = be32(16), h = be32(20);
+    std::string ico("\0\0\1\0\1\0", 6);
+    ico += char(w >= 256 ? 0 : w);
+    ico += char(h >= 256 ? 0 : h);
+    ico += std::string("\0\0\1\0\x20\0", 6);
+    const uint32_t size = uint32_t(png.size()), offset = 22;
+    ico.append(reinterpret_cast<const char *>(&size), 4);
+    ico.append(reinterpret_cast<const char *>(&offset), 4);
+    ico += png;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    const bool ok = WriteFile(f, ico.data(), DWORD(ico.size()), &written, nullptr) && written == ico.size();
+    CloseHandle(f);
+    return ok;
+}
+
+constexpr wchar_t linuxAppsKey[] = L"Software\\WingOS\\lsw-bridge\\LinuxApps";
+
+// Takes the Linux apps out of "Open with": each ProgID and the extensions
+// it was listed under (kept in linuxAppsKey).
+void forgetLinuxApps()
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, linuxAppsKey, 0, KEY_READ, &key) != ERROR_SUCCESS) {
+        return;
+    }
+    std::vector<std::pair<std::wstring, std::wstring>> old;
+    wchar_t name[512];
+    std::vector<wchar_t> data(64 * 1024);
+    for (DWORD i = 0;; ++i) {
+        DWORD nameSize = 512, dataSize = DWORD(data.size() * sizeof(wchar_t)), type = 0;
+        if (RegEnumValueW(key, i, name, &nameSize, nullptr, &type, reinterpret_cast<BYTE *>(data.data()), &dataSize) != ERROR_SUCCESS) {
+            break;
+        }
+        old.emplace_back(name, type == REG_SZ ? std::wstring(data.data()) : L"");
+    }
+    RegCloseKey(key);
+    for (const auto &[progId, exts] : old) {
+        size_t at = 0;
+        while (at < exts.size()) {
+            const size_t end = std::min(exts.find(L';', at), exts.size());
+            const std::wstring ext = exts.substr(at, end - at);
+            if (!ext.empty()) {
+                RegDeleteKeyValueW(HKEY_CURRENT_USER, (std::wstring(classes) + L"." + ext + L"\\OpenWithProgids").c_str(), progId.c_str());
+            }
+            at = end + 1;
+        }
+        RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(classes) + progId).c_str());
+    }
+    RegDeleteTreeW(HKEY_CURRENT_USER, linuxAppsKey);
+}
+
+std::string readWhole(const std::wstring &path, size_t limit)
+{
+    std::string out;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        return out;
+    }
+    char chunk[64 * 1024];
+    DWORD got = 0;
+    while (out.size() < limit && ReadFile(f, chunk, sizeof(chunk), &got, nullptr) && got > 0) {
+        out.append(chunk, got);
+    }
+    CloseHandle(f);
+    return out.size() <= limit ? out : std::string();
+}
+
+// Linux's apps in the Start menu (a "Linux" folder) and in "Open with" for
+// their file types, as Linux left them in \\tsclient\lsw-setup\linux-apps:
+// apps.txt, a line "id<TAB>name<TAB>pdf;png" each, and id.png icons. What
+// was there before is replaced.
+DWORD WINAPI linuxAppsThread(void *)
+{
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const std::wstring from = L"\\\\tsclient\\lsw-setup\\linux-apps\\";
+    const std::string list = readWhole(from + L"apps.txt", 1024 * 1024);
+    const std::wstring exe = installFolder() + L"\\lsw-bridge.exe";
+    const std::wstring icons = installFolder() + L"\\linux-icons";
+    const std::wstring menu = knownFolder(FOLDERID_Programs) + L"\\Linux";
+    CreateDirectoryW(icons.c_str(), nullptr);
+    CreateDirectoryW(menu.c_str(), nullptr);
+    forgetLinuxApps();
+    // The old shortcuts go; the new ones are made afresh.
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW((menu + L"\\*.lnk").c_str(), &entry);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            DeleteFileW((menu + L"\\" + entry.cFileName).c_str());
+        } while (FindNextFileW(find, &entry));
+        FindClose(find);
+    }
+    size_t at = 0, made = 0, count = 0;
+    while (at < list.size() && count < 1000) {
+        const size_t end = std::min(list.find('\n', at), list.size());
+        const std::string line = list.substr(at, end - at);
+        at = end + 1;
+        const size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
+        if (t2 == std::string::npos) {
+            continue;
+        }
+        ++count;
+        const std::string id = line.substr(0, t1), name = line.substr(t1 + 1, t2 - t1 - 1), exts = line.substr(t2 + 1);
+        // Ids are Linux's desktop file names: letters, digits, . _ + -
+        if (id.empty() || id.size() > 200 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-") != std::string::npos) {
+            continue;
+        }
+        const std::wstring wid = wide(id);
+        const std::string png = readWhole(from + wid + L".png", 1024 * 1024);
+        std::wstring label = wide(name);
+        for (wchar_t &c : label) {
+            if (wcschr(L"\\/:*?\"<>|", c) || c < 32) {
+                c = L'_';
+            }
+        }
+        const std::wstring ico = icons + L"\\" + wid + L".ico";
+        const bool haveIcon = writeIco(ico, png);
+        IShellLinkW *link = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void **>(&link)))) {
+            link->SetPath(exe.c_str());
+            link->SetArguments((L"--linux-app " + wid).c_str());
+            link->SetDescription((label + L" (Linux)").c_str());
+            link->SetIconLocation(haveIcon ? ico.c_str() : exe.c_str(), 0);
+            IPersistFile *file = nullptr;
+            if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&file)))) {
+                if (SUCCEEDED(file->Save((menu + L"\\" + label + L".lnk").c_str(), TRUE))) {
+                    ++made;
+                }
+                file->Release();
+            }
+            link->Release();
+        }
+        if (exts.empty()) {
+            continue;
+        }
+        const std::wstring progId = L"WingOS.Linux." + wid;
+        const std::wstring key = std::wstring(classes) + progId;
+        setValue(key, nullptr, label + L" (Linux)");
+        setValue(key + L"\\Application", L"ApplicationName", label + L" (Linux)");
+        setValue(key + L"\\Application", L"ApplicationIcon", haveIcon ? ico : exe);
+        setValue(key + L"\\DefaultIcon", nullptr, haveIcon ? ico : exe);
+        setValue(key + L"\\shell\\open\\command", nullptr, L"\"" + exe + L"\" --linux-open " + wid + L" \"%1\"");
+        const std::wstring wexts = wide(exts);
+        size_t from = 0;
+        while (from < wexts.size()) {
+            const size_t end = std::min(wexts.find(L';', from), wexts.size());
+            const std::wstring ext = wexts.substr(from, end - from);
+            if (!ext.empty() && ext.size() < 16 && ext.find_first_of(L"\\/.") == std::wstring::npos) {
+                RegSetKeyValueW(HKEY_CURRENT_USER, (std::wstring(classes) + L"." + ext + L"\\OpenWithProgids").c_str(), progId.c_str(), REG_NONE, nullptr, 0);
+            }
+            from = end + 1;
+        }
+        setValue(linuxAppsKey, progId.c_str(), wexts);
+    }
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    tell(("Linux apps: " + std::to_string(made) + " in the Start menu").c_str());
+    CoUninitialize();
+    return 0;
+}
+
 void unregisterShell()
 {
     sendLinksToLinux(false);
+    forgetLinuxApps();
+    // The Start menu's Linux folder and its shortcuts.
+    const std::wstring menu = knownFolder(FOLDERID_Programs) + L"\\Linux";
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW((menu + L"\\*.lnk").c_str(), &entry);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            DeleteFileW((menu + L"\\" + entry.cFileName).c_str());
+        } while (FindNextFileW(find, &entry));
+        FindClose(find);
+    }
+    RemoveDirectoryW(menu.c_str());
     for (const wchar_t *key : menuKeys) {
         RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(classes) + key).c_str());
     }
@@ -1593,6 +1794,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         }
         if (wcscmp(argv[1], L"--open-url") == 0) {
             return askHelper(OpenLinuxLink, argv[2]);
+        }
+        if (wcscmp(argv[1], L"--linux-app") == 0) {
+            return askHelper(StartLinuxApp, argv[2]);
+        }
+        if (wcscmp(argv[1], L"--linux-open") == 0 && argc > 3) {
+            const std::wstring what = std::wstring(argv[2]) + L"\n" + argv[3];
+            return askHelper(OpenWithLinuxApp, what.c_str());
         }
         if (wcscmp(argv[1], L"--edge") == 0) {
             return asEdge(argc, argv);
