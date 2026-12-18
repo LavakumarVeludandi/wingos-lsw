@@ -27,7 +27,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "16";
+constexpr char version[] = "17";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1147,13 +1147,34 @@ constexpr wchar_t edgeKey[] = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\
 
 std::wstring installFolder();
 
+// The copy Edge's starts run: under Program Files, where only administrators
+// can write; the key is Windows-wide, so it must not run a file the user can swap.
+std::wstring edgeCopy()
+{
+    const std::wstring folder = knownFolder(FOLDERID_ProgramFiles);
+    return folder.empty() ? L"" : folder + L"\\WingOS\\lsw-edge.exe";
+}
+
 void sendLinksToLinux(bool on)
 {
     HKEY key = nullptr;
     LSTATUS r;
+    const std::wstring copy = edgeCopy();
     if (on) {
-        const std::wstring command = L"\"" + installFolder() + L"\\lsw-bridge.exe\" --edge";
-        r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, edgeKey, 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key, nullptr);
+        wchar_t self[MAX_PATH];
+        const DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
+        CreateDirectoryW(copy.substr(0, copy.rfind(L'\\')).c_str(), nullptr);
+        r = copy.empty() || n == 0 || n >= MAX_PATH ? ERROR_PATH_NOT_FOUND
+            : CopyFileW(self, copy.c_str(), FALSE)  ? ERROR_SUCCESS
+                                                    : LSTATUS(GetLastError());
+        // An older copy still running for an Edge start is fine to keep.
+        if (r == ERROR_SHARING_VIOLATION && GetFileAttributesW(copy.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            r = ERROR_SUCCESS;
+        }
+        const std::wstring command = L"\"" + copy + L"\" --edge";
+        if (r == ERROR_SUCCESS) {
+            r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, edgeKey, 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key, nullptr);
+        }
         if (r == ERROR_SUCCESS) {
             r = RegSetValueExW(key, L"Debugger", 0, REG_SZ, reinterpret_cast<const BYTE *>(command.c_str()),
                                DWORD((command.size() + 1) * sizeof(wchar_t)));
@@ -1167,6 +1188,10 @@ void sendLinksToLinux(bool on)
         }
         if (r == ERROR_FILE_NOT_FOUND) {
             r = ERROR_SUCCESS;
+        }
+        if (r == ERROR_SUCCESS && !copy.empty()) {
+            DeleteFileW(copy.c_str());
+            RemoveDirectoryW(copy.substr(0, copy.rfind(L'\\')).c_str());
         }
     }
     const std::string report = r == ERROR_SUCCESS ? (on ? "links: Edge's links open in Linux" : "links: Edge is back")
@@ -1190,9 +1215,36 @@ std::wstring percentDecoded(const std::wstring &s)
     return wide(bytes);
 }
 
+// Edge itself, for whoever has no helper running (another user, or nobody
+// connected): started as a debuggee, which Windows doesn't send back here,
+// then let go.
+int realEdge()
+{
+    const wchar_t *line = GetCommandLineW();
+    const wchar_t *at = std::wcsstr(line, L" --edge ");
+    if (!at) {
+        return 1;
+    }
+    std::wstring edge = at + 8;  // Edge's own command line, as Windows gave it.
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, edge.data(), nullptr, nullptr, FALSE, DEBUG_ONLY_THIS_PROCESS, nullptr, nullptr, &si, &pi)) {
+        return 1;
+    }
+    DebugSetProcessKillOnExit(FALSE);
+    DebugActiveProcessStop(pi.dwProcessId);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
 // Started by Windows in place of Edge: argv is Edge's own command line.
 int asEdge(int argc, wchar_t **argv)
 {
+    if (!FindWindowExW(HWND_MESSAGE, nullptr, L"lsw-bridge", nullptr)) {
+        return realEdge();  // No helper of this user here: Edge as usual.
+    }
     for (int i = 3; i < argc; ++i) {
         std::wstring a = argv[i];
         if (a.rfind(L"--", 0) == 0) {
