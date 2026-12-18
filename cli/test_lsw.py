@@ -226,5 +226,15 @@ class OpenFromWindows(unittest.TestCase):
             self.assertFalse(lsw.may_open(share / "run.sh", "application/x-shellscript"))
             self.assertFalse(lsw.may_open(script, "text/plain"))  # Executable: never.
             self.assertFalse(lsw.may_open(share / "sub" / "report.pdf", "application/x-desktop"))
+            self.assertFalse(lsw.may_open(share / "sub" / "report.pdf", "application/x-ms-shortcut"))  # Not listed: no.
+            self.assertTrue(lsw.may_open(share / "sub" / "report.pdf", "image/png"))
             with self.assertRaises(lsw.Failure):
                 lsw.open_from_windows("pc", m, "link", "file:///etc/passwd")
+
+    def test_links(self):
+        self.assertEqual(lsw.safe_link("https://example.org/a?b=c"), "https://example.org/a?b=c")
+        self.assertIsNone(lsw.safe_link("https:///nohost"))
+        self.assertIsNone(lsw.safe_link("javascript:alert(1)"))
+        self.assertEqual(lsw.safe_link("mailto:a@b.org?subject=Hi%20there&attach=/home/u/.ssh/id_rsa&body=x"),
+                         "mailto:a@b.org?subject=Hi%20there&body=x")
+        self.assertIsNone(lsw.safe_link("mailto:--attach=/etc/passwd"))
