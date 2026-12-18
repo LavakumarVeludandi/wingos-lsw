@@ -541,8 +541,12 @@ def setting(m, key):
 def shared_folders(m):
     """name -> Linux folder, for every folder Windows sees as \\\\tsclient\\name."""
     out = {f["name"]: f["path"] for f in m.get("folders", [])}
-    if m.get("share_home") or m.get("same_folders"):  # The same folders live in the home folder.
+    if m.get("share_home"):
         out["home"] = str(Path.home())
+    elif m.get("same_folders"):
+        # Only those six folders, each on its own, not all of home.
+        for windows, path in xdg_folders():
+            out[f"lsw-{windows}"] = path
     return out
 
 
@@ -561,19 +565,26 @@ SAME_FOLDERS = (("Desktop", "DESKTOP"), ("Documents", "DOCUMENTS"), ("Downloads"
                 ("Pictures", "PICTURES"), ("Music", "MUSIC"), ("Videos", "VIDEOS"))
 
 
-def same_folders(m, user_dir=None):
-    """Lines like Documents=\\\\tsclient\\home\\Documents for the helper: each
-    Windows folder and the Linux one it becomes. Folders Linux lacks (or sets
-    to the home folder itself) are left out."""
+def xdg_folders(user_dir=None):
+    """(Windows name, Linux folder) for each of the six Linux has; one set to
+    the home folder itself counts as missing."""
     if user_dir is None:
         def user_dir(key):
             r = subprocess.run(["xdg-user-dir", key], text=True, capture_output=True) if shutil.which("xdg-user-dir") else None
             return r.stdout.strip() if r and r.returncode == 0 else ""
-    lines = []
+    out = []
     for windows, key in SAME_FOLDERS:
         path = user_dir(key)
-        if not path or Path(path).resolve() == Path.home().resolve() or not Path(path).is_dir():
-            continue
+        if path and Path(path).resolve() != Path.home().resolve() and Path(path).is_dir():
+            out.append((windows, path))
+    return out
+
+
+def same_folders(m, user_dir=None):
+    """Lines like Documents=\\\\tsclient\\lsw-Documents for the helper: each
+    Windows folder and the Linux one it becomes, as Windows sees it."""
+    lines = []
+    for windows, path in xdg_folders(user_dir):
         try:
             lines.append(f"{windows}={to_windows_path(path, m)}")
         except Failure:
@@ -624,11 +635,12 @@ def device_args(m):
         out.append("/microphone")
     if setting(m, "printers"):
         out.append("/printer")
-    if m.get("share_home") or m.get("same_folders"):
+    if m.get("share_home"):
         # Everything in home, keys included, is open to that Windows: only
-        # when asked for (adopt-winapps follows WinApps' own setting), or
-        # for the same folders, which live there.
+        # when asked for (adopt-winapps follows WinApps' own setting).
         out.append("+home-drive")
+    elif m.get("same_folders"):
+        out += [f"/drive:lsw-{windows},{path}" for windows, path in xdg_folders()]
     for f in m.get("folders", []):
         out.append(f"/drive:{f['name']},{f['path']}")
     return out

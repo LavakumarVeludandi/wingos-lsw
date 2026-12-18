@@ -188,9 +188,18 @@ class SameFolders(unittest.TestCase):
             real_home = lsw.Path.home
             lsw.Path.home = classmethod(lambda cls: home)
             try:
-                m = {"same_folders": True}
                 dirs = {"DOCUMENTS": str(home / "Docs"), "DESKTOP": str(home / "Desk"), "MUSIC": str(home), "VIDEOS": str(home / "gone")}
-                self.assertEqual(lsw.same_folders(m, dirs.get), ["Desktop=\\\\tsclient\\home\\Desk", "Documents=\\\\tsclient\\home\\Docs"])
-                self.assertIn("+home-drive", lsw.device_args(m))  # The same folders need the home folder shared.
+                real_xdg = lsw.xdg_folders
+                lsw.xdg_folders = lambda user_dir=None: real_xdg(user_dir or dirs.get)
+                try:
+                    # Home shared anyway: through it. Otherwise each folder on its own, never all of home.
+                    self.assertEqual(lsw.same_folders({"same_folders": True, "share_home": True}),
+                                     ["Desktop=\\\\tsclient\\home\\Desk", "Documents=\\\\tsclient\\home\\Docs"])
+                    m = {"same_folders": True}
+                    self.assertEqual(lsw.same_folders(m), ["Desktop=\\\\tsclient\\lsw-Desktop", "Documents=\\\\tsclient\\lsw-Documents"])
+                    self.assertNotIn("+home-drive", lsw.device_args(m))
+                    self.assertIn(f"/drive:lsw-Documents,{home / 'Docs'}", lsw.device_args(m))
+                finally:
+                    lsw.xdg_folders = real_xdg
             finally:
                 lsw.Path.home = real_home
