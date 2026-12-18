@@ -63,6 +63,10 @@ struct Options {
     QString lsw;
     // Disconnects after this long with no window on screen; 0 never.
     double idleMinutes = 0;
+    // lsw shows Windows a folder, \\tsclient\lsw-setup, holding lsw-bridge.exe
+    // to install when it is missing or old.
+    // "install" or "remove".
+    QString bridgeSetup;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -79,6 +83,8 @@ Options parse(int argc, char **argv)
         if ((a == "--app-id" || a == "--title" || a == "--icon" || a == "--reason" || a == "--program" || a == "--machine" || a == "--lsw") && i + 1 < argc) {
             const QString value = QString::fromUtf8(argv[++i]);
             (a == "--app-id" ? o.appId : a == "--title" ? o.title : a == "--icon" ? o.icon : a == "--reason" ? o.reason : a == "--machine" ? o.machine : a == "--lsw" ? o.lsw : o.program) = value;
+        } else if (a == "--bridge-setup" && i + 1 < argc) {
+            o.bridgeSetup = QString::fromUtf8(argv[++i]);
         } else if (a == "--idle-minutes" && i + 1 < argc) {
             o.idleMinutes = QByteArray(argv[++i]).toDouble();
         } else if (a == "/args-from:stdin") {
@@ -223,10 +229,35 @@ int main(int argc, char **argv)
 
     startSelfTest(&rail, &client);
 
-    QObject::connect(&client, &Client::bridgeMessage, &app, [&client](quint8 type, const QByteArray &payload) {
+    // Installs lsw-bridge (or a newer one) when Windows is ready and none
+    // has said hello by then: once a connection, without a window.
+    QTimer bridgeWait;
+    bridgeWait.setSingleShot(true);
+    bool bridgeAsked = false;
+    auto installBridge = [&] {
+        if (bridgeAsked || options.bridgeSetup.isEmpty()) {
+            return;
+        }
+        bridgeAsked = true;
+        const bool remove = options.bridgeSetup == QLatin1String("remove");
+        qInfo("lsw-client: %s lsw-bridge in Windows", remove ? "removing" : "installing");
+        client.launch(QStringLiteral("\\\\tsclient\\lsw-setup\\lsw-bridge.exe"), remove ? QStringLiteral("--uninstall") : QStringLiteral("--install"), QString());
+    };
+    QObject::connect(&bridgeWait, &QTimer::timeout, &app, installBridge);
+    QObject::connect(&client, &Client::desktopSynced, &app, [&] {
+        if (!options.bridgeSetup.isEmpty() && !bridgeAsked) {
+            bridgeWait.start(options.bridgeSetup == QLatin1String("remove") ? 0 : 8000);
+        }
+    });
+    QObject::connect(&client, &Client::connectionBack, &app, [&] { bridgeAsked = false; });
+    QObject::connect(&client, &Client::bridgeMessage, &app, [&](quint8 type, const QByteArray &payload) {
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
-            client.bridge().send(bridgeproto::Hello, QByteArrayLiteral("1"));
+            bridgeWait.stop();
+            if (payload.toInt() < bridgeproto::helperVersion && options.bridgeSetup == QLatin1String("install")) {
+                installBridge();
+            }
+            client.bridge().send(bridgeproto::Hello, QByteArray::number(bridgeproto::helperVersion));
         } else if (type == bridgeproto::ClipHtml && payload.size() > 8 && client.clipboard()) {
             client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
         }

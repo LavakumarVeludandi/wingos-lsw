@@ -18,7 +18,12 @@ namespace
 {
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
-constexpr char version[] = "1";
+// Raised when the helper changes: an older one running is replaced.
+constexpr char version[] = "2";
+constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
+constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
+constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
 enum Type : uint8_t { Hello = 1, ClipHtml = 2 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
@@ -314,12 +319,98 @@ void serve(HANDLE channel)
         buffer.erase(0, at);
     }
 }
+
+// Asks the helper running in this session to quit, and waits until it has.
+void stopRunning()
+{
+    if (HANDLE quit = OpenEventW(EVENT_MODIFY_STATE, FALSE, quitName)) {
+        SetEvent(quit);
+        CloseHandle(quit);
+    }
+    for (int i = 0; i < 50; ++i) {
+        HANDLE running = OpenMutexW(SYNCHRONIZE, FALSE, mutexName);
+        if (!running) {
+            return;
+        }
+        CloseHandle(running);
+        Sleep(100);
+    }
+}
+
+std::wstring installFolder()
+{
+    wchar_t base[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        return {};
+    }
+    return std::wstring(base) + L"\\WingOS";
+}
+
+// Copies this program to the user's own folder, starts it at sign-in and
+// now; an older one running gives way. No administrator rights needed.
+int install()
+{
+    const std::wstring folder = installFolder();
+    if (folder.empty()) {
+        return 1;
+    }
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const std::wstring target = folder + L"\\lsw-bridge.exe";
+    wchar_t self[MAX_PATH];
+    if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) {
+        return 1;
+    }
+    stopRunning();
+    bool copied = false;
+    for (int i = 0; i < 20 && !copied; ++i) {
+        copied = CopyFileW(self, target.c_str(), FALSE);
+        if (!copied) {
+            Sleep(250);
+        }
+    }
+    if (!copied) {
+        return 1;
+    }
+    const std::wstring command = L"\"" + target + L"\"";
+    RegSetKeyValueW(HKEY_CURRENT_USER, runKey, runValue, REG_SZ, command.c_str(), DWORD((command.size() + 1) * sizeof(wchar_t)));
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::wstring line = command;
+    if (!CreateProcessW(target.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.c_str(), &si, &pi)) {
+        return 1;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
+int uninstall()
+{
+    stopRunning();
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, runKey, runValue);
+    const std::wstring folder = installFolder();
+    if (!folder.empty()) {
+        DeleteFileW((folder + L"\\lsw-bridge.exe").c_str());
+        RemoveDirectoryW(folder.c_str());
+    }
+    return 0;
+}
 }
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
+    int argc = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc > 1 && wcscmp(argv[1], L"--install") == 0) {
+        return install();
+    }
+    if (argv && argc > 1 && wcscmp(argv[1], L"--uninstall") == 0) {
+        return uninstall();
+    }
     // One per session.
-    HANDLE single = CreateMutexA(nullptr, TRUE, "Local\\lsw-bridge");
+    HANDLE single = CreateMutexW(nullptr, TRUE, mutexName);
     if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
         return 0;
     }
@@ -342,9 +433,23 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         say("could not watch the clipboard");
     }
     CloseHandle(CreateThread(nullptr, 0, channelThread, nullptr, 0, nullptr));
-    MSG m;
-    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
-        DispatchMessageW(&m);
+    // A newer helper being installed asks this one to make way.
+    HANDLE quit = CreateEventW(nullptr, TRUE, FALSE, quitName);
+    for (;;) {
+        const DWORD woke = MsgWaitForMultipleObjects(quit ? 1 : 0, &quit, FALSE, INFINITE, QS_ALLINPUT);
+        if (quit && woke == WAIT_OBJECT_0) {
+            say("asked to quit");
+            break;
+        }
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            if (m.message == WM_QUIT) {
+                return 0;
+            }
+            DispatchMessageW(&m);
+        }
     }
+    ReleaseMutex(single);
+    CloseHandle(single);
     return 0;
 }

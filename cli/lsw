@@ -305,6 +305,9 @@ def run(name, m, program, args, title=None, app=None):
         lines.append(f"/d:{m['domain']}")
     lines += ["/cert:tofu", "/sec:nla", "/auth-pkg-list:!kerberos", app, "/log-level:WARN"]
     lines += device_args(m)
+    setup = bridge_setup(name, m)
+    if setup:
+        lines.append(setup[1])
     lines.append(f"/p:{password}")  # Last, and only ever on stdin.
 
     STATE.mkdir(parents=True, exist_ok=True)
@@ -313,7 +316,8 @@ def run(name, m, program, args, title=None, app=None):
     env = dict(os.environ, QT_QPA_PLATFORM="wayland")
     proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--icon", icon, "--program", image,
                              "--machine", name, "--lsw", str(Path(__file__).resolve()),
-                             *(["--idle-minutes", str(IDLE_MINUTES)] if setting(m, "pause_idle") else []), "/args-from:stdin"],
+                             *(["--idle-minutes", str(IDLE_MINUTES)] if setting(m, "pause_idle") else []),
+                             *(setup[0] if setup else []), "/args-from:stdin"],
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True)
     proc.stdin.write(("\n".join(lines) + "\n").encode())
     proc.stdin.close()
@@ -458,7 +462,7 @@ def setting(m, key):
         return bool(m[key])
     # Printers and sound are no secret from a machine on this computer; a
     # remote PC gets them only when asked.
-    return {"sound": True, "printers": m.get("kind") != "remote"}.get(key, False)
+    return {"sound": True, "printers": m.get("kind") != "remote", "bridge": m.get("kind") != "remote"}.get(key, False)
 
 
 def shared_folders(m):
@@ -467,6 +471,34 @@ def shared_folders(m):
     if m.get("share_home"):
         out["home"] = str(Path.home())
     return out
+
+
+def bridge_exe():
+    """lsw-bridge.exe, the helper put into Windows; None when it isn't here."""
+    here = Path(os.path.realpath(__file__)).parent
+    for c in (os.environ.get("LSW_BRIDGE"), here.parent / "share" / "lsw" / "lsw-bridge.exe",
+              DATA / "lsw" / "lsw-bridge.exe", here.parent / "bridge" / "lsw-bridge.exe"):
+        if c and Path(c).is_file():
+            return Path(c)
+    return None
+
+
+def bridge_setup(name, m):
+    """Client options to install (or remove) lsw-bridge in Windows, from a folder of its own."""
+    wanted = setting(m, "bridge")
+    if not wanted and m.get("bridge") is not False:
+        return None  # Never asked for, never installed: nothing to remove.
+    exe = bridge_exe()
+    if exe is None:
+        return None
+    # Windows sees only this folder, made afresh for each connection, and
+    # whatever it writes there is thrown away with it.
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or STATE)
+    folder = runtime / "lsw" / f"setup-{name}"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True, mode=0o700)
+    shutil.copyfile(exe, folder / "lsw-bridge.exe")
+    return ["--bridge-setup", "install" if wanted else "remove"], f"/drive:lsw-setup,{folder}"
 
 
 def device_args(m):
@@ -700,6 +732,8 @@ def lent(m):
     parts = [d for d in ("sound", "microphone", "printers") if setting(m, d)]
     if setting(m, "pause_idle"):
         parts.append("pauses when idle")
+    if setting(m, "bridge"):
+        parts.append("helper")
     folders = shared_folders(m)
     parts.append(("folders: " + ", ".join(sorted(folders))) if folders else "no folders")
     return "; ".join(parts)
@@ -714,7 +748,8 @@ def cmd_set(a):
     data = load()
     name, m = machine(data, a.machine)
     changes = {k: v == "on" for k, v in (("sound", a.sound), ("microphone", a.microphone), ("printers", a.printers),
-                                         ("share_home", a.share_home), ("pause_idle", a.pause_idle)) if v}
+                                         ("share_home", a.share_home), ("pause_idle", a.pause_idle),
+                                         ("bridge", a.bridge)) if v}
     if not changes:
         print(f"{name}: {lent(m)}")
         return
@@ -727,7 +762,7 @@ def set_switches(name, changes):
     """Turns sound, microphone, printers or share_home on or off; the machine as saved."""
     data = load()
     name, m = machine(data, name)
-    m.update({k: bool(v) for k, v in changes.items() if k in ("sound", "microphone", "printers", "share_home", "pause_idle")})
+    m.update({k: bool(v) for k, v in changes.items() if k in ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge")})
     save(data)
     return m
 
@@ -900,7 +935,7 @@ def main(argv=None):
         s.set_defaults(func=f)
     s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
     s.add_argument("machine", nargs="?")
-    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle"):
+    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge"):
         s.add_argument(f"--{opt}", choices=("on", "off"))
     s.set_defaults(func=cmd_set)
     s = sub.add_parser("share", help="show a folder to a machine as \\\\tsclient\\NAME")

@@ -208,7 +208,8 @@ class MachinePage(Adw.NavigationPage):
         for key, title, subtitle in (("sound", "Sound", "Windows plays through this computer"),
                                      ("microphone", "Microphone", "Apps in Windows can record from it"),
                                      ("printers", "Printers", "Windows can print to this computer's printers"),
-                                     ("pause_idle", "Pause When Idle", "After 10 minutes with no Windows app open, then 10 with no connection")):
+                                     ("pause_idle", "Pause When Idle", "After 10 minutes with no Windows app open, then 10 with no connection"),
+                                     ("bridge", "Windows Helper", "Installs lsw-bridge in Windows, for formatted copy and paste")):
             row = Adw.SwitchRow(title=title, subtitle=subtitle, active=lsw.setting(m, key))
             row.connect("notify::active", self.on_switch, key)
             self.lent_group.add(row)
