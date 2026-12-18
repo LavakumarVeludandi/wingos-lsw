@@ -228,6 +228,7 @@ class OpenFromWindows(unittest.TestCase):
             self.assertFalse(lsw.may_open(share / "sub" / "report.pdf", "application/x-desktop"))
             self.assertFalse(lsw.may_open(share / "sub" / "report.pdf", "application/x-ms-shortcut"))  # Not listed: no.
             self.assertTrue(lsw.may_open(share / "sub" / "report.pdf", "image/png"))
+            self.assertFalse(lsw.may_open(share / "sub" / "report.pdf", "application/vnd.ms-excel.sheet.macroEnabled.12"))
             with self.assertRaises(lsw.Failure):
                 lsw.open_from_windows("pc", m, "link", "file:///etc/passwd")
 
@@ -238,3 +239,6 @@ class OpenFromWindows(unittest.TestCase):
         self.assertEqual(lsw.safe_link("mailto:a@b.org?subject=Hi%20there&attach=/home/u/.ssh/id_rsa&body=x"),
                          "mailto:a@b.org?subject=Hi%20there&body=x")
         self.assertIsNone(lsw.safe_link("mailto:--attach=/etc/passwd"))
+        self.assertIsNone(lsw.safe_link("mailto:a@b.org%3Fattach%3D%2Fetc%2Fpasswd"))
+        self.assertIsNone(lsw.safe_link("mailto:a@b.org?cc=%2Dx"))
+        self.assertEqual(lsw.safe_link("mailto:a@b.org,c@d.org"), "mailto:a@b.org,c@d.org")

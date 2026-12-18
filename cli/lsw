@@ -601,7 +601,9 @@ def out_dir(name):
 
 # What Windows may never have Linux open: programs, scripts, launchers.
 UNSAFE_SUFFIXES = {".desktop", ".sh", ".bash", ".zsh", ".csh", ".run", ".bin", ".appimage", ".py", ".pl", ".rb", ".jar",
-                   ".exe", ".msi", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".js", ".flatpakref", ".deb", ".rpm"}
+                   ".exe", ".msi", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".js", ".flatpakref", ".deb", ".rpm",
+                   # Office files with macros.
+                   ".docm", ".dotm", ".xlsm", ".xltm", ".xlam", ".xlsb", ".pptm", ".potm", ".ppsm", ".ppam"}
 # What it may open: documents, pictures, sound, video, plain text, archives.
 # A list of what is allowed, since a list of what isn't always misses one.
 SAFE_TYPE_PREFIXES = ("image/", "audio/", "video/", "application/vnd.openxmlformats-officedocument.",
@@ -633,6 +635,8 @@ def may_open(path, mime):
         return True
     if os.access(path, os.X_OK) or path.suffix.lower() in UNSAFE_SUFFIXES:
         return False
+    if "macroenabled" in mime.lower():
+        return False
     return mime in SAFE_TYPES or mime.startswith(SAFE_TYPE_PREFIXES)
 
 
@@ -640,7 +644,8 @@ def safe_link(target):
     """A web or mail link from Windows, rebuilt from its safe parts; None if it isn't one.
     Mail links keep only who, subject and text: never attach=, which would
     have the mail app attach a Linux file."""
-    from urllib.parse import urlsplit, parse_qsl, urlencode, quote
+    import re
+    from urllib.parse import urlsplit, parse_qsl, urlencode, quote, unquote
     if any(c in target for c in "\n\r\0") or len(target) > 8192:
         return None
     u = urlsplit(target)
@@ -650,10 +655,12 @@ def safe_link(target):
     if scheme != "mailto":
         return None
     keep = [(k.lower(), v) for k, v in parse_qsl(u.query) if k.lower() in ("to", "cc", "subject", "body")]
-    to = u.path
-    if to.startswith("-") or any(v.startswith("-") for k, v in keep if k in ("to", "cc")):
+    to = unquote(u.path)
+    # Addresses decoded, then held to plain ones: nothing hidden in %-codes.
+    address = re.compile(r"^(?:[A-Za-z0-9._+'][A-Za-z0-9._+'-]*@[A-Za-z0-9.-]+)?$")
+    if not all(address.match(a.strip()) for v in [to] + [v for k, v in keep if k in ("to", "cc")] for a in v.split(",")):
         return None
-    return "mailto:" + quote(to, safe="@.,+%") + ("?" + urlencode(keep, quote_via=quote) if keep else "")
+    return "mailto:" + quote(to, safe="@.,+'") + ("?" + urlencode(keep, quote_via=quote) if keep else "")
 
 
 def open_from_windows(name, m, kind, target):
