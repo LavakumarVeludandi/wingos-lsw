@@ -12,10 +12,13 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/SOURCES" "$work/SPECS" "$root/dist"
 git -C "$root" archive --format=tar.gz --prefix="wingos-lsw-$version/" -o "$work/SOURCES/wingos-lsw-$version.tar.gz" HEAD
 cp "$root/packaging/wingos-lsw.spec" "$work/SPECS/"
-podman run --rm --security-opt label=disable -v "$work:/rpm" -v "$root/dist:/dist" "registry.fedoraproject.org/fedora:$release" bash -euc '
+# Capped, so a build beside a running Windows can't starve the desktop: past
+# the limit the build is stopped, not the computer frozen.
+jobs=${LSW_BUILD_JOBS:-4}
+nice -n 10 podman run --rm --memory 6g --memory-swap 6g --cpus "$jobs" --security-opt label=disable -v "$work:/rpm" -v "$root/dist:/dist" "registry.fedoraproject.org/fedora:$release" bash -euc '
     dnf -y -q install rpm-build "dnf-command(builddep)" >/dev/null
     dnf -y -q builddep /rpm/SPECS/wingos-lsw.spec >/dev/null 2>&1
     set -o pipefail
-    rpmbuild --define "_topdir /rpm" -ba /rpm/SPECS/wingos-lsw.spec 2>&1 | { grep -E "tests passed|tests failed|^error|Wrote:" || true; }
+    rpmbuild --define "_topdir /rpm" --define "_smp_mflags -j'"$jobs"'" -ba /rpm/SPECS/wingos-lsw.spec 2>&1 | { grep -E "tests passed|tests failed|^error|Wrote:" || true; }
     cp /rpm/RPMS/*/*.rpm /rpm/SRPMS/*.rpm /dist/'
 ls -l "$root/dist"
