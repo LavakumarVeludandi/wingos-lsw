@@ -6,12 +6,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <windows.h>
+#include <knownfolders.h>
 #include <psapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <wtsapi32.h>
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 
 namespace
@@ -19,13 +23,13 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "2";
+constexpr char version[] = "3";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
-enum Type : uint8_t { Hello = 1, ClipHtml = 2 };
+enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -45,6 +49,8 @@ DWORD pendingAt = 0;
 DWORD ownSequence = 0;
 
 FILE *logFile = nullptr;
+// Set when a connection starts: the app list goes to it.
+HANDLE connectedEvent = nullptr;
 
 void say(const char *what, const char *detail = "")
 {
@@ -289,6 +295,7 @@ void serve(HANDLE channel)
         say("could not write to the channel");
         return;
     }
+    SetEvent(connectedEvent);
     std::string buffer;
     std::string chunk(64 * 1024, '\0');
     for (;;) {
@@ -317,6 +324,194 @@ void serve(HANDLE channel)
             at += 4 + n;
         }
         buffer.erase(0, at);
+    }
+}
+
+// ---------------------------------------------------------------- apps
+
+std::string utf8(const std::wstring &w)
+{
+    if (w.empty()) {
+        return {};
+    }
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(size_t(n > 0 ? n : 0), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+std::wstring lower(std::wstring s)
+{
+    CharLowerBuffW(s.data(), DWORD(s.size()));
+    return s;
+}
+
+constexpr int iconSide = 64;
+
+// The shortcut's icon as Explorer draws it: BGRA, premultiplied, top row first.
+std::string iconOf(const std::wstring &path)
+{
+    IShellItemImageFactory *factory = nullptr;
+    if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory)))) {
+        return {};
+    }
+    HBITMAP bitmap = nullptr;
+    const HRESULT got = factory->GetImage({iconSide, iconSide}, SIIGBF_ICONONLY, &bitmap);
+    factory->Release();
+    if (FAILED(got) || !bitmap) {
+        return {};
+    }
+    std::string pixels(size_t(iconSide) * iconSide * 4, '\0');
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = iconSide;
+    info.bmiHeader.biHeight = -iconSide;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    HDC dc = GetDC(nullptr);
+    const int rows = GetDIBits(dc, bitmap, 0, iconSide, pixels.data(), &info, DIB_RGB_COLORS);
+    ReleaseDC(nullptr, dc);
+    DeleteObject(bitmap);
+    return rows == iconSide ? pixels : std::string();
+}
+
+struct FoundApp {
+    std::wstring name;
+    std::wstring program;
+    std::wstring shortcut;
+};
+
+// Shortcuts to programs under a Start menu folder: no uninstallers, no
+// links to documents or web pages, and none that need arguments.
+void scanFolder(const std::wstring &folder, IShellLinkW *link, std::map<std::wstring, FoundApp> &found)
+{
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW((folder + L"\\*").c_str(), &entry);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        const std::wstring name = entry.cFileName;
+        const std::wstring path = folder + L"\\" + name;
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (name != L"." && name != L"..") {
+                scanFolder(path, link, found);
+            }
+            continue;
+        }
+        const std::wstring low = lower(name);
+        if (low.size() < 5 || low.compare(low.size() - 4, 4, L".lnk") != 0 || low.find(L"uninstall") != std::wstring::npos) {
+            continue;
+        }
+        IPersistFile *file = nullptr;
+        if (FAILED(link->QueryInterface(IID_PPV_ARGS(&file)))) {
+            continue;
+        }
+        const bool loaded = SUCCEEDED(file->Load(path.c_str(), STGM_READ));
+        file->Release();
+        wchar_t target[MAX_PATH] = {}, args[1024] = {};
+        if (!loaded || FAILED(link->GetPath(target, MAX_PATH, nullptr, 0)) || FAILED(link->GetArguments(args, 1024)) || args[0]) {
+            continue;
+        }
+        const std::wstring program = target;
+        const std::wstring key = lower(program);
+        if (key.size() < 5 || key.compare(key.size() - 4, 4, L".exe") != 0 || key.find(L"unins") != std::wstring::npos
+            || GetFileAttributesW(program.c_str()) == INVALID_FILE_ATTRIBUTES || found.count(key)) {
+            continue;
+        }
+        found[key] = {name.substr(0, name.size() - 4), program, path};
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
+}
+
+std::wstring knownFolder(REFKNOWNFOLDERID id)
+{
+    wchar_t *path = nullptr;
+    std::wstring out;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &path))) {
+        out = path;
+    }
+    CoTaskMemFree(path);
+    return out;
+}
+
+// The AppList payload (client/src/bridgeproto.h, parseApps).
+std::string appList(const std::wstring folders[2])
+{
+    std::map<std::wstring, FoundApp> found;
+    IShellLinkW *link = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) {
+        return {};
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (!folders[i].empty()) {
+            scanFolder(folders[i], link, found);
+        }
+    }
+    link->Release();
+    auto number = [](std::string &out, uint32_t n, int bytes) {
+        for (int i = 0; i < bytes; ++i) {
+            out.push_back(char((n >> (8 * i)) & 0xff));
+        }
+    };
+    std::string out;
+    number(out, uint32_t(found.size()), 4);
+    for (const auto &[key, app] : found) {
+        const std::string name = utf8(app.name).substr(0, 1000), program = utf8(app.program).substr(0, 4000);
+        number(out, uint32_t(name.size()), 2);
+        out += name;
+        number(out, uint32_t(program.size()), 2);
+        out += program;
+        const std::string icon = iconOf(app.shortcut);
+        number(out, icon.empty() ? 0 : iconSide, 2);
+        out += icon;
+    }
+    return out;
+}
+
+// Sends the app list when a connection starts, and again when the Start
+// menu changes (an app installed or removed) while connected.
+DWORD WINAPI appsThread(void *)
+{
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const std::wstring folders[2] = {knownFolder(FOLDERID_CommonPrograms), knownFolder(FOLDERID_Programs)};
+    HANDLE waits[3] = {connectedEvent, INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
+    DWORD count = 1;
+    for (const std::wstring &f : folders) {
+        HANDLE h = f.empty() ? INVALID_HANDLE_VALUE
+                             : FindFirstChangeNotificationW(f.c_str(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+        if (h != INVALID_HANDLE_VALUE) {
+            waits[count++] = h;
+        }
+    }
+    std::string last;
+    for (;;) {
+        const DWORD woke = WaitForMultipleObjects(count, waits, FALSE, INFINITE);
+        const bool connected = woke == WAIT_OBJECT_0;
+        if (!connected) {
+            if (woke < WAIT_OBJECT_0 + 1 || woke >= WAIT_OBJECT_0 + count) {
+                Sleep(5000);
+                continue;
+            }
+            FindNextChangeNotification(waits[woke - WAIT_OBJECT_0]);
+            // Installers write many files: wait until they are done.
+            for (;;) {
+                const DWORD more = WaitForMultipleObjects(count - 1, waits + 1, FALSE, 5000);
+                if (more == WAIT_TIMEOUT || more >= WAIT_OBJECT_0 + count - 1) {
+                    break;
+                }
+                FindNextChangeNotification(waits[1 + more - WAIT_OBJECT_0]);
+            }
+        }
+        const std::string list = appList(folders);
+        if (list.empty() || (!connected && list == last)) {
+            continue;
+        }
+        if (sendNow(AppList, list)) {
+            last = list;
+            say("sent the app list, bytes ", std::to_string(list.size()).c_str());
+        }
     }
 }
 
@@ -432,7 +627,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     if (!listener || !AddClipboardFormatListener(listener)) {
         say("could not watch the clipboard");
     }
+    connectedEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CloseHandle(CreateThread(nullptr, 0, channelThread, nullptr, 0, nullptr));
+    CloseHandle(CreateThread(nullptr, 0, appsThread, nullptr, 0, nullptr));
     // A newer helper being installed asks this one to make way.
     HANDLE quit = CreateEventW(nullptr, TRUE, FALSE, quitName);
     for (;;) {

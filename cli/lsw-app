@@ -210,14 +210,24 @@ class MachinePage(Adw.NavigationPage):
         for key, title, subtitle in (("sound", "Sound", "Windows plays through this computer"),
                                      ("microphone", "Microphone", "Apps in Windows can record from it"),
                                      ("printers", "Printers", "Windows can print to this computer's printers"),
-                                     ("pause_idle", "Pause When Idle", "After 10 minutes with no Windows app open, then 10 with no connection"),
-                                     ("bridge", "Windows Helper", "Installs lsw-bridge in Windows, for formatted copy and paste")):
+                                     ):
             row = Adw.SwitchRow(title=title, subtitle=subtitle, active=lsw.setting(m, key))
             row.connect("notify::active", self.on_switch, key)
             self.lent_group.add(row)
         self.folder_rows = []
         self.show_folders()
         page.add(self.lent_group)
+
+        behaviour = Adw.PreferencesGroup(title="This Machine")
+        switches = [("bridge", "Windows Helper", "Installs lsw-bridge in Windows: formatted copy and paste, new apps in the app grid")]
+        if m["kind"] != "remote":
+            switches[:0] = [("start_at_login", "Start at Login", "Windows is ready by the time you open an app"),
+                            ("pause_idle", "Pause When Idle", "After 10 minutes with no Windows app open, then 10 with no connection")]
+        for key, title, subtitle in switches:
+            row = Adw.SwitchRow(title=title, subtitle=subtitle, active=lsw.setting(m, key))
+            row.connect("notify::active", self.on_switch, key)
+            behaviour.add(row)
+        page.add(behaviour)
 
         self.app_rows = []
         apps = sorted(m.get("apps", []), key=lambda a: a["name"].lower())

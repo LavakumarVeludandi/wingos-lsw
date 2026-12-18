@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -67,6 +67,9 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-4
+- Windows' Start menu apps appear in the app grid by themselves, in a Windows folder
+- Start at Login: Windows is started or woken when you log in
 * Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-3
 - The whole Windows desktop in one window: lsw desktop, Open Desktop, the top bar menu
 * Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-2

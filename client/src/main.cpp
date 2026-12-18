@@ -28,9 +28,15 @@
 #include <algorithm>
 #include <optional>
 
+#include <QBuffer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <QScreen>
 #include <QSocketNotifier>
 #include <QTimer>
@@ -178,6 +184,42 @@ int runDesktop(QGuiApplication &app, const Options &options)
 }
 }
 
+// Windows' Start menu, from the helper: lsw adds new apps to the app grid
+// and takes out the ones uninstalled.
+static void syncApps(const QByteArray &payload, const QString &lsw, const QString &machine)
+{
+    QList<bridgeproto::App> apps;
+    if (!bridgeproto::parseApps(payload, apps)) {
+        qWarning("lsw-client: the helper's app list doesn't hold together");
+        return;
+    }
+    QJsonArray list;
+    for (const bridgeproto::App &a : apps) {
+        QJsonObject o{{QStringLiteral("name"), a.name}, {QStringLiteral("program"), a.program}};
+        if (a.iconSide > 0) {
+            const QImage image(reinterpret_cast<const uchar *>(a.icon.constData()), a.iconSide, a.iconSide, a.iconSide * 4,
+                               QImage::Format_ARGB32_Premultiplied);
+            QByteArray png;
+            QBuffer buffer(&png);
+            buffer.open(QIODevice::WriteOnly);
+            image.save(&buffer, "PNG");
+            o.insert(QStringLiteral("icon"), QString::fromLatin1(png.toBase64()));
+        }
+        list.append(o);
+    }
+    auto *process = new QProcess;
+    QObject::connect(process, &QProcess::finished, process, &QObject::deleteLater);
+    QObject::connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            process->deleteLater();
+        }
+    });
+    process->setProcessChannelMode(QProcess::ForwardedChannels);
+    process->start(lsw, {QStringLiteral("sync-apps"), machine});
+    process->write(QJsonDocument(QJsonObject{{QStringLiteral("apps"), list}}).toJson(QJsonDocument::Compact));
+    process->closeWriteChannel();
+}
+
 int main(int argc, char **argv)
 {
     QElapsedTimer clock;
@@ -269,6 +311,8 @@ int main(int argc, char **argv)
             client.bridge().send(bridgeproto::Hello, QByteArray::number(bridgeproto::helperVersion));
         } else if (type == bridgeproto::ClipHtml && payload.size() > 8 && client.clipboard()) {
             client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
+        } else if (type == bridgeproto::AppList && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
+            syncApps(payload, options.lsw, options.machine);
         }
     });
     if (client.clipboard()) {

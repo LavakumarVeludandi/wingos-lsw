@@ -21,7 +21,7 @@ if(LSW_BRIDGE)
         add_custom_command(OUTPUT ${BRIDGE_EXE}
             COMMAND ${MINGW_CXX} -O2 -std=c++20 -Wall -Wextra -static -mwindows -s
                     -o ${BRIDGE_EXE} ${CMAKE_CURRENT_SOURCE_DIR}/bridge/lsw-bridge.cpp
-                    -lwtsapi32 -lpsapi -lshell32 -ladvapi32
+                    -lwtsapi32 -lpsapi -lshell32 -ladvapi32 -lole32 -luuid -lgdi32 -luser32
             DEPENDS bridge/lsw-bridge.cpp
             COMMENT "Building lsw-bridge.exe for Windows")
         add_custom_target(lsw-bridge ALL DEPENDS ${BRIDGE_EXE})

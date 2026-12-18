@@ -32,6 +32,9 @@ DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
 WINAPPS_DATA = DATA / "winapps"
 ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
+AUTOSTART = CONFIG_HOME / "autostart" / "org.wingos.lsw.autostart.desktop"
+APP_FOLDER = "lsw-windows"
+SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 # Pause when idle: the client disconnects after this long with no window on
@@ -633,7 +636,7 @@ def shortcut_path(machine_name, app):
     return APPLICATIONS / f"{window_app_id(machine_name, app)}.desktop"
 
 
-def add_shortcut(machine_name, m, app):
+def add_shortcut(machine_name, m, app, refresh=True):
     APPLICATIONS.mkdir(parents=True, exist_ok=True)
     lsw = os.path.realpath(__file__)
     exec_line = " ".join(desktop_quote(x) for x in (lsw, "run", "-m", machine_name, "--app", app["id"])) + (" %F" if app.get("mime") else "")
@@ -644,16 +647,108 @@ def add_shortcut(machine_name, m, app):
     if app.get("mime"):
         lines.append("MimeType=" + ";".join(app["mime"]) + ";")
     shortcut_path(machine_name, app).write_text("\n".join(lines) + "\n")
-    refresh_applications()
+    if refresh:
+        refresh_applications()
 
 
-def remove_shortcut(machine_name, app):
+def remove_shortcut(machine_name, app, refresh=True):
     shortcut_path(machine_name, app).unlink(missing_ok=True)
-    refresh_applications()
+    if refresh:
+        refresh_applications()
 
 
 def has_shortcut(machine_name, app):
     return shortcut_path(machine_name, app).exists()
+
+
+def sync_apps(machine_name, m, found):
+    """Windows' Start menu, as the helper found it: adds the apps not known yet
+    and takes out the ones it had added that are gone. Returns (added, removed)."""
+    apps = m.setdefault("apps", [])
+    if not found:
+        return [], []  # A failed scan, not every app uninstalled.
+    by_program = {a["program"].lower(): a for a in apps}
+    ids = {a["id"] for a in apps}
+    icons = ICONS / machine_name
+    icons.mkdir(parents=True, exist_ok=True)
+    seen, added = set(), []
+
+    def write_icon(app, data):
+        try:
+            raw = base64.b64decode(data or "", validate=True)
+        except ValueError:
+            return
+        if raw.startswith(b"\x89PNG") and len(raw) < 1_000_000:
+            dest = icons / f"{app['id']}.png"
+            dest.write_bytes(raw)
+            app["icon"] = str(dest)
+
+    for f in found:
+        program, name = str(f.get("program", "")), str(f.get("name", "")).strip()
+        if not name or not re.fullmatch(r"[A-Za-z]:\\[^\n]*\.exe", program, re.IGNORECASE):
+            continue
+        seen.add(program.lower())
+        known = by_program.get(program.lower())
+        if known:
+            if not known.get("icon"):
+                write_icon(known, f.get("icon"))
+            continue
+        app_id = base = slug(name)
+        n = 2
+        while app_id in ids:
+            app_id, n = f"{base}-{n}", n + 1
+        app = {"id": app_id, "name": name.replace("\n", " ")[:200], "program": program, "mime": [], "source": "start"}
+        write_icon(app, f.get("icon"))
+        apps.append(app)
+        by_program[program.lower()], ids = app, ids | {app_id}
+        added.append(app)
+    removed = [a for a in apps if a.get("source") == "start" and a["program"].lower() not in seen]
+    m["apps"] = [a for a in apps if a not in removed]
+    return added, removed
+
+
+def ensure_app_folder():
+    """GNOME: Windows' apps together in one folder of the app grid, as Parallels does."""
+    key = "org.gnome.desktop.app-folders"
+    r = subprocess.run(["gsettings", "get", key, "folder-children"], text=True, capture_output=True) if shutil.which("gsettings") else None
+    if not r or r.returncode != 0:
+        return
+    children = re.findall(r"'([^']*)'", r.stdout)
+    if APP_FOLDER in children:
+        return
+    folder = f"{key}.folder:/org/gnome/desktop/app-folders/folders/{APP_FOLDER}/"
+    subprocess.run(["gsettings", "set", folder, "name", "Windows"], capture_output=True)
+    subprocess.run(["gsettings", "set", folder, "categories", "['X-Windows']"], capture_output=True)
+    subprocess.run(["gsettings", "set", key, "folder-children", "[" + ", ".join(f"'{c}'" for c in children + [APP_FOLDER]) + "]"],
+                   capture_output=True)
+
+
+def notify(title, body):
+    if shutil.which("notify-send"):
+        subprocess.run(["notify-send", "--app-name=Windows Apps", "--icon=org.wingos.lsw.App", title, body], capture_output=True)
+
+
+def cmd_sync_apps(a):
+    found = json.loads(sys.stdin.read(64 * 1024 * 1024)).get("apps", [])
+    if not isinstance(found, list):
+        raise Failure("sync-apps reads {\"apps\": [...]}")
+    data = load()
+    name, m = machine(data, a.machine)
+    first = not m.get("apps_synced")
+    added, removed = sync_apps(name, m, [f for f in found if isinstance(f, dict)])
+    m["apps_synced"] = True
+    save(data)
+    for app in added:
+        add_shortcut(name, m, app, refresh=False)
+    for app in removed:
+        remove_shortcut(name, app, refresh=False)
+    if added or removed:
+        refresh_applications()
+        ensure_app_folder()
+    if added and not first:
+        names = ", ".join(app["name"] for app in added[:3]) + (" and more" if len(added) > 3 else "")
+        notify("New Windows apps", f"{names}: now in the app grid.")
+    print(f"{name}: {len(added)} apps added, {len(removed)} removed.", file=sys.stderr)
 
 
 def refresh_applications():
@@ -746,6 +841,7 @@ def remove_machine(name):
     if data["default"] == name:
         data["default"] = next(iter(data["machines"]), None)
     save(data)
+    update_autostart(data)
 
 
 def cmd_add(a):
@@ -804,6 +900,8 @@ def lent(m):
         parts.append("pauses when idle")
     if setting(m, "bridge"):
         parts.append("helper")
+    if setting(m, "start_at_login"):
+        parts.append("starts at login")
     folders = shared_folders(m)
     parts.append(("folders: " + ", ".join(sorted(folders))) if folders else "no folders")
     return "; ".join(parts)
@@ -819,7 +917,7 @@ def cmd_set(a):
     name, m = machine(data, a.machine)
     changes = {k: v == "on" for k, v in (("sound", a.sound), ("microphone", a.microphone), ("printers", a.printers),
                                          ("share_home", a.share_home), ("pause_idle", a.pause_idle),
-                                         ("bridge", a.bridge)) if v}
+                                         ("bridge", a.bridge), ("start_at_login", a.start_at_login)) if v}
     if not changes:
         print(f"{name}: {lent(m)}")
         return
@@ -832,9 +930,37 @@ def set_switches(name, changes):
     """Turns sound, microphone, printers or share_home on or off; the machine as saved."""
     data = load()
     name, m = machine(data, name)
-    m.update({k: bool(v) for k, v in changes.items() if k in ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge")})
+    m.update({k: bool(v) for k, v in changes.items() if k in SWITCHES})
     save(data)
+    update_autostart(data)
     return m
+
+
+def update_autostart(data):
+    """One login entry that wakes the machines with start_at_login; none when no machine has it."""
+    if not any(setting(m, "start_at_login") and m.get("kind") != "remote" for m in data["machines"].values()):
+        AUTOSTART.unlink(missing_ok=True)
+        return
+    AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
+    exec_line = " ".join(desktop_quote(x) for x in (os.path.realpath(__file__), "autostart"))
+    AUTOSTART.write_text("\n".join(["[Desktop Entry]", "Type=Application", "Name=Windows machines",
+                                     "Comment=Starts the Windows machines set to start at login (WingOS)",
+                                     f"Exec={exec_line}", "Icon=org.wingos.lsw.App", "NoDisplay=true",
+                                     "X-GNOME-Autostart-enabled=true"]) + "\n")
+
+
+def cmd_autostart(a):
+    """At login: starts or wakes the machines set to, so the first app opens at once."""
+    for name, m in load()["machines"].items():
+        if not setting(m, "start_at_login") or m.get("kind") == "remote":
+            continue
+        try:
+            state, why = runtime_state(m)
+            if state in ("stopped", "paused"):
+                start_machine(m)
+                print(f"{name}: {'started' if state == 'stopped' else 'woken'}", file=sys.stderr)
+        except Failure as e:
+            print(f"{name}: {e}", file=sys.stderr)
 
 
 def share_folder(name, folder, share=None):
@@ -1005,7 +1131,7 @@ def main(argv=None):
         s.set_defaults(func=f)
     s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
     s.add_argument("machine", nargs="?")
-    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge"):
+    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login"):
         s.add_argument(f"--{opt}", choices=("on", "off"))
     s.set_defaults(func=cmd_set)
     s = sub.add_parser("share", help="show a folder to a machine as \\\\tsclient\\NAME")
@@ -1017,6 +1143,10 @@ def main(argv=None):
     s.add_argument("machine")
     s.add_argument("name")
     s.set_defaults(func=cmd_unshare)
+    s = sub.add_parser("sync-apps")  # lsw-client, with the helper's list on stdin
+    s.add_argument("machine")
+    s.set_defaults(func=cmd_sync_apps)
+    sub.add_parser("autostart").set_defaults(func=cmd_autostart)  # at login
     s = sub.add_parser("idle-watch")  # started by run; not for people
     s.add_argument("machine")
     s.set_defaults(func=cmd_idle_watch)

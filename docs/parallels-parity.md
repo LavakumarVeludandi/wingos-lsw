@@ -12,7 +12,7 @@ The rest can be done from the Linux side over RDP.
 |---|---|---|---|
 | Windows apps sit beside Mac apps, no Windows desktop | The same, as Wayland windows | Works | |
 | Each app has its own Dock icon and can be kept there | Dash, pin to dash | Works | |
-| All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Partly: you pick the apps, no automatic update | Helper |
+| All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Works: the helper sends the Start menu; new apps get an entry (in a "Windows" folder on GNOME) and a notification, uninstalled ones go. Store (UWP) apps not yet | |
 | Opening an app starts or resumes Windows first | The same | Starts it; no resume | |
 | Windows tray icons in the Mac menu bar | Top bar | Works, with their menus and messages; not yet seen on a real desktop | |
 | Windows Start menu from the menu bar icon | Top bar icon listing the apps | Works while connected | |
@@ -49,7 +49,7 @@ The rest can be done from the Linux side over RDP.
 |---|---|---|---|
 | Sound | The same | On by default; Windows sees the device (not listened to yet) | |
 | Microphone, webcam, Mac printers in Windows | The same | Microphone (off by default) and printers work; webcam missing | |
-| Pause Windows when no app is open; start it at login | The same | Pause works (a switch, off by default; waits for WinApps connections too); start at login missing | |
+| Pause Windows when no app is open; start it at login | The same | Pause works (a switch, off by default; waits for WinApps connections too); Start at Login is a switch too | |
 | Clock kept in step | Time zone and clock | Missing | |
 | One switch to isolate Windows from the Mac | Per machine | Missing | |
 

@@ -140,3 +140,39 @@ class ImportWinApps(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StartMenu(unittest.TestCase):
+    def test_adds_keeps_and_removes(self):
+        import base64, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            lsw.ICONS = Path(d)
+            png = base64.b64encode(b"\x89PNG\r\n\x1a\nrest").decode()
+            m = {"apps": [{"id": "word", "name": "Word", "program": "C:\\Office\\WINWORD.EXE", "source": "winapps"}]}
+            found = [{"name": "Word", "program": "c:\\office\\winword.exe", "icon": png},
+                     {"name": "Paint.NET", "program": "C:\\Program Files\\paint.net\\paintdotnet.exe", "icon": png},
+                     {"name": "Web page", "program": "https://example.com"},
+                     {"name": "", "program": "C:\\x.exe"}]
+            added, removed = lsw.sync_apps("pc", m, found)
+            self.assertEqual([a["id"] for a in added], ["paint-net"])
+            self.assertEqual(removed, [])
+            self.assertTrue(Path(m["apps"][0]["icon"]).is_file())  # The known app gets the icon it lacked.
+            # Paint.NET uninstalled: it goes; Word, from WinApps, stays.
+            added, removed = lsw.sync_apps("pc", m, found[:1])
+            self.assertEqual(([a["id"] for a in added], [a["id"] for a in removed]), ([], ["paint-net"]))
+            self.assertEqual([a["id"] for a in m["apps"]], ["word"])
+            # An empty list is a failed scan: nothing is removed.
+            self.assertEqual(lsw.sync_apps("pc", m, []), ([], []))
+
+
+class StartAtLogin(unittest.TestCase):
+    def test_entry_follows_machines(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            lsw.AUTOSTART = Path(d) / "autostart" / "x.desktop"
+            data = {"machines": {"pc": {"kind": "podman", "start_at_login": True}, "far": {"kind": "remote", "start_at_login": True}}}
+            lsw.update_autostart(data)
+            self.assertIn(" autostart", lsw.AUTOSTART.read_text())
+            data["machines"]["pc"]["start_at_login"] = False
+            lsw.update_autostart(data)  # A remote PC alone is never started.
+            self.assertFalse(lsw.AUTOSTART.exists())

@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QList>
 #include <QPair>
+#include <QString>
 
 namespace bridgeproto
 {
@@ -15,7 +16,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 2;
+inline constexpr int helperVersion = 3;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -25,7 +26,61 @@ enum Type : quint8 {
     // endian), then Windows' "HTML Format" as it is on its clipboard. Only
     // added to the copy whose text has that hash.
     ClipHtml = 2,
+    // Helper to client: the programs in Windows' Start menu, sent when a
+    // connection starts and when the Start menu changes (see parseApps).
+    AppList = 3,
 };
+
+// One app of an AppList. icon: iconSide² pixels, top row first, each
+// B, G, R, A with premultiplied alpha; none when iconSide is 0.
+struct App {
+    QString name;
+    QString program;
+    int iconSide = 0;
+    QByteArray icon;
+};
+
+// An AppList's payload: a u32 count, then per app a u16 length and UTF-8
+// name, the same for the program's path, a u16 icon side and the pixels;
+// numbers little endian. False when it doesn't hold together.
+inline bool parseApps(const QByteArray &payload, QList<App> &out)
+{
+    qsizetype at = 0;
+    auto number = [&](int bytes, quint32 &n) {
+        if (payload.size() - at < bytes) {
+            return false;
+        }
+        n = 0;
+        for (int i = 0; i < bytes; ++i) {
+            n |= quint32(quint8(payload[at + i])) << (8 * i);
+        }
+        at += bytes;
+        return true;
+    };
+    auto bytes = [&](quint32 n, QByteArray &b) {
+        if (payload.size() - at < qsizetype(n)) {
+            return false;
+        }
+        b = payload.mid(at, n);
+        at += n;
+        return true;
+    };
+    quint32 count = 0;
+    if (!number(4, count) || count > 5000) {
+        return false;
+    }
+    out.clear();
+    for (quint32 i = 0; i < count; ++i) {
+        quint32 n = 0, side = 0;
+        QByteArray name, program, icon;
+        if (!number(2, n) || !bytes(n, name) || !number(2, n) || !bytes(n, program) || !number(2, side) || side > 256
+            || !bytes(side * side * 4, icon)) {
+            return false;
+        }
+        out.append({QString::fromUtf8(name), QString::fromUtf8(program), int(side), icon});
+    }
+    return at == payload.size();
+}
 
 // FNV-1a over UTF-16 text as Windows holds it (CF_UNICODETEXT), up to its
 // first zero: the two sides' way to tell they mean the same copy.

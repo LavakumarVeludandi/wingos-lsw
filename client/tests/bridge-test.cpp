@@ -35,6 +35,26 @@ private Q_SLOTS:
         QCOMPARE(bridgeproto::hashOf(bridgeproto::withHash(0x0102030405060708ull, "x")), 0x0102030405060708ull);
     }
 
+    void appList()
+    {
+        auto u16 = [](int n) { return QByteArray(1, char(n & 0xff)) + char(n >> 8); };
+        const QByteArray word = QStringLiteral("Wörd").toUtf8();
+        QByteArray p("\x02\0\0\0", 4);
+        p += u16(word.size()) + word + u16(8) + "C:\\w.exe" + u16(2) + QByteArray(16, 'x');
+        p += u16(1) + "N" + u16(5) + "n.exe" + u16(0);
+        QList<bridgeproto::App> apps;
+        QVERIFY(bridgeproto::parseApps(p, apps));
+        QCOMPARE(apps.size(), 2);
+        QCOMPARE(apps[0].name, QStringLiteral("Wörd"));
+        QCOMPARE(apps[0].program, QStringLiteral("C:\\w.exe"));
+        QCOMPARE(apps[0].icon.size(), 16);
+        QCOMPARE(apps[1].iconSide, 0);
+        // Cut short, or with bytes left over: refused.
+        QVERIFY(!bridgeproto::parseApps(p.chopped(1), apps));
+        QVERIFY(!bridgeproto::parseApps(p + "x", apps));
+        QVERIFY(!bridgeproto::parseApps(QByteArray("\xff\xff\xff\xff", 4), apps));
+    }
+
     void refusesNonsense()
     {
         bridgeproto::Reader r;
