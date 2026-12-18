@@ -578,8 +578,13 @@ def bridge_setup(name, m):
     drop = runtime / "lsw" / f"drop-{name}"
     shutil.rmtree(drop, ignore_errors=True)
     drop.mkdir(parents=True, mode=0o700)
-    return (["--bridge-setup", "install", "--drop-dir", str(drop)],
-            [f"/drive:lsw-setup,{folder}", f"/drive:lsw-drop,{drop}"])
+    # Files dragged out of Windows apps land here, on disk (a film would
+    # fill a memory-backed folder), until the next connection.
+    out = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lsw" / f"out-{name}"
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True, mode=0o700)
+    return (["--bridge-setup", "install", "--drop-dir", str(drop), "--out-dir", str(out)],
+            [f"/drive:lsw-setup,{folder}", f"/drive:lsw-drop,{drop}", f"/drive:lsw-out,{out}"])
 
 
 def device_args(m):

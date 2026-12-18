@@ -1015,6 +1015,7 @@ void RailWindow::mousePressEvent(QMouseEvent *event)
     }
     if (event->button() == Qt::LeftButton) {
         m_pressRemote = toRemote(event->position());
+        m_dragProbed = false;
     }
     sendButton(event, true);
 }
@@ -1049,7 +1050,14 @@ void RailWindow::mouseMoveEvent(QMouseEvent *event)
         finishMoveSize();
     }
     m_rail->pointerOver(scale());
-    rdpinput::move(m_client, toRemote(event->position()));
+    const QPoint remote = toRemote(event->position());
+    rdpinput::move(m_client, remote);
+    // Dragged off every Windows window: perhaps files on their way to Linux.
+    if ((event->buttons() & Qt::LeftButton) && !m_dragProbed && !m_popup && !QRectF(QPointF(), size()).contains(event->position())
+        && !m_rail->windowAtRemote(remote) && m_rail->dragOutHandler) {
+        m_dragProbed = true;
+        m_rail->dragOutHandler(this, remote);
+    }
 }
 
 void RailWindow::mouseDoubleClickEvent(QMouseEvent *event)

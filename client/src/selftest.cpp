@@ -1,4 +1,6 @@
 #include "selftest.h"
+
+#include "input.h"
 #include "client.h"
 #include "rail.h"
 #include "railwindow.h"
@@ -72,6 +74,34 @@ void startSelfTest(Rail *rail, Client *client)
                     // LSW_TEST_DROP_REAL: a true drop, in the window's middle.
                     const bool real = qEnvironmentVariableIsSet("LSW_TEST_DROP_REAL");
                     rail->dropFiles(w, {QUrl::fromLocalFile(dropped)}, !real, w->toRemote(QPointF(w->width() / 2.0, w->height() / 2.0)));
+                }
+            });
+        });
+    }
+    // LSW_TEST_DRAGOUT: press in that window, then move off every Windows
+    // window, as a drag of files out of it would.
+    if (!target.isEmpty() && qEnvironmentVariableIsSet("LSW_TEST_DRAGOUT")) {
+        QObject::connect(rail, &Rail::windowShown, rail, [=](quint32 id) {
+            QTimer::singleShot(3000, rail, [=] {
+                RailWindow *w = rail->window(id);
+                if (!w || !w->title().contains(target, Qt::CaseInsensitive) || !rail->dragOutHandler) {
+                    return;
+                }
+                const QRect f = w->frame();
+                const QPoint start = f.center();
+                const QPoint out(f.right() + 80 < 1550 ? f.right() + 80 : f.left() - 80, start.y());
+                rdpinput::move(client, start);
+                rdpinput::button(client, Qt::LeftButton, true, start);
+                for (int i = 1; i <= 10; ++i) {
+                    QTimer::singleShot(150 * i, rail, [=] {
+                        rdpinput::move(client, start + (out - start) * i / 10);
+                        if (i == 10) {
+                            rail->dragOutHandler(w, out);
+                        }
+                    });
+                }
+                for (int i = 1; i <= 10; ++i) {
+                    QTimer::singleShot(1500 + 100 * i, rail, [=] { rdpinput::move(client, out + QPoint(i % 2, 0)); });
                 }
             });
         });

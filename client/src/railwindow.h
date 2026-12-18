@@ -173,6 +173,8 @@ private:
     quint32 m_owner = 0;
     quint32 m_showState = 0x05;
     bool m_popup = false;
+    // This press has already asked lsw-bridge whether a drag left Windows.
+    bool m_dragProbed = false;
     bool m_fullScreen = false;
     bool m_layered = false;
     // A popup's own transparency, looked at once in its first picture.

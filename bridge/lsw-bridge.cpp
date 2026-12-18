@@ -27,13 +27,13 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "11";
+constexpr char version[] = "12";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
-enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7 };
+enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -119,11 +119,27 @@ bool sendNow(uint8_t type, const std::string &payload)
 
 DWORD WINAPI watchThread(void *arg);
 DWORD WINAPI dropThread(void *arg);
+// The drag-out thread and what it is told (see "drags out").
+DWORD dragOutThread = 0;
+constexpr UINT probeMessage = WM_APP + 2;
+constexpr UINT endMessage = WM_APP + 3;
 
 void handle(HANDLE, uint8_t type, const std::string &payload)
 {
     if (type == DropFiles && payload.size() > 8 && payload.size() < 1024 * 1024) {
         CloseHandle(CreateThread(nullptr, 0, dropThread, new std::string(payload), 0, nullptr));
+        return;
+    }
+    if (type == DragProbe && payload.size() == 8 && dragOutThread) {
+        int32_t at[2];
+        std::memcpy(at, payload.data(), 8);
+        PostThreadMessageW(dragOutThread, probeMessage, WPARAM(at[0]), LPARAM(at[1]));
+        return;
+    }
+    if (type == DragEnd && payload.size() == 5 && dragOutThread) {
+        uint32_t number = 0;
+        std::memcpy(&number, payload.data(), 4);
+        PostThreadMessageW(dragOutThread, endMessage, WPARAM(number), LPARAM(payload[4] ? 1 : 0));
         return;
     }
     if (type == Watch && payload.size() > 4 && payload.size() < 4 + MAX_PATH) {
@@ -662,6 +678,240 @@ DWORD WINAPI dropThread(void *arg)
     return 0;
 }
 
+// ---------------------------------------------------------------- drags out
+
+std::string withNumber(uint32_t number, const std::string &rest)
+{
+    std::string out(4, '\0');
+    std::memcpy(out.data(), &number, 4);
+    return out + rest;
+}
+
+std::wstring outFolder(uint32_t number)
+{
+    return L"\\\\tsclient\\lsw-out\\" + std::to_wstring(number);
+}
+
+// Real files (Explorer, most apps): copied with the shell, folders and all.
+DWORD WINAPI copyFilesThread(void *arg)
+{
+    auto *job = static_cast<std::pair<uint32_t, std::wstring> *>(arg);
+    const std::wstring to = outFolder(job->first);
+    CreateDirectoryW(to.c_str(), nullptr);
+    const std::wstring target = to + L'\0';
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_COPY;
+    op.pFrom = job->second.c_str();  // Each path ends in a zero, the list in two.
+    op.pTo = target.c_str();
+    op.fFlags = FOF_NO_UI;
+    const bool ok = SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+    say(ok ? "dragged out and copied, drag " : "copying a drag out failed, drag ", std::to_string(job->first).c_str());
+    sendNow(DragCopied, withNumber(job->first, std::string(1, ok ? '\1' : '\0')));
+    delete job;
+    return 0;
+}
+
+// Files that exist only inside the app (an Outlook attachment, a zip's
+// entry): each read from the drag itself and written out.
+bool copyVirtualFiles(IDataObject *data, const FILEGROUPDESCRIPTORW *group, uint32_t number)
+{
+    const std::wstring to = outFolder(number);
+    CreateDirectoryW(to.c_str(), nullptr);
+    const CLIPFORMAT contents = CLIPFORMAT(RegisterClipboardFormatW(L"FileContents"));
+    for (UINT i = 0; i < group->cItems; ++i) {
+        const FILEDESCRIPTORW &d = group->fgd[i];
+        std::wstring name = d.cFileName;
+        if (name.find(L"..") != std::wstring::npos || name.find(L':') != std::wstring::npos) {
+            return false;
+        }
+        const std::wstring path = to + L"\\" + name;
+        if ((d.dwFlags & FD_ATTRIBUTES) && (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            SHCreateDirectoryExW(nullptr, path.c_str(), nullptr);
+            continue;
+        }
+        FORMATETC f{contents, nullptr, DVASPECT_CONTENT, LONG(i), TYMED_ISTREAM | TYMED_HGLOBAL};
+        STGMEDIUM m{};
+        if (FAILED(data->GetData(&f, &m))) {
+            return false;
+        }
+        HANDLE out = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        bool ok = out != INVALID_HANDLE_VALUE;
+        if (ok && m.tymed == TYMED_ISTREAM) {
+            char buffer[64 * 1024];
+            ULONG got = 0;
+            while (ok && SUCCEEDED(m.pstm->Read(buffer, sizeof(buffer), &got)) && got > 0) {
+                DWORD written = 0;
+                ok = WriteFile(out, buffer, got, &written, nullptr) && written == got;
+            }
+        } else if (ok && m.tymed == TYMED_HGLOBAL) {
+            const SIZE_T size = (d.dwFlags & FD_FILESIZE) ? SIZE_T(d.nFileSizeLow) : GlobalSize(m.hGlobal);
+            const void *bytes = GlobalLock(m.hGlobal);
+            DWORD written = 0;
+            ok = bytes && WriteFile(out, bytes, DWORD(size), &written, nullptr) && written == size;
+            GlobalUnlock(m.hGlobal);
+        }
+        if (out != INVALID_HANDLE_VALUE) {
+            CloseHandle(out);
+        }
+        ReleaseStgMedium(&m);
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A drop target that takes nothing: it stands under the pointer when it
+// leaves the Windows apps with a button held, and a drag arriving on it is
+// offered to Linux.
+class OutTarget : public IDropTarget
+{
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override
+    {
+        if (id == IID_IUnknown || id == IID_IDropTarget) {
+            *out = static_cast<IDropTarget *>(this);
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject *data, DWORD, POINTL, DWORD *effect) override
+    {
+        *effect = DROPEFFECT_COPY;
+        if (waiting) {
+            waiting = false;
+            offer(data);
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD *effect) override
+    {
+        *effect = DROPEFFECT_COPY;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DragLeave() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject *, DWORD, POINTL, DWORD *effect) override
+    {
+        // Copied when Linux took it; otherwise the app keeps it as it was.
+        *effect = droppedInLinux ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        ShowWindow(window, SW_HIDE);
+        return S_OK;
+    }
+
+    void offer(IDataObject *data)
+    {
+        number = GetTickCount();
+        FORMATETC hdrop{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        STGMEDIUM m{};
+        if (SUCCEEDED(data->GetData(&hdrop, &m))) {
+            auto *drop = static_cast<HDROP>(m.hGlobal);
+            const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            std::string names;
+            std::wstring from;
+            for (UINT i = 0; i < count; ++i) {
+                wchar_t path[MAX_PATH * 4];
+                if (DragQueryFileW(drop, i, path, UINT(std::size(path)))) {
+                    from += path;
+                    from += L'\0';
+                    names += utf8(PathName(path)) + "\n";
+                }
+            }
+            ReleaseStgMedium(&m);
+            sendNow(DragOffer, withNumber(number, names));
+            if (!from.empty()) {
+                CloseHandle(CreateThread(nullptr, 0, copyFilesThread, new std::pair<uint32_t, std::wstring>(number, from + L'\0'), 0, nullptr));
+            }
+            return;
+        }
+        FORMATETC group{CLIPFORMAT(RegisterClipboardFormatW(L"FileGroupDescriptorW")), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        if (SUCCEEDED(data->GetData(&group, &m))) {
+            const auto *files = static_cast<const FILEGROUPDESCRIPTORW *>(GlobalLock(m.hGlobal));
+            std::string names;
+            std::vector<std::wstring> top;
+            for (UINT i = 0; files && i < files->cItems; ++i) {
+                std::wstring name = files->fgd[i].cFileName;
+                name = name.substr(0, name.find(L'\\'));
+                if (std::find(top.begin(), top.end(), name) == top.end()) {
+                    top.push_back(name);
+                    names += utf8(name) + "\n";
+                }
+            }
+            sendNow(DragOffer, withNumber(number, names));
+            const bool ok = files && copyVirtualFiles(data, files, number);
+            say(ok ? "dragged out and copied, drag " : "copying a drag out failed, drag ", std::to_string(number).c_str());
+            sendNow(DragCopied, withNumber(number, std::string(1, ok ? '\1' : '\0')));
+            GlobalUnlock(m.hGlobal);
+            ReleaseStgMedium(&m);
+            return;
+        }
+        sendNow(DragOffer, withNumber(0, ""));  // Text or a picture: not files.
+    }
+
+    static std::wstring PathName(const wchar_t *path)
+    {
+        const wchar_t *slash = std::wcsrchr(path, L'\\');
+        return slash ? slash + 1 : path;
+    }
+
+    HWND window = nullptr;
+    bool waiting = false;
+    bool droppedInLinux = false;
+    uint32_t number = 0;
+};
+
+DWORD WINAPI dragOutLoop(void *)
+{
+    OleInitialize(nullptr);
+    WNDCLASSW kind{};
+    kind.lpfnWndProc = DefWindowProcW;
+    kind.lpszClassName = L"lsw-bridge-drag-out";
+    RegisterClassW(&kind);
+    OutTarget target;
+    // Nearly see-through, so it is a window Windows drops on, yet never seen.
+    target.window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kind.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1,
+                                    nullptr, nullptr, nullptr, nullptr);
+    SetLayeredWindowAttributes(target.window, 0, 1, LWA_ALPHA);
+    if (!target.window || FAILED(RegisterDragDrop(target.window, &target))) {
+        say("can't take drags out of Windows");
+        return 0;
+    }
+    constexpr UINT_PTR noDrag = 1, giveUp = 2;
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (m.message == probeMessage) {
+            target.waiting = true;
+            target.droppedInLinux = false;
+            SetWindowPos(target.window, HWND_TOPMOST, int(int32_t(m.wParam)) - 40, int(int32_t(m.lParam)) - 40, 80, 80, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetTimer(target.window, noDrag, 1000, nullptr);
+            SetTimer(target.window, giveUp, 5 * 60 * 1000, nullptr);
+            continue;
+        }
+        if (m.message == endMessage) {
+            if (uint32_t(m.wParam) == target.number) {
+                target.droppedInLinux = m.lParam != 0;
+            }
+            continue;
+        }
+        if (m.message == WM_TIMER && m.hwnd == target.window) {
+            KillTimer(target.window, m.wParam);
+            if (m.wParam == giveUp || target.waiting) {
+                if (target.waiting) {
+                    sendNow(DragOffer, withNumber(0, ""));  // Nothing came: no drag.
+                }
+                target.waiting = false;
+                ShowWindow(target.window, SW_HIDE);
+            }
+            continue;
+        }
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------- launches
 
 uint64_t fileTime(const FILETIME &t)
@@ -865,6 +1115,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     connectedEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CloseHandle(CreateThread(nullptr, 0, channelThread, nullptr, 0, nullptr));
     CloseHandle(CreateThread(nullptr, 0, appsThread, nullptr, 0, nullptr));
+    CloseHandle(CreateThread(nullptr, 0, dragOutLoop, nullptr, 0, &dragOutThread));
     // A newer helper being installed asks this one to make way.
     HANDLE quit = CreateEventW(nullptr, TRUE, FALSE, quitName);
     for (;;) {

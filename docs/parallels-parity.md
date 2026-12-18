@@ -29,7 +29,7 @@ The rest can be done from the Linux side over RDP.
 | Copy and paste pictures | The same | Works | |
 | Copy and paste formatted text | The same | RTF (office apps) works; HTML (browsers) works both ways with `lsw-bridge` running in Windows | Helper installed by hand for now |
 | Drag files onto a Windows app | The same | A true drop at the point, as from Explorer, through lsw-bridge: pictures, videos, any file or folder, linked not copied. Without the helper, a paste into the window | |
-| Drag files out of a Windows app | The same | Missing | Helper |
+| Drag files out of a Windows app | The same | Works through lsw-bridge: real files and files that live only in the app (Outlook attachments); copied to Linux while the drag goes on. Tested to the Linux drag on a hidden screen | |
 
 ## Files and links
 

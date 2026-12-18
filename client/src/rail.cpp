@@ -403,6 +403,16 @@ void Rail::setProgram(quint32 token, const QString &program)
     Q_EMIT watchProgram(token, it->program);
 }
 
+bool Rail::windowAtRemote(QPoint at) const
+{
+    for (const RailWindow *w : m_windows) {
+        if (w->isVisible() && !w->loading() && w->frame().contains(at)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 QList<QPair<quint32, QString>> Rail::waitingPrograms() const
 {
     QList<QPair<quint32, QString>> out;

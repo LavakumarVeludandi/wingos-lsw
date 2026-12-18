@@ -17,6 +17,7 @@
 #include "clipboard.h"
 #include "desktopwindow.h"
 #include "rail.h"
+#include "input.h"
 #include "railwindow.h"
 #include "screens.h"
 #include "selftest.h"
@@ -30,6 +31,11 @@
 
 #include <QBuffer>
 #include <QDateTime>
+#include <QDrag>
+#include <QEventLoop>
+#include <QMimeData>
+#include <QPointer>
+#include <QUrl>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -79,6 +85,9 @@ struct Options {
     // Shown to Windows as \\tsclient\lsw-drop: links to the files dropped
     // on its apps, one folder per drop.
     QString dropDir;
+    // Shown to Windows as \\tsclient\lsw-out: files dragged out of its
+    // apps are copied there, one folder per drag, and offered to Linux.
+    QString outDir;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -99,6 +108,8 @@ Options parse(int argc, char **argv)
             o.bridgeSetup = QString::fromUtf8(argv[++i]);
         } else if (a == "--drop-dir" && i + 1 < argc) {
             o.dropDir = QString::fromUtf8(argv[++i]);
+        } else if (a == "--out-dir" && i + 1 < argc) {
+            o.outDir = QString::fromUtf8(argv[++i]);
         } else if (a == "--idle-minutes" && i + 1 < argc) {
             o.idleMinutes = QByteArray(argv[++i]).toDouble();
         } else if (a == "/args-from:stdin") {
@@ -191,6 +202,50 @@ int runDesktop(QGuiApplication &app, const Options &options)
     return status;
 }
 }
+
+// Files dragged out of a Windows app, offered to Linux. The helper is
+// still copying them when the drag starts: their list is handed over once
+// it is done (only a drop asks for it).
+class DragOutData : public QMimeData
+{
+public:
+    DragOutData(const QString &folder, const QStringList &names, const int *copied)
+        : m_folder(folder)
+        , m_names(names)
+        , m_copied(copied)
+    {
+    }
+    QStringList formats() const override { return {QStringLiteral("text/uri-list")}; }
+    bool hasFormat(const QString &mime) const override { return mime == QLatin1String("text/uri-list"); }
+
+protected:
+    QVariant retrieveData(const QString &mime, QMetaType) const override
+    {
+        if (mime != QLatin1String("text/uri-list")) {
+            return {};
+        }
+        QElapsedTimer waited;
+        waited.start();
+        while (*m_copied < 0 && waited.elapsed() < 10 * 60 * 1000) {
+            QEventLoop wait;
+            QTimer::singleShot(100, &wait, &QEventLoop::quit);
+            wait.exec();
+        }
+        if (*m_copied != 1) {
+            return QByteArray();
+        }
+        QByteArray list;
+        for (const QString &name : m_names) {
+            list += QUrl::fromLocalFile(m_folder + u'/' + name).toEncoded() + "\r\n";
+        }
+        return list;
+    }
+
+private:
+    QString m_folder;
+    QStringList m_names;
+    const int *m_copied;
+};
 
 // Windows' Start menu, from the helper: lsw adds new apps to the app grid
 // and takes out the ones uninstalled.
@@ -310,6 +365,13 @@ int main(int argc, char **argv)
     });
     QObject::connect(&client, &Client::connectionBack, &app, [&] { bridgeAsked = false; });
     int helperRunning = 0;
+    struct {
+        QPointer<RailWindow> window;
+        QPoint at;
+        quint32 number = 0;
+        int copied = -1;
+        QElapsedTimer asked;
+    } dragOut;
     quint32 dropWindow = 0;
     QObject::connect(&client, &Client::bridgeMessage, &app, [&](quint8 type, const QByteArray &payload) {
         if (type == bridgeproto::Hello) {
@@ -331,6 +393,30 @@ int main(int argc, char **argv)
             if (dropWindow) {
                 client.activate(dropWindow, true);
             }
+        } else if (type == bridgeproto::DragOffer && payload.size() >= 4) {
+            const quint32 number = bridgeproto::u32At(payload);
+            QStringList names = QString::fromUtf8(payload.mid(4)).split(u'\n', Qt::SkipEmptyParts);
+            names.removeIf([](const QString &n) { return n.contains(u'/') || n == QLatin1String("..") || n == QLatin1String("."); });
+            if (names.isEmpty() || !dragOut.window || options.outDir.isEmpty()) {
+                dragOut.window.clear();
+                return;  // No drag: it was a selection, or a window being moved.
+            }
+            dragOut.number = number;
+            dragOut.copied = -1;
+            const QPoint at = dragOut.at;
+            QDrag drag(dragOut.window.data());
+            drag.setMimeData(new DragOutData(options.outDir + u'/' + QString::number(number), names, &dragOut.copied));
+            const Qt::DropAction done = drag.exec(Qt::CopyAction, Qt::CopyAction);
+            qInfo("lsw-client: %d dragged out of Windows, %s", int(names.size()), done == Qt::CopyAction ? "dropped" : "not dropped");
+            client.bridge().send(bridgeproto::DragEnd, bridgeproto::u32(number) + char(done == Qt::CopyAction ? 1 : 0));
+            // The button is still down in Windows: letting go there ends
+            // its drag, on the helper's target.
+            rdpinput::button(&client, Qt::LeftButton, false, at);
+            dragOut.window.clear();
+        } else if (type == bridgeproto::DragCopied && payload.size() == 5) {
+            if (bridgeproto::u32At(payload) == dragOut.number) {
+                dragOut.copied = payload[4] ? 1 : 0;
+            }
         } else if (type == bridgeproto::Ended && payload.size() == 4) {
             const quint32 token = quint32(quint8(payload[0])) | quint32(quint8(payload[1])) << 8 | quint32(quint8(payload[2])) << 16
                 | quint32(quint8(payload[3])) << 24;
@@ -344,7 +430,7 @@ int main(int argc, char **argv)
     // folder (nothing is copied, so a film drops as fast as a picture), and
     // lsw-bridge drags them onto the point as Explorer would.
     rail.dropHandler = [&](quint32 id, QPoint at, const QStringList &files) {
-        if (helperRunning < 11 || options.dropDir.isEmpty()) {
+        if (helperRunning < 12 || options.dropDir.isEmpty()) {
             return false;
         }
         dropWindow = id;
@@ -368,6 +454,16 @@ int main(int argc, char **argv)
             }
         }
         return !names.isEmpty() && client.bridge().send(bridgeproto::DropFiles, bridgeproto::dropFiles(at.x(), at.y(), folder, names));
+    };
+    rail.dragOutHandler = [&](RailWindow *window, QPoint at) {
+        // One at a time; a probe with no answer in ten seconds is given up.
+        if (helperRunning < 12 || options.outDir.isEmpty() || (dragOut.window && dragOut.asked.isValid() && dragOut.asked.elapsed() < 10000)) {
+            return;
+        }
+        dragOut.asked.start();
+        dragOut.window = window;
+        dragOut.at = at;
+        client.bridge().send(bridgeproto::DragProbe, bridgeproto::point(at.x(), at.y()));
     };
     // Sent again with the helper's hello, for one that wasn't listening yet.
     QObject::connect(&rail, &Rail::watchProgram, &app, [&client](quint32 token, const QString &program) {

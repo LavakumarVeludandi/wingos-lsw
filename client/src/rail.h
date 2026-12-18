@@ -124,6 +124,10 @@ public:
     // A true drop at a point of Windows' screen, through lsw-bridge; false
     // when it can't, and the files are pasted instead.
     std::function<bool(quint32 id, QPoint at, const QStringList &files)> dropHandler;
+    // A press in this window dragged off every Windows window, to this point.
+    std::function<void(RailWindow *window, QPoint at)> dragOutHandler;
+    // Whether a Windows window on screen covers this point of Windows' screen.
+    bool windowAtRemote(QPoint at) const;
     // Our close (taskbar, Alt+F4): off the screen now, Windows told after.
     void closeRequested(RailWindow *window);
     void loadingShown(quint32 token);

@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 11;
+inline constexpr int helperVersion = 12;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -44,10 +44,32 @@ enum Type : quint8 {
     // Helper to client: a byte, 1 when the app under the point took the
     // drop, 0 when it refused it or nothing was there.
     DropDone = 7,
+    // Client to helper: the pointer left the Windows apps with a button
+    // held, at this point of Windows' screen (two i32). The helper puts a
+    // drop target there to see whether a drag is under way.
+    DragProbe = 8,
+    // Helper to client: a u32 drag number, then UTF-8 lines naming what is
+    // dragged; no lines when nothing is. The helper then copies it into
+    // \\tsclient\lsw-out\<number>.
+    DragOffer = 9,
+    // Helper to client: the u32 drag number and a byte, 1 when the copy is
+    // complete, 0 when it failed.
+    DragCopied = 10,
+    // Client to helper: the u32 drag number and a byte, 1 when it was
+    // dropped in Linux. The client lets go of the button in Windows next,
+    // which ends Windows' drag on the helper's target.
+    DragEnd = 11,
 };
 
-// A DropFiles payload.
-inline QByteArray dropFiles(int x, int y, const QString &folder, const QStringList &names)
+inline quint32 u32At(const QByteArray &b, qsizetype at = 0)
+{
+    if (b.size() < at + 4) {
+        return 0;
+    }
+    return quint32(quint8(b[at])) | quint32(quint8(b[at + 1])) << 8 | quint32(quint8(b[at + 2])) << 16 | quint32(quint8(b[at + 3])) << 24;
+}
+
+inline QByteArray point(int x, int y)
 {
     QByteArray out;
     for (const qint32 v : {qint32(x), qint32(y)}) {
@@ -55,7 +77,13 @@ inline QByteArray dropFiles(int x, int y, const QString &folder, const QStringLi
             out.append(char((quint32(v) >> (8 * i)) & 0xff));
         }
     }
-    return out + QStringList(QStringList{folder} + names).join(u'\n').toUtf8();
+    return out;
+}
+
+// A DropFiles payload.
+inline QByteArray dropFiles(int x, int y, const QString &folder, const QStringList &names)
+{
+    return point(x, y) + QStringList(QStringList{folder} + names).join(u'\n').toUtf8();
 }
 
 inline QByteArray u32(quint32 n)
