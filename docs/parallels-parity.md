@@ -41,7 +41,7 @@ The rest can be done from the Linux side over RDP.
 | Windows' disks in Finder | In Files' sidebar | Missing | Helper |
 | "Open on Mac" / "Show in Finder" inside Windows | "Open in Linux" / "Show in Files" | Works: Explorer's menu (under "Show more options" on Windows 11); a Windows-only file is copied over first. Programs and scripts are never opened | |
 | Mac apps listed in Windows' Start menu and "Open With" | Linux apps there | Missing | Helper |
-| Links and mail open on the side you choose | The same | Works once "Linux browser (WingOS)" is chosen in Windows' Settings, Default apps (Windows lets only you choose). Web and mail links only | |
+| Links and mail open on the side you choose | The same | Works: Links Open in Linux (on by default) sends every start of Edge to Linux, so Outlook's and Teams' links too; Edge stays closed meanwhile. Mail links once "Linux browser (WingOS)" is chosen in Windows' Default apps. Needs an administrator account in Windows | |
 
 ## Living together
 

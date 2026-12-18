@@ -27,13 +27,13 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "14";
+constexpr char version[] = "16";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
-enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14 };
+enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -120,6 +120,7 @@ bool sendNow(uint8_t type, const std::string &payload)
 DWORD WINAPI watchThread(void *arg);
 DWORD WINAPI dropThread(void *arg);
 DWORD WINAPI foldersThread(void *arg);
+void sendLinksToLinux(bool on);
 // The drag-out thread and what it is told (see "drags out").
 DWORD dragOutThread = 0;
 constexpr UINT probeMessage = WM_APP + 2;
@@ -129,6 +130,10 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
 {
     if (type == DropFiles && payload.size() > 8 && payload.size() < 1024 * 1024) {
         CloseHandle(CreateThread(nullptr, 0, dropThread, new std::string(payload), 0, nullptr));
+        return;
+    }
+    if (type == Links && (payload == "on" || payload == "off")) {
+        sendLinksToLinux(payload == "on");
         return;
     }
     if (type == Folders && !payload.empty() && payload.size() < 64 * 1024) {
@@ -962,7 +967,8 @@ bool moveContents(const std::wstring &from, const std::wstring &to)
     if (find != INVALID_HANDLE_VALUE) {
         do {
             const std::wstring name = entry.cFileName;
-            if (name != L"." && name != L".." && lower(name) != L"desktop.ini") {
+            // Not Windows' hidden links (Documents\\My Music and the like): they can't move.
+            if (name != L"." && name != L".." && lower(name) != L"desktop.ini" && !(entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
                 list += from + L"\\" + name + L'\0';
             }
         } while (FindNextFileW(find, &entry));
@@ -1134,8 +1140,90 @@ void registerShell(const std::wstring &exe)
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }
 
+// Every start of Edge goes to this program instead (Windows' Image File
+// Execution Options), which hands its link or file to Linux: Outlook, Teams
+// and the rest open links in Edge whatever the default browser is.
+constexpr wchar_t edgeKey[] = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\msedge.exe";
+
+std::wstring installFolder();
+
+void sendLinksToLinux(bool on)
+{
+    HKEY key = nullptr;
+    LSTATUS r;
+    if (on) {
+        const std::wstring command = L"\"" + installFolder() + L"\\lsw-bridge.exe\" --edge";
+        r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, edgeKey, 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key, nullptr);
+        if (r == ERROR_SUCCESS) {
+            r = RegSetValueExW(key, L"Debugger", 0, REG_SZ, reinterpret_cast<const BYTE *>(command.c_str()),
+                               DWORD((command.size() + 1) * sizeof(wchar_t)));
+            RegCloseKey(key);
+        }
+    } else {
+        r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, edgeKey, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
+        if (r == ERROR_SUCCESS) {
+            r = RegDeleteValueW(key, L"Debugger");
+            RegCloseKey(key);
+        }
+        if (r == ERROR_FILE_NOT_FOUND) {
+            r = ERROR_SUCCESS;
+        }
+    }
+    const std::string report = r == ERROR_SUCCESS ? (on ? "links: Edge's links open in Linux" : "links: Edge is back")
+                               : r == ERROR_ACCESS_DENIED ? "links: Windows needs an administrator for that; nothing changed"
+                                                          : "links: couldn't change Windows, error " + std::to_string(r);
+    say(report.c_str());
+    sendNow(FoldersDone, report);
+}
+
+std::wstring percentDecoded(const std::wstring &s)
+{
+    std::string bytes;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == L'%' && i + 2 < s.size() && iswxdigit(s[i + 1]) && iswxdigit(s[i + 2])) {
+            bytes += char(std::stoi(utf8(s.substr(i + 1, 2)), nullptr, 16));
+            i += 2;
+        } else {
+            bytes += utf8(std::wstring(1, s[i]));
+        }
+    }
+    return wide(bytes);
+}
+
+// Started by Windows in place of Edge: argv is Edge's own command line.
+int asEdge(int argc, wchar_t **argv)
+{
+    for (int i = 3; i < argc; ++i) {
+        std::wstring a = argv[i];
+        if (a.rfind(L"--", 0) == 0) {
+            continue;
+        }
+        if (lower(a).rfind(L"microsoft-edge:", 0) == 0) {
+            a = a.substr(15);
+            if (!a.empty() && a[0] == L'?') {  // microsoft-edge:?launchContext1=...&url=https%3A...
+                const size_t at = lower(a).find(L"url=");
+                a = at == std::wstring::npos ? L"" : percentDecoded(a.substr(at + 4, a.find(L'&', at) - at - 4));
+            }
+        }
+        const std::wstring l = lower(a);
+        if (l.rfind(L"http://", 0) == 0 || l.rfind(L"https://", 0) == 0) {
+            return askHelper(OpenLinuxLink, a.c_str());
+        }
+        if (l.rfind(L"file:///", 0) == 0) {
+            a = percentDecoded(a.substr(8));
+            std::replace(a.begin(), a.end(), L'/', L'\\');
+        }
+        const DWORD attributes = GetFileAttributesW(a.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            return askHelper(OpenLinuxFile, a.c_str());
+        }
+    }
+    return 0;  // Edge on its own, or its background start: nothing to open.
+}
+
 void unregisterShell()
 {
+    sendLinksToLinux(false);
     for (const wchar_t *key : menuKeys) {
         RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(classes) + key).c_str());
     }
@@ -1339,6 +1427,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         }
         if (wcscmp(argv[1], L"--open-url") == 0) {
             return askHelper(OpenLinuxLink, argv[2]);
+        }
+        if (wcscmp(argv[1], L"--edge") == 0) {
+            return asEdge(argc, argv);
         }
     }
     // One per session.

@@ -90,6 +90,8 @@ struct Options {
     QString outDir;
     // For lsw-bridge: Windows' folders to become Linux's, or "off".
     QString sameFolders;
+    // For lsw-bridge: "on" or "off", links in Windows open in Linux.
+    QString links;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -110,6 +112,8 @@ Options parse(int argc, char **argv)
             o.bridgeSetup = QString::fromUtf8(argv[++i]);
         } else if (a == "--drop-dir" && i + 1 < argc) {
             o.dropDir = QString::fromUtf8(argv[++i]);
+        } else if (a == "--links" && i + 1 < argc) {
+            o.links = QString::fromUtf8(argv[++i]);
         } else if (a == "--same-folders" && i + 1 < argc) {
             o.sameFolders = QString::fromUtf8(argv[++i]);
         } else if (a == "--out-dir" && i + 1 < argc) {
@@ -381,9 +385,19 @@ int main(int argc, char **argv)
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
             helperRunning = payload.toInt();
-            if (helperRunning >= 13 && !options.sameFolders.isEmpty()) {
-                client.bridge().send(bridgeproto::Folders, options.sameFolders.toUtf8());
-            }
+            // A little later: right after an upgrade the old helper may still
+            // hold the channel and swallow what is sent now.
+            QTimer::singleShot(2000, &app, [&, version = helperRunning] {
+                if (version != helperRunning) {
+                    return;  // Another helper said hello since; it gets its own.
+                }
+                if (version >= 15 && (options.links == "on" || options.links == "off")) {
+                    client.bridge().send(bridgeproto::Links, options.links.toUtf8());
+                }
+                if (version >= 13 && !options.sameFolders.isEmpty()) {
+                    client.bridge().send(bridgeproto::Folders, options.sameFolders.toUtf8());
+                }
+            });
             bridgeWait.stop();
             if (payload.toInt() < bridgeproto::helperVersion && options.bridgeSetup == QLatin1String("install")) {
                 installBridge();
@@ -426,7 +440,7 @@ int main(int argc, char **argv)
             QProcess::startDetached(options.lsw, {QStringLiteral("open-from-windows"), options.machine, QLatin1String(kinds[quint8(payload[0])]),
                                                   QString::fromUtf8(payload.mid(1))});
         } else if (type == bridgeproto::FoldersDone) {
-            qInfo("lsw-client: Windows' folders: %s", payload.left(500).constData());
+            qInfo("lsw-client: lsw-bridge: %s", payload.left(500).constData());
         } else if (type == bridgeproto::DragCopied && payload.size() == 5) {
             if (bridgeproto::u32At(payload) == dragOut.number) {
                 dragOut.copied = payload[4] ? 1 : 0;

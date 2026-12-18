@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 14;
+inline constexpr int helperVersion = 16;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -70,6 +70,9 @@ enum Type : quint8 {
     // a file, 1 show it in Files, 2 open a link), then the Windows path
     // (\\tsclient\...) or the link, UTF-8. lsw decides what it may open.
     OpenInLinux = 14,
+    // Client to helper: "on" sends every start of Edge (so every link, the
+    // default browser's or Edge's own) to Linux; "off" gives Edge back.
+    Links = 15,
 };
 
 inline quint32 u32At(const QByteArray &b, qsizetype at = 0)

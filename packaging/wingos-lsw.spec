@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        12%{?dist}
+Release:        13%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -67,6 +67,10 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-13
+- Links Open in Linux (on by default): every link in Windows, Outlook's and Edge's too, opens in Linux
+- Same Folders: Documents moves over now (Windows' hidden links in it stopped the move)
+- Settings reach the helper after it upgrades itself
 * Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-12
 - Open in Linux refuses Office files with macros; mail addresses from Windows are checked after decoding
 * Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-11

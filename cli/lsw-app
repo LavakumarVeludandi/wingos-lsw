@@ -220,6 +220,8 @@ class MachinePage(Adw.NavigationPage):
 
         behaviour = Adw.PreferencesGroup(title="This Machine")
         switches = [("bridge", "Windows Helper", "Installs lsw-bridge in Windows: formatted copy and paste, new apps in the app grid"),
+                    ("links_in_linux", "Links Open in Linux",
+                     "Every link clicked in Windows, Outlook's and Edge's too, opens in your Linux browser; Edge itself stays closed"),
                     ("same_folders", "Same Folders as Linux",
                      "Windows' Documents, Pictures, Music and Videos become yours here; what is in them moves over")]
         if m["kind"] != "remote":
