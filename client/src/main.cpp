@@ -41,6 +41,7 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QGuiApplication>
+#include <QStyleHints>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -92,6 +93,8 @@ struct Options {
     QString sameFolders;
     // For lsw-bridge: "on" or "off", links in Windows open in Linux.
     QString links;
+    // Windows' light or dark mode follows GNOME's.
+    bool followTheme = false;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -112,6 +115,8 @@ Options parse(int argc, char **argv)
             o.bridgeSetup = QString::fromUtf8(argv[++i]);
         } else if (a == "--drop-dir" && i + 1 < argc) {
             o.dropDir = QString::fromUtf8(argv[++i]);
+        } else if (a == "--follow-theme") {
+            o.followTheme = true;
         } else if (a == "--links" && i + 1 < argc) {
             o.links = QString::fromUtf8(argv[++i]);
         } else if (a == "--same-folders" && i + 1 < argc) {
@@ -381,6 +386,24 @@ int main(int argc, char **argv)
         QElapsedTimer asked;
     } dragOut;
     quint32 dropWindow = 0;
+    const auto sendTheme = [&] {
+        const bool dark = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+        client.bridge().send(bridgeproto::Theme, dark ? "dark" : "light");
+    };
+    if (options.followTheme) {
+        QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &app, [&] {
+            if (helperRunning >= 20) {
+                sendTheme();
+            }
+        });
+    }
+    // A frozen app, or one whose window closed here without Windows closing
+    // it: its program is ended.
+    QObject::connect(&rail, &Rail::closeStalled, &app, [&](quint32, quint32 pid, const QString &) {
+        if (helperRunning >= 20 && pid) {
+            client.bridge().send(bridgeproto::ForceQuit, bridgeproto::u32(pid));
+        }
+    });
     QObject::connect(&client, &Client::bridgeMessage, &app, [&](quint8 type, const QByteArray &payload) {
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
@@ -390,6 +413,9 @@ int main(int argc, char **argv)
             QTimer::singleShot(2000, &app, [&, version = helperRunning] {
                 if (version != helperRunning) {
                     return;  // Another helper said hello since; it gets its own.
+                }
+                if (version >= 20 && options.followTheme) {
+                    sendTheme();
                 }
                 if (version >= 15 && (options.links == "on" || options.links == "off")) {
                     client.bridge().send(bridgeproto::Links, options.links.toUtf8());
@@ -439,6 +465,11 @@ int main(int argc, char **argv)
             static const char *const kinds[] = {"open", "show", "link"};
             QProcess::startDetached(options.lsw, {QStringLiteral("open-from-windows"), options.machine, QLatin1String(kinds[quint8(payload[0])]),
                                                   QString::fromUtf8(payload.mid(1))});
+        } else if (type == bridgeproto::Attention && payload.size() == 4) {
+            if (RailWindow *w = rail.window(bridgeproto::u32At(payload, 0))) {
+                qInfo("lsw-client: a window wants attention");
+                w->alert(0);  // GNOME: "… is ready".
+            }
         } else if (type == bridgeproto::FoldersDone) {
             qInfo("lsw-client: lsw-bridge: %s", payload.left(500).constData());
         } else if (type == bridgeproto::DragCopied && payload.size() == 5) {

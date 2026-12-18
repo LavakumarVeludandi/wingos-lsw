@@ -43,6 +43,9 @@ public Q_SLOTS:
     bool Launch(const QString &program, const QString &arguments, const QString &workingDir);
     // Ends the session.
     void Disconnect();
+    // Ends an app's programs in Windows (the dash's Force Quit); false when
+    // it has no window open.
+    bool ForceQuit(const QString &appId);
     // {"connected": bool, "windows": [{"id": n, "app": s, "visible": b}]};
     // parked windows have "parked": true and no app.
     QString Status();

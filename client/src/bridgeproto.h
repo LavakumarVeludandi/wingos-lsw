@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 18;
+inline constexpr int helperVersion = 22;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -73,6 +73,14 @@ enum Type : quint8 {
     // Client to helper: "on" sends every start of Edge (so every link, the
     // default browser's or Edge's own) to Linux; "off" gives Edge back.
     Links = 15,
+    // Helper to client: a window (u32 id) wants attention; Windows would
+    // flash its taskbar button.
+    Attention = 16,
+    // Client to helper: end the program with this process id (u32), frozen
+    // or not closing; only one of the session's own.
+    ForceQuit = 17,
+    // Client to helper: "dark" or "light", as GNOME is.
+    Theme = 18,
 };
 
 inline quint32 u32At(const QByteArray &b, qsizetype at = 0)

@@ -1726,6 +1726,19 @@ void Rail::closeUnanswered(quint32 id, bool end)
     Q_EMIT closeStalled(id, it->pid, m_processes.value(id));
 }
 
+bool Rail::forceQuit(const QString &appId)
+{
+    QSet<quint32> pids;
+    for (auto it = m_apps.cbegin(); it != m_apps.cend(); ++it) {
+        if (it.value() == appId && m_pids.value(it.key()) && !pids.contains(m_pids.value(it.key()))) {
+            pids.insert(m_pids.value(it.key()));
+            log(it.key(), QStringLiteral("force quit asked for"));
+            Q_EMIT closeStalled(it.key(), m_pids.value(it.key()), m_processes.value(it.key()));
+        }
+    }
+    return !pids.isEmpty();
+}
+
 void Rail::dropFiles(RailWindow *window, const QList<QUrl> &urls, bool dryRun, QPoint at)
 {
     const quint32 id = window->remoteId();

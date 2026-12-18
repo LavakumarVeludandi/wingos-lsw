@@ -106,6 +106,18 @@ void startSelfTest(Rail *rail, Client *client)
             });
         });
     }
+    // LSW_TEST_FORCEQUIT=ms: that long after that window shows, end its program.
+    if (const int after = qEnvironmentVariableIntValue("LSW_TEST_FORCEQUIT"); !target.isEmpty() && after > 0) {
+        QObject::connect(rail, &Rail::windowShown, rail, [=](quint32 id) {
+            QTimer::singleShot(after, rail, [=] {
+                RailWindow *w = rail->window(id);
+                if (w && w->title().contains(target, Qt::CaseInsensitive)) {
+                    qInfo("lsw-client: test: force quit, process %u", rail->pidOf(id));
+                    Q_EMIT rail->closeStalled(id, rail->pidOf(id), QString());
+                }
+            });
+        });
+    }
     const QString dump = qEnvironmentVariable("LSW_TEST_DUMP");
     const int quit = qEnvironmentVariableIntValue("LSW_TEST_QUIT");
     if (text.isEmpty() && click.isEmpty() && dump.isEmpty()) {

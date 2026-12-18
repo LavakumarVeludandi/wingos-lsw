@@ -16,8 +16,8 @@ The rest can be done from the Linux side over RDP.
 | Opening an app starts or resumes Windows first | The same | Starts it; no resume | |
 | Windows tray icons in the Mac menu bar | Top bar | Works, with their menus and messages; not yet seen on a real desktop | |
 | Windows Start menu from the menu bar icon | Top bar icon listing the apps | Works while connected | |
-| Dock icon bounces when an app wants attention | "Window is ready" / urgent mark | Missing | Helper |
-| Force quit a frozen app | From the dash menu | Missing | Helper |
+| Dock icon bounces when an app wants attention | "Window is ready" / urgent mark | Works: a window Windows flashes is marked in GNOME ("… is ready") | |
+| Force quit a frozen app | From the dash menu | Works: Force Quit in each app's dash menu; a window that closed here but not in Windows has its program ended too | |
 | Move windows between Spaces | Workspaces | Expected to work, not tested | |
 | Full-screen apps go full screen | The same | Not tested | |
 
@@ -50,12 +50,12 @@ The rest can be done from the Linux side over RDP.
 | Sound | The same | On by default; Windows sees the device (not listened to yet) | |
 | Microphone, webcam, Mac printers in Windows | The same | Microphone (off by default) and printers work; webcam missing | |
 | Pause Windows when no app is open; start it at login | The same | Pause works (a switch, off by default; waits for WinApps connections too); Start at Login is a switch too | |
-| Clock kept in step | Time zone and clock | Missing | |
+| Clock kept in step | Time zone and clock | Works: Windows shows Linux's time zone (from the connection after the helper first runs); the clock is the computer's own | |
 | One switch to isolate Windows from the Mac | Per machine | Missing | |
 
 Not in the guide pages read, but part of feeling native: Windows notifications
 in GNOME (messages from tray icons work; the newer kind needs the helper), and
-dark mode following GNOME (needs the helper).
+dark mode following GNOME (works: Light or Dark as Linux, on by default).
 
 ## What lsw does that Parallels does not aim at
 

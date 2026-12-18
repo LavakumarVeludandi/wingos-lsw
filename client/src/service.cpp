@@ -64,6 +64,11 @@ bool Service::Cancel(uint token)
     return m_rail->cancel(token, QStringLiteral("cancelled"));
 }
 
+bool Service::ForceQuit(const QString &appId)
+{
+    return m_rail->forceQuit(appId);
+}
+
 void Service::SetWindowApp(qulonglong windowId, const QString &appId)
 {
     m_rail->setWindowApp(quint32(windowId), appId);

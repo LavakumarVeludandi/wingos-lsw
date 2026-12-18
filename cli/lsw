@@ -34,7 +34,7 @@ ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
 AUTOSTART = CONFIG_HOME / "autostart" / "org.wingos.lsw.autostart.desktop"
 APP_FOLDER = "lsw-windows"
-SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux")
+SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 # Pause when idle: the client disconnects after this long with no window on
@@ -536,7 +536,7 @@ def setting(m, key):
     # Printers and sound are no secret from a machine on this computer; a
     # remote PC gets them only when asked.
     return {"sound": True, "printers": m.get("kind") != "remote", "bridge": m.get("kind") != "remote",
-            "links_in_linux": m.get("kind") != "remote"}.get(key, False)
+            "links_in_linux": m.get("kind") != "remote", "follow_theme": m.get("kind") != "remote"}.get(key, False)
 
 
 def shared_folders(m):
@@ -725,7 +725,7 @@ def bridge_setup(name, m):
     # on; "off" points them back.
     folders = "\n".join(same_folders(m)) if setting(m, "same_folders") else ("off" if m.get("same_folders") is False else "")
     # Every link in Windows, Edge's included, opens in Linux.
-    links = ["--links", "on" if setting(m, "links_in_linux") else "off"]
+    links = ["--links", "on" if setting(m, "links_in_linux") else "off"] + (["--follow-theme"] if setting(m, "follow_theme") else [])
     return (["--bridge-setup", "install", "--drop-dir", str(drop), "--out-dir", str(out)] + links
             + (["--same-folders", folders] if folders else []),
             [f"/drive:lsw-setup,{folder}", f"/drive:lsw-drop,{drop}", f"/drive:lsw-out,{out}"])
@@ -805,6 +805,9 @@ def add_shortcut(machine_name, m, app, refresh=True):
              f"StartupWMClass={window_app_id(machine_name, app)}", "Categories=Utility;X-Windows;", "Keywords=Windows;", f"X-LSW-Machine={machine_name}"]
     if app.get("mime"):
         lines.append("MimeType=" + ";".join(app["mime"]) + ";")
+    # The dash's menu: end the app in Windows when it is frozen.
+    lines += ["Actions=force-quit;", "", "[Desktop Action force-quit]", "Name=Force Quit",
+              "Exec=" + " ".join(desktop_quote(x) for x in (lsw, "force-quit", "-m", machine_name, "--app", app["id"]))]
     shortcut_path(machine_name, app).write_text("\n".join(lines) + "\n")
     if refresh:
         refresh_applications()
@@ -899,6 +902,11 @@ def cmd_sync_apps(a):
     save(data)
     for app in added:
         add_shortcut(name, m, app, refresh=False)
+    # Entries from before Force Quit get it.
+    for app in m.get("apps", []):
+        path = shortcut_path(name, app)
+        if path.exists() and "[Desktop Action force-quit]" not in path.read_text():
+            add_shortcut(name, m, app, refresh=False)
     for app in removed:
         remove_shortcut(name, app, refresh=False)
     if added or removed:
@@ -1065,6 +1073,8 @@ def lent(m):
         parts.append("same folders as Linux")
     if setting(m, "links_in_linux"):
         parts.append("links open in Linux")
+    if setting(m, "follow_theme"):
+        parts.append("light or dark as Linux")
     folders = shared_folders(m)
     parts.append(("folders: " + ", ".join(sorted(folders))) if folders else "no folders")
     return "; ".join(parts)
@@ -1081,7 +1091,8 @@ def cmd_set(a):
     changes = {k: v == "on" for k, v in (("sound", a.sound), ("microphone", a.microphone), ("printers", a.printers),
                                          ("share_home", a.share_home), ("pause_idle", a.pause_idle),
                                          ("bridge", a.bridge), ("start_at_login", a.start_at_login),
-                                         ("same_folders", a.same_folders), ("links_in_linux", a.links_in_linux)) if v}
+                                         ("same_folders", a.same_folders), ("links_in_linux", a.links_in_linux),
+                                         ("follow_theme", a.follow_theme)) if v}
     if not changes:
         print(f"{name}: {lent(m)}")
         return
@@ -1241,6 +1252,14 @@ def cmd_apps(a):
         print(f"{mark} {app['id']:<28} {app['name']:<36} {app['program']}")
 
 
+def cmd_force_quit(a):
+    data = load()
+    name, m = machine(data, a.machine)
+    app = find_app(m, a.app)
+    if connected_machine() != name or gdbus("ForceQuit", gvariant_string(window_app_id(name, app))) != "(true,)":
+        raise Failure(f"{app['name']} has no window open.")
+
+
 def cmd_shortcut(a):
     data = load()
     name, m = machine(data, a.machine)
@@ -1295,7 +1314,7 @@ def main(argv=None):
         s.set_defaults(func=f)
     s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
     s.add_argument("machine", nargs="?")
-    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login", "same-folders", "links-in-linux"):
+    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login", "same-folders", "links-in-linux", "follow-theme"):
         s.add_argument(f"--{opt}", choices=("on", "off"))
     s.set_defaults(func=cmd_set)
     s = sub.add_parser("share", help="show a folder to a machine as \\\\tsclient\\NAME")
@@ -1311,6 +1330,10 @@ def main(argv=None):
     s.add_argument("machine")
     s.set_defaults(func=cmd_sync_apps)
     sub.add_parser("autostart").set_defaults(func=cmd_autostart)  # at login
+    s = sub.add_parser("force-quit", help="end a frozen Windows app")
+    s.add_argument("-m", "--machine")
+    s.add_argument("--app", required=True)
+    s.set_defaults(func=cmd_force_quit)
     s = sub.add_parser("open-from-windows")  # lsw-client, for lsw-bridge
     s.add_argument("machine")
     s.add_argument("kind", choices=("open", "show", "link"))

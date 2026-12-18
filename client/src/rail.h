@@ -94,6 +94,10 @@ public:
     // the desktop until Windows restores them (restore() asks it to).
     QList<quint32> parkedIds() const { return m_parked.values(); }
     bool restore(quint32 id);
+    // Ends the programs of an app's windows in Windows (closeStalled for
+    // each); false when it has none open.
+    bool forceQuit(const QString &appId);
+    quint32 pidOf(quint32 id) const { return m_pids.value(id); }
     const QCursor &cursor() const { return m_cursor; }
 
     // Each app's last place on screen, kept between sessions.

@@ -27,13 +27,14 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "18";
+constexpr char version[] = "22";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
-enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15 };
+enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
+                   Attention = 16, ForceQuit = 17, Theme = 18 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -121,6 +122,8 @@ DWORD WINAPI watchThread(void *arg);
 DWORD WINAPI dropThread(void *arg);
 DWORD WINAPI foldersThread(void *arg);
 void sendLinksToLinux(bool on);
+void forceQuit(uint32_t pid);
+void setTheme(bool dark);
 // The drag-out thread and what it is told (see "drags out").
 DWORD dragOutThread = 0;
 constexpr UINT probeMessage = WM_APP + 2;
@@ -130,6 +133,16 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
 {
     if (type == DropFiles && payload.size() > 8 && payload.size() < 1024 * 1024) {
         CloseHandle(CreateThread(nullptr, 0, dropThread, new std::string(payload), 0, nullptr));
+        return;
+    }
+    if (type == ForceQuit && payload.size() == 4) {
+        uint32_t pid = 0;
+        std::memcpy(&pid, payload.data(), 4);
+        forceQuit(pid);
+        return;
+    }
+    if (type == Theme && (payload == "dark" || payload == "light")) {
+        setTheme(payload == "dark");
         return;
     }
     if (type == Links && (payload == "on" || payload == "off")) {
@@ -1044,6 +1057,102 @@ DWORD WINAPI foldersThread(void *arg)
     return 0;
 }
 
+// ---------------------------------------------------------------- living together
+
+// Ends a frozen program: only one of this user in this session, never
+// Windows' own (they run in session 0 or as another user).
+// In the helper's log and Linux's.
+void tell(const char *what)
+{
+    say(what);
+    sendNow(FoldersDone, what);
+}
+
+void forceQuit(uint32_t pid)
+{
+    DWORD session = 0, mine = 0;
+    if (pid == 0 || pid == GetCurrentProcessId() || !ProcessIdToSessionId(pid, &session) || !ProcessIdToSessionId(GetCurrentProcessId(), &mine)
+        || session != mine) {
+        tell("force quit: not a program of this session");
+        return;
+    }
+    HANDLE process = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) {
+        tell(("force quit: can't open it, error " + std::to_string(GetLastError())).c_str());
+        return;
+    }
+    wchar_t image[MAX_PATH];
+    DWORD size = MAX_PATH;
+    const bool named = QueryFullProcessImageNameW(process, 0, image, &size);
+    const std::wstring name = named ? lower(image) : L"";
+    // Ending these would end the session, not an app.
+    for (const wchar_t *keep : {L"\\explorer.exe", L"\\rdpshell.exe", L"\\rdpinit.exe", L"\\dwm.exe", L"\\csrss.exe", L"\\winlogon.exe"}) {
+        if (name.size() > wcslen(keep) && name.compare(name.size() - wcslen(keep), std::wstring::npos, keep) == 0) {
+            tell("force quit: a part of Windows, left running");
+            CloseHandle(process);
+            return;
+        }
+    }
+    tell(TerminateProcess(process, 1) ? "force quit: ended" : "force quit: Windows refused");
+    CloseHandle(process);
+}
+
+// Light or dark, as GNOME is: apps and Windows' own parts.
+void setTheme(bool dark)
+{
+    const DWORD light = dark ? 0 : 1;
+    const wchar_t *key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    for (const wchar_t *name : {L"AppsUseLightTheme", L"SystemUsesLightTheme"}) {
+        RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_DWORD, &light, sizeof(light));
+    }
+    DWORD_PTR result = 0;
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"ImmersiveColorSet"), SMTO_ABORTIFHUNG, 2000, &result);
+    say(dark ? "theme: dark" : "theme: light");
+}
+
+// The session shows Linux's time zone, which the RDP client sends: Windows
+// uses it once this policy is set (from the next connection on).
+void useClientTimeZone()
+{
+    const DWORD on = 1;
+    const LSTATUS r = RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services",
+                                      L"fEnableTimeZoneRedirection", REG_DWORD, &on, sizeof(on));
+    if (r != ERROR_SUCCESS) {
+        say("time zone: Windows needs an administrator for that, error ", std::to_string(r).c_str());
+    }
+}
+
+// Windows flashes a taskbar button when an app wants attention; there is no
+// taskbar here, so Linux is told instead. Shell messages need a top-level
+// window (never shown).
+UINT shellHookMessage = 0;
+
+LRESULT CALLBACK shellListen(HWND window, UINT message, WPARAM w, LPARAM l)
+{
+    if (message == shellHookMessage && w == HSHELL_FLASH) {  // 0x8006: HSHELL_REDRAW with the flash bit.
+        say("a window wants attention");
+        const uint32_t id = uint32_t(reinterpret_cast<uintptr_t>(reinterpret_cast<HWND>(l)));
+        sendNow(Attention, std::string(reinterpret_cast<const char *>(&id), 4));
+        return 0;
+    }
+    return DefWindowProcW(window, message, w, l);
+}
+
+void watchAttention()
+{
+    WNDCLASSW kind{};
+    kind.lpfnWndProc = shellListen;
+    kind.lpszClassName = L"lsw-bridge-shell";
+    RegisterClassW(&kind);
+    HWND window = CreateWindowExW(WS_EX_TOOLWINDOW, kind.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    shellHookMessage = RegisterWindowMessageW(L"SHELLHOOK");
+    if (!window || !RegisterShellHookWindow(window)) {
+        say("can't watch for apps wanting attention");
+    } else {
+        say("watching for apps wanting attention");
+    }
+}
+
 // ---------------------------------------------------------------- open in Linux
 
 enum OpenKind : uint8_t { OpenLinuxFile = 0, ShowLinuxFile = 1, OpenLinuxLink = 2 };
@@ -1506,6 +1615,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     if (!listener || !AddClipboardFormatListener(listener)) {
         say("could not watch the clipboard");
     }
+    watchAttention();
+    useClientTimeZone();
     connectedEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CloseHandle(CreateThread(nullptr, 0, channelThread, nullptr, 0, nullptr));
     CloseHandle(CreateThread(nullptr, 0, appsThread, nullptr, 0, nullptr));
