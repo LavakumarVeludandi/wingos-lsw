@@ -248,3 +248,30 @@ class Isolated(unittest.TestCase):
     def test_nothing_shared(self):
         m = {"isolated": True, "share_home": True, "folders": [{"name": "w", "path": "/tmp"}], "printers": True, "microphone": True}
         self.assertEqual(lsw.device_args(m), ["/sound", "-clipboard"])
+
+
+class LinuxApps(unittest.TestCase):
+    def test_list_and_open_with(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            apps = Path(d) / "applications"
+            apps.mkdir()
+            (apps / "viewer.desktop").write_text("[Desktop Entry]\nType=Application\nName=Viewer\nExec=viewer %f\nMimeType=application/pdf;\n")
+            (apps / "term.desktop").write_text("[Desktop Entry]\nType=Application\nName=Term tool\nExec=tool\nTerminal=true\n")
+            (apps / "hidden.desktop").write_text("[Desktop Entry]\nType=Application\nName=H\nExec=h\nNoDisplay=true\n")
+            (apps / "lsw-pc-word.desktop").write_text("[Desktop Entry]\nType=Application\nName=Word\nExec=w\n")
+            old = (lsw.DATA, os.environ.get("XDG_DATA_DIRS"))
+            lsw.DATA = Path(d)
+            os.environ["XDG_DATA_DIRS"] = str(Path(d) / "none")
+            try:
+                found = lsw.linux_apps()
+                self.assertEqual([a["id"] for a in found], ["viewer"])
+                self.assertEqual(found[0]["types"], ["application/pdf"])
+                with self.assertRaises(lsw.Failure):
+                    lsw.open_from_windows("pc", {"linux_apps": True}, "app", "term")
+            finally:
+                lsw.DATA = old[0]
+                if old[1] is None:
+                    os.environ.pop("XDG_DATA_DIRS", None)
+                else:
+                    os.environ["XDG_DATA_DIRS"] = old[1]

@@ -671,15 +671,20 @@ def open_from_windows(name, m, kind, target):
         # A Linux app from Windows' Start menu or "Open with": only one of
         # those Linux lists, and a file only as Open in Linux would take it.
         app_id, _, file = target.partition("\n")
-        if not setting(m, "linux_apps") or app_id not in {x["id"] for x in linux_apps()}:
+        app = next((x for x in linux_apps() if x["id"] == app_id), None) if setting(m, "linux_apps") else None
+        if app is None:
             raise Failure("Not a Linux app Windows was given.")
         args = ["gtk-launch", app_id]
         if kind == "with":
             path = linux_path_of(file, name, m)
             r = subprocess.run(["xdg-mime", "query", "filetype", str(path)], text=True, capture_output=True)
-            if not may_open(path, r.stdout.strip()):
+            mime = r.stdout.strip()
+            if not may_open(path, mime):
                 notify("Not opened in Linux", f"{path.name} is a program or script; Windows can't have Linux run it.")
                 raise Failure(f"{path.name} is a program or script: not opened.")
+            # Only a type the app itself says it opens, as Linux sees the file.
+            if mime not in app["types"]:
+                raise Failure(f"{app['name']} doesn't open {mime or 'that'} files.")
             args.append(str(path))
         subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
@@ -753,18 +758,21 @@ def linux_apps():
                 continue
             seen.add(app_id)
             e = desktop_entry(path)
+            # Not terminal programs: Windows may start what it is given.
             if (e.get("Type") != "Application" or e.get("NoDisplay") == "true" or e.get("Hidden") == "true" or not e.get("Exec")
+                    or e.get("Terminal") == "true"
                     or not e.get("Name") or app_id.startswith(("lsw-", "org.wingos.")) or not re.fullmatch(r"[\w.+-]{1,200}", app_id)):
                 continue
             only = set(filter(None, e.get("OnlyShowIn", "").split(";")))
             if (only and not only & desktops) or set(filter(None, e.get("NotShowIn", "").split(";"))) & desktops:
                 continue
             exts = []
-            if e.get("MimeType"):
+            types = [t for t in e.get("MimeType", "").split(";") if t]
+            if types:
                 by_type = extensions_by_type() if by_type is None else by_type
-                for t in filter(None, e["MimeType"].split(";")):
+                for t in types:
                     exts += [x for x in by_type.get(t, []) if x not in exts]
-            apps.append({"id": app_id, "name": e["Name"][:100], "icon": e.get("Icon", ""), "exts": exts[:60]})
+            apps.append({"id": app_id, "name": e["Name"][:100], "icon": e.get("Icon", ""), "exts": exts[:60], "types": types})
     return sorted(apps, key=lambda a: a["name"].lower())[:400]
 
 
