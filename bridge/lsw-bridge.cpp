@@ -27,13 +27,13 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "13";
+constexpr char version[] = "14";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
-enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13 };
+enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -273,8 +273,25 @@ void addPending()
     }
 }
 
+DWORD WINAPI openThread(void *arg);
+
 LRESULT CALLBACK listen(HWND window, UINT message, WPARAM w, LPARAM l)
 {
+    // "Open in Linux", "Show in Linux Files" or a link, from a copy of this
+    // program started by Explorer's menu or as the browser: kind, then path.
+    if (message == WM_COPYDATA) {
+        const auto *data = reinterpret_cast<const COPYDATASTRUCT *>(l);
+        if (data && data->dwData <= 2 && data->cbData > 0 && data->cbData < 64 * 1024 && data->cbData % 2 == 0) {
+            auto *job = new std::pair<uint8_t, std::wstring>(uint8_t(data->dwData),
+                                                             std::wstring(static_cast<const wchar_t *>(data->lpData), data->cbData / 2));
+            while (!job->second.empty() && job->second.back() == L'\0') {
+                job->second.pop_back();
+            }
+            CloseHandle(CreateThread(nullptr, 0, openThread, job, 0, nullptr));
+            return TRUE;
+        }
+        return FALSE;
+    }
     if (message == WM_CLIPBOARDUPDATE) {
         if (GetClipboardSequenceNumber() == ownSequence) {
             return 0;
@@ -1021,6 +1038,113 @@ DWORD WINAPI foldersThread(void *arg)
     return 0;
 }
 
+// ---------------------------------------------------------------- open in Linux
+
+enum OpenKind : uint8_t { OpenLinuxFile = 0, ShowLinuxFile = 1, OpenLinuxLink = 2 };
+
+// A Windows file Linux can't see is copied to \\tsclient\lsw-out first;
+// one in a shared folder goes as it is. Linux works out where it is.
+DWORD WINAPI openThread(void *arg)
+{
+    auto *job = static_cast<std::pair<uint8_t, std::wstring> *>(arg);
+    std::wstring path = job->second;
+    const bool shared = lower(path).rfind(L"\\\\tsclient\\", 0) == 0;
+    if (job->first == OpenLinuxFile && !shared) {
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        const wchar_t *slash = std::wcsrchr(path.c_str(), L'\\');
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) || !slash) {
+            say("only files in Windows can be opened in Linux");
+            delete job;
+            return 0;
+        }
+        const std::wstring folder = outFolder(GetTickCount());
+        CreateDirectoryW(folder.c_str(), nullptr);
+        const std::wstring copy = folder + slash;
+        if (!CopyFileW(path.c_str(), copy.c_str(), FALSE)) {
+            say("couldn't copy the file to Linux, error ", std::to_string(GetLastError()).c_str());
+            delete job;
+            return 0;
+        }
+        path = copy;
+    } else if (job->first == ShowLinuxFile && !shared) {
+        say("only files Linux shares can be shown in its Files");
+        delete job;
+        return 0;
+    }
+    if (!sendNow(OpenInLinux, std::string(1, char(job->first)) + utf8(path))) {
+        say("not connected: nothing opened in Linux");
+    }
+    delete job;
+    return 0;
+}
+
+// Hands a path or link to the helper running in this session.
+int askHelper(OpenKind kind, const wchar_t *what)
+{
+    HWND helper = FindWindowExW(HWND_MESSAGE, nullptr, L"lsw-bridge", nullptr);
+    if (!helper || !what || !*what) {
+        return 1;
+    }
+    COPYDATASTRUCT data{kind, DWORD((wcslen(what) + 1) * sizeof(wchar_t)), const_cast<wchar_t *>(what)};
+    return SendMessageW(helper, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data)) ? 0 : 1;
+}
+
+void setValue(const std::wstring &key, const wchar_t *name, const std::wstring &value)
+{
+    RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, value.c_str(), DWORD((value.size() + 1) * sizeof(wchar_t)));
+}
+
+constexpr wchar_t classes[] = L"Software\\Classes\\";
+const wchar_t *const menuKeys[] = {L"*\\shell\\WingOS.OpenInLinux", L"*\\shell\\WingOS.ShowInLinux", L"Directory\\shell\\WingOS.ShowInLinux"};
+
+// Explorer's menu entries, and this program as a browser Windows can be set
+// to use (Settings, Default apps): links then open in Linux.
+void registerShell(const std::wstring &exe)
+{
+    const std::wstring q = L"\"" + exe + L"\"";
+    // Shown only for what lives in Linux: Windows' own files have nothing to show there.
+    const std::wstring inLinux = L"System.ItemPathDisplay:~<\"\\\\tsclient\\\"";
+    struct Entry {
+        const wchar_t *key, *label, *option;
+        bool linuxOnly;
+    } entries[] = {{menuKeys[0], L"Open in Linux", L"--open-in-linux", false},
+                   {menuKeys[1], L"Show in Linux Files", L"--show-in-linux", true},
+                   {menuKeys[2], L"Show in Linux Files", L"--show-in-linux", true}};
+    for (const Entry &e : entries) {
+        const std::wstring key = std::wstring(classes) + e.key;
+        setValue(key, nullptr, e.label);
+        setValue(key, L"Icon", exe);
+        if (e.linuxOnly) {
+            setValue(key, L"AppliesTo", inLinux);
+        }
+        setValue(key + L"\\command", nullptr, q + L" " + e.option + L" \"%1\"");
+    }
+    const std::wstring url = std::wstring(classes) + L"WingOS.Link";
+    setValue(url, nullptr, L"Link opened in Linux");
+    setValue(url, L"URL Protocol", L"");
+    setValue(url + L"\\DefaultIcon", nullptr, exe);
+    setValue(url + L"\\shell\\open\\command", nullptr, q + L" --open-url \"%1\"");
+    const std::wstring caps = L"Software\\WingOS\\Capabilities";
+    setValue(caps, L"ApplicationName", L"Linux browser (WingOS)");
+    setValue(caps, L"ApplicationDescription", L"Opens links in the browser and mail app of Linux");
+    for (const wchar_t *scheme : {L"http", L"https", L"mailto"}) {
+        setValue(caps + L"\\URLAssociations", scheme, L"WingOS.Link");
+    }
+    setValue(L"Software\\RegisteredApplications", L"WingOS", caps);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
+void unregisterShell()
+{
+    for (const wchar_t *key : menuKeys) {
+        RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(classes) + key).c_str());
+    }
+    RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(classes) + L"WingOS.Link").c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\WingOS\\Capabilities");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"WingOS");
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
 // ---------------------------------------------------------------- launches
 
 uint64_t fileTime(const FILETIME &t)
@@ -1163,6 +1287,7 @@ int install()
     }
     const std::wstring command = L"\"" + target + L"\"";
     RegSetKeyValueW(HKEY_CURRENT_USER, runKey, runValue, REG_SZ, command.c_str(), DWORD((command.size() + 1) * sizeof(wchar_t)));
+    registerShell(target);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -1179,6 +1304,7 @@ int uninstall()
 {
     stopRunning();
     RegDeleteKeyValueW(HKEY_CURRENT_USER, runKey, runValue);
+    unregisterShell();
     const std::wstring folder = installFolder();
     if (!folder.empty()) {
         DeleteFileW((folder + L"\\lsw-bridge.exe").c_str());
@@ -1203,6 +1329,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     }
     if (argv && argc > 1 && wcscmp(argv[1], L"--uninstall") == 0) {
         return uninstall();
+    }
+    if (argv && argc > 2) {
+        if (wcscmp(argv[1], L"--open-in-linux") == 0) {
+            return askHelper(OpenLinuxFile, argv[2]);
+        }
+        if (wcscmp(argv[1], L"--show-in-linux") == 0) {
+            return askHelper(ShowLinuxFile, argv[2]);
+        }
+        if (wcscmp(argv[1], L"--open-url") == 0) {
+            return askHelper(OpenLinuxLink, argv[2]);
+        }
     }
     // One per session.
     HANDLE single = CreateMutexW(nullptr, TRUE, mutexName);

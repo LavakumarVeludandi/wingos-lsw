@@ -203,3 +203,28 @@ class SameFolders(unittest.TestCase):
                     lsw.xdg_folders = real_xdg
             finally:
                 lsw.Path.home = real_home
+
+
+class OpenFromWindows(unittest.TestCase):
+    def test_paths_and_refusals(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            share = Path(d) / "share"
+            (share / "sub").mkdir(parents=True)
+            (share / "sub" / "report.pdf").write_text("x")
+            (share / "run.sh").write_text("x")
+            script = share / "tool"
+            script.write_text("x")
+            os.chmod(script, 0o755)
+            (Path(d) / "secret").write_text("x")
+            m = {"folders": [{"name": "work", "path": str(share)}]}
+            self.assertEqual(lsw.linux_path_of("\\\\tsclient\\WORK\\sub\\report.pdf", "pc", m), (share / "sub" / "report.pdf").resolve())
+            for bad in ("\\\\tsclient\\work\\..\\secret", "\\\\server\\work\\sub\\report.pdf", "\\\\tsclient\\other\\x", "C:\\x.pdf"):
+                with self.assertRaises(lsw.Failure):
+                    lsw.linux_path_of(bad, "pc", m)
+            self.assertTrue(lsw.may_open(share / "sub" / "report.pdf", "application/pdf"))
+            self.assertFalse(lsw.may_open(share / "run.sh", "application/x-shellscript"))
+            self.assertFalse(lsw.may_open(script, "text/plain"))  # Executable: never.
+            self.assertFalse(lsw.may_open(share / "sub" / "report.pdf", "application/x-desktop"))
+            with self.assertRaises(lsw.Failure):
+                lsw.open_from_windows("pc", m, "link", "file:///etc/passwd")

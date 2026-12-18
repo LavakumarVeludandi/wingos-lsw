@@ -594,6 +594,75 @@ def same_folders(m, user_dir=None):
     return lines
 
 
+def out_dir(name):
+    """Where files from Windows land (\\\\tsclient\\lsw-out): dragged out, or opened in Linux."""
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lsw" / f"out-{name}"
+
+
+# What Windows may never have Linux open: programs, scripts, launchers.
+UNSAFE_SUFFIXES = {".desktop", ".sh", ".bash", ".zsh", ".csh", ".run", ".bin", ".appimage", ".py", ".pl", ".rb", ".jar",
+                   ".exe", ".msi", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".js", ".flatpakref", ".deb", ".rpm"}
+UNSAFE_TYPES = ("application/x-desktop", "application/x-shellscript", "application/x-executable", "application/x-sharedlib",
+                "application/x-pie-executable", "application/vnd.appimage", "application/x-ms-dos-executable",
+                "application/x-msdownload", "application/x-perl", "application/x-ruby", "text/x-python", "text/x-python3",
+                "application/x-python", "application/x-java-archive", "application/javascript", "text/javascript")
+
+
+def linux_path_of(windows_path, name, m):
+    """\\\\tsclient\\share\\rest as the Linux file it is, never outside that share."""
+    parts = [p for p in windows_path.replace("/", "\\").split("\\") if p]
+    if len(parts) < 2 or parts[0].lower() != "tsclient" or any(p in (".", "..") for p in parts):
+        raise Failure("Not a path Linux shares with Windows.")
+    roots = dict(shared_folders(m))
+    roots["lsw-out"] = str(out_dir(name))
+    root = next((Path(v) for k, v in roots.items() if k.lower() == parts[1].lower()), None)
+    if root is None:
+        raise Failure(f"Linux doesn't share a folder called {parts[1]}.")
+    path = Path(root, *parts[2:]).resolve()
+    if not path.is_relative_to(root.resolve()) or not path.exists():
+        raise Failure("That file isn't in the shared folder.")
+    return path
+
+
+def may_open(path, mime):
+    """Whether a file Windows asked for is a document Linux can open, not something that runs."""
+    if path.is_dir():
+        return True
+    if os.access(path, os.X_OK) or path.suffix.lower() in UNSAFE_SUFFIXES:
+        return False
+    return mime not in UNSAFE_TYPES
+
+
+def open_from_windows(name, m, kind, target):
+    """Windows' "Open in Linux", "Show in Linux Files", or a link clicked in a Windows app."""
+    if kind == "link":
+        scheme = target.split(":", 1)[0].lower()
+        if scheme not in ("http", "https", "mailto") or any(c in target for c in "\n\r\0"):
+            raise Failure("Windows can only have Linux open web and mail links.")
+        subprocess.Popen(["xdg-open", target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    path = linux_path_of(target, name, m)
+    if kind == "show":
+        uri = path.as_uri()
+        r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path",
+                            "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems",
+                            f"['{uri}']" if "'" not in uri else "[]", "''"], capture_output=True)
+        if r.returncode != 0 or "'" in uri:
+            subprocess.Popen(["xdg-open", str(path if path.is_dir() else path.parent)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    r = subprocess.run(["xdg-mime", "query", "filetype", str(path)], text=True, capture_output=True)
+    if not may_open(path, r.stdout.strip()):
+        notify("Not opened in Linux", f"{path.name} is a program or script; Windows can't have Linux run it.")
+        raise Failure(f"{path.name} is a program or script: not opened.")
+    subprocess.Popen(["xdg-open", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def cmd_open_from_windows(a):
+    name, m = machine(load(), a.machine)
+    open_from_windows(name, m, a.kind, a.target)
+
+
 def bridge_setup(name, m):
     """Client options to install (or remove) lsw-bridge in Windows, from a folder of its own."""
     wanted = setting(m, "bridge")
@@ -618,7 +687,7 @@ def bridge_setup(name, m):
     drop.mkdir(parents=True, mode=0o700)
     # Files dragged out of Windows apps land here, on disk (a film would
     # fill a memory-backed folder), until the next connection.
-    out = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lsw" / f"out-{name}"
+    out = out_dir(name)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True, mode=0o700)
     # Windows' Desktop, Documents and the rest: Linux's own while switched
@@ -1206,6 +1275,11 @@ def main(argv=None):
     s.add_argument("machine")
     s.set_defaults(func=cmd_sync_apps)
     sub.add_parser("autostart").set_defaults(func=cmd_autostart)  # at login
+    s = sub.add_parser("open-from-windows")  # lsw-client, for lsw-bridge
+    s.add_argument("machine")
+    s.add_argument("kind", choices=("open", "show", "link"))
+    s.add_argument("target")
+    s.set_defaults(func=cmd_open_from_windows)
     s = sub.add_parser("idle-watch")  # started by run; not for people
     s.add_argument("machine")
     s.set_defaults(func=cmd_idle_watch)

@@ -420,6 +420,11 @@ int main(int argc, char **argv)
             // its drag, on the helper's target.
             rdpinput::button(&client, Qt::LeftButton, false, at);
             dragOut.window.clear();
+        } else if (type == bridgeproto::OpenInLinux && payload.size() > 1 && payload.size() < 64 * 1024 && quint8(payload[0]) <= 2
+                   && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
+            static const char *const kinds[] = {"open", "show", "link"};
+            QProcess::startDetached(options.lsw, {QStringLiteral("open-from-windows"), options.machine, QLatin1String(kinds[quint8(payload[0])]),
+                                                  QString::fromUtf8(payload.mid(1))});
         } else if (type == bridgeproto::FoldersDone) {
             qInfo("lsw-client: Windows' folders: %s", payload.left(500).constData());
         } else if (type == bridgeproto::DragCopied && payload.size() == 5) {

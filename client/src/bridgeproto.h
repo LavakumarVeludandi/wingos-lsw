@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 13;
+inline constexpr int helperVersion = 14;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -66,6 +66,10 @@ enum Type : quint8 {
     Folders = 12,
     // Helper to client: what it did, in a line of text.
     FoldersDone = 13,
+    // Helper to client: Windows asks Linux to open something. A byte (0 open
+    // a file, 1 show it in Files, 2 open a link), then the Windows path
+    // (\\tsclient\...) or the link, UTF-8. lsw decides what it may open.
+    OpenInLinux = 14,
 };
 
 inline quint32 u32At(const QByteArray &b, qsizetype at = 0)
