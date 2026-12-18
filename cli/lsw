@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""lsw: Linux Subsystem for Windows.
+"""lsw: WingOS – Linux Subsystem for Windows.
 
 Saved machines (Docker, Podman, libvirt VM, remote PC) and opening their
 Windows apps as windows on this desktop, through lsw-client.
@@ -22,8 +22,8 @@ import time
 from pathlib import Path
 
 KINDS = ("docker", "podman", "libvirt", "remote")
-BUS_NAME = "org.lsw.Client"
-BUS_PATH = "/org/lsw/Client"
+BUS_NAME = "org.wingos.lsw.Client"
+BUS_PATH = "/org/wingos/lsw/Client"
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
 CONFIG = CONFIG_HOME / "lsw" / "machines.json"
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "lsw"
@@ -664,14 +664,17 @@ def install_desktop():
     APPLICATIONS.mkdir(parents=True, exist_ok=True)
     icon_dir = DATA / "icons" / "hicolor" / "scalable" / "apps"
     icon_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(root / "data" / "org.lsw.App.svg", icon_dir / "org.lsw.App.svg")
-    (APPLICATIONS / "org.lsw.App.desktop").write_text(
-        "[Desktop Entry]\nType=Application\nName=Windows Apps\nGenericName=Linux Subsystem for Windows\n"
+    shutil.copyfile(root / "data" / "org.wingos.lsw.App.svg", icon_dir / "org.wingos.lsw.App.svg")
+    # Before the move to WingOS's names.
+    for old in (APPLICATIONS / "org.lsw.App.desktop", icon_dir / "org.lsw.App.svg"):
+        old.unlink(missing_ok=True)
+    (APPLICATIONS / "org.wingos.lsw.App.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Windows Apps\nGenericName=WingOS – Linux Subsystem for Windows\n"
         "Comment=Windows machines and their apps\n"
-        f"Exec={desktop_quote(str(here / 'lsw-app'))}\nIcon=org.lsw.App\nCategories=System;\n"
+        f"Exec={desktop_quote(str(here / 'lsw-app'))}\nIcon=org.wingos.lsw.App\nCategories=System;\n"
         "Keywords=Windows;RDP;RemoteApp;WinApps;VM;\nStartupNotify=true\nDBusActivatable=false\n")
     (APPLICATIONS / "lsw.desktop").write_text(
-        "[Desktop Entry]\nType=Application\nName=Linux Subsystem for Windows\nIcon=org.lsw.App\n"
+        "[Desktop Entry]\nType=Application\nName=WingOS – Linux Subsystem for Windows\nIcon=org.wingos.lsw.App\n"
         f"Exec={desktop_quote(os.path.realpath(__file__))}\nNoDisplay=true\n")
     refresh_applications()
 
@@ -862,7 +865,7 @@ def cmd_logs(a):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="lsw", description="Linux Subsystem for Windows: Windows apps as windows on this desktop.")
+    p = argparse.ArgumentParser(prog="lsw", description="WingOS – Linux Subsystem for Windows: Windows apps as windows on this desktop.")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("adopt-winapps", help="add your WinApps machine (changes nothing in WinApps)")
@@ -943,7 +946,7 @@ def main(argv=None):
         print(f"lsw: {e}", file=sys.stderr)
         if not sys.stderr.isatty() and shutil.which("notify-send"):
             # Started from a launcher: nobody reads stderr.
-            subprocess.run(["notify-send", "--app-name=Linux Subsystem for Windows", "Could not open the app", str(e)])
+            subprocess.run(["notify-send", "--app-name=WingOS – Linux Subsystem for Windows", "Could not open the app", str(e)])
         return 1
     except FileNotFoundError as e:
         print(f"lsw: {e.filename} is not installed.", file=sys.stderr)

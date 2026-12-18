@@ -193,7 +193,7 @@ int main(int argc, char **argv)
         machineMenu.emplace(&client, options.machine, options.lsw);
     }
     if (!service.registerOnBus()) {
-        qInfo("lsw-client: org.lsw.Client is not available on the session bus");
+        qInfo("lsw-client: org.wingos.lsw.Client is not available on the session bus");
     }
 
     quint32 coldToken = 0;

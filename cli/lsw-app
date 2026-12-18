@@ -28,7 +28,7 @@ _spec = importlib.util.spec_from_loader("lsw", _loader)
 lsw = importlib.util.module_from_spec(_spec)
 _loader.exec_module(lsw)
 
-APP_ID = "org.lsw.App"
+APP_ID = "org.wingos.lsw.App"
 KIND_LABELS = {"docker": "Docker container", "podman": "Podman container", "libvirt": "Virtual machine", "remote": "Another PC"}
 REFRESH_SECONDS = 3
 

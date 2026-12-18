@@ -1,0 +1,88 @@
+# WingOS – Linux Subsystem for Windows
+
+Windows apps as ordinary windows on a Linux Wayland desktop: each app in its
+own window, in the dock and the app grid, with copy and paste, files and tray
+icons shared between the two. The aim is the same kind of seamless desktop
+that Parallels Desktop's Coherence gives on a Mac.
+
+Windows runs somewhere else: in a Docker or Podman container on this
+computer, a libvirt virtual machine, or another PC. `lsw` connects to it over
+RDP (RemoteApp) and shows each Windows app as a Wayland window.
+
+It is part of WingOS and also works on its own on any Wayland desktop.
+
+> **Early work.** Tested on Fedora 45 with GNOME, with KDE's KWin and Sway
+> tested in containers, against Windows 11 Pro. Expect rough edges.
+
+## What works
+
+- Windows apps as separate windows, with their own icons, in the dock and
+  the app grid; a loading window while an app starts
+- Copy and paste both ways: text, formatted text (RTF), pictures, files and
+  folders; dropping Linux files onto a Windows app
+- Windows' tray icons and notifications in the Linux top bar, and lsw's own
+  menu there to open apps or disconnect
+- Per machine: sound, microphone, printers and which folders Windows sees;
+  pausing Windows when it isn't used
+- Several saved machines; a GTK app (Windows Apps) to manage them and their apps
+
+What is missing, and what Parallels does that lsw doesn't yet:
+[docs/parallels-parity.md](docs/parallels-parity.md). Desktop support:
+[docs/desktops.md](docs/desktops.md).
+
+## Parts
+
+| Part | What it is |
+|---|---|
+| `client/` | `lsw-client`, the RDP client (C++, Qt 6, FreeRDP 3) |
+| `cli/lsw` | The `lsw` command: machines, apps, starting and connecting (Python, standard library only) |
+| `cli/lsw-app` | Windows Apps, the GTK 4 / libadwaita app |
+
+## Building
+
+Needs CMake 3.25, a C++20 compiler, Qt 6.8 or later (base, private headers,
+Wayland), FreeRDP 3.32 or later, Wayland and wayland-protocols. On Fedora:
+
+```sh
+sudo dnf install cmake gcc-c++ qt6-qtbase-devel qt6-qtbase-private-devel \
+    qt6-qtwayland freerdp-devel libwinpr-devel wayland-devel wayland-protocols-devel
+cmake -S client -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build
+```
+
+The `lsw` command and the app need Python 3, GTK 4, libadwaita and PyGObject.
+
+## Installing (for now, per user)
+
+```sh
+install -Dm755 build/lsw-client ~/.local/libexec/lsw/lsw-client
+ln -s "$PWD/cli/lsw" ~/.local/bin/lsw
+lsw install-desktop          # Windows Apps in the app grid
+```
+
+## Using it
+
+```sh
+lsw adopt-winapps            # use an existing WinApps setup, or:
+lsw add office --kind docker --container WinApps --user me
+lsw apps --import-winapps    # the apps WinApps knows about
+lsw run notepad              # open a program
+lsw run --app word ~/Documents/report.docx
+lsw shortcut add word        # put an app in the app grid
+lsw set --microphone on      # what the machine gets of this computer
+lsw share office ~/Projects  # show a folder to Windows as \\tsclient\Projects
+```
+
+Passwords are kept in the keyring and passed to the client on standard input,
+never on a command line.
+
+## Credits and licence
+
+`lsw-client` started as a fork of `wildos-rdp` from
+[Wild OS](https://github.com/wildorigins/wildos) and has since been rewritten
+module by module. [WinApps](https://github.com/winapps-org/winapps) and
+[dockur/windows](https://github.com/dockur/windows) are what most people will
+run Windows with.
+
+GPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -41,12 +41,12 @@ bool Service::registerOnBus()
     if (!bus.isConnected()) {
         return false;
     }
-    if (!bus.registerObject(QStringLiteral("/org/lsw/Client"), this, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals)) {
+    if (!bus.registerObject(QStringLiteral("/org/wingos/lsw/Client"), this, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals)) {
         return false;
     }
     // A second session (Windows' whole desktop, say) leaves the name to the
     // first; the agent talks to the one that has it.
-    return bus.registerService(QStringLiteral("org.lsw.Client"));
+    return bus.registerService(QStringLiteral("org.wingos.lsw.Client"));
 }
 
 uint Service::Prepare(const QString &appId, const QString &title, const QString &icon, const QString &program, uint delayMs)

@@ -6,13 +6,13 @@
 class Rail;
 class Client;
 
-// org.lsw.Client on the session bus, for the lsw agent:
+// org.wingos.lsw.Client on the session bus, for the lsw agent:
 // it shows a loading window the moment an app is asked for, tells the
 // windows which app they belong to, and hears what happened to both.
 class Service : public QObject
 {
     Q_OBJECT
-    Q_CLASSINFO("D-Bus Interface", "org.lsw.Client")
+    Q_CLASSINFO("D-Bus Interface", "org.wingos.lsw.Client")
 
 public:
     Service(Rail *rail, Client *client, QObject *parent = nullptr);

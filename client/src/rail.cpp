@@ -1746,7 +1746,7 @@ void Rail::dropFailed(quint32 id)
     m_client->clipboard()->finishDrop(false);
     QDBusMessage call = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
                                                        QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
-    call << QStringLiteral("Linux Subsystem for Windows") << quint32(0) << QString() << QStringLiteral("The files weren't dropped")
+    call << QStringLiteral("WingOS – Linux Subsystem for Windows") << quint32(0) << QString() << QStringLiteral("The files weren't dropped")
          << QStringLiteral("The window wasn't ready for them. Copy the files and paste them there with Ctrl+V instead.") << QStringList() << QVariantMap() << qint32(-1);
     QDBusConnection::sessionBus().asyncCall(call);
 }
@@ -1764,7 +1764,7 @@ void Rail::notifyUnsaved(quint32 id)
     if (w) {
         hints.insert(QStringLiteral("desktop-entry"), w->appId());
     }
-    call << QStringLiteral("Linux Subsystem for Windows") << quint32(0) << QString() << QStringLiteral("%1 hasn't closed").arg(app.isEmpty() ? QStringLiteral("The app") : app)
+    call << QStringLiteral("WingOS – Linux Subsystem for Windows") << quint32(0) << QString() << QStringLiteral("%1 hasn't closed").arg(app.isEmpty() ? QStringLiteral("The app") : app)
          << QStringLiteral("It has changes that aren't saved, so it's still open in the background.")
          << QStringList{QStringLiteral("show"), QStringLiteral("Show it")} << hints << qint32(-1);
     QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call), this);

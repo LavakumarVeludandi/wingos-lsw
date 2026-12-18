@@ -42,7 +42,7 @@ MachineMenu::MachineMenu(Client *client, const QString &machine, const QString &
     , m_item(QStringLiteral("lsw"))
 {
     m_item.setTip(QStringLiteral("Windows apps: %1").arg(machine));
-    m_item.setIconName(QStringLiteral("org.lsw.App"));
+    m_item.setIconName(QStringLiteral("org.wingos.lsw.App"));
     refresh();
     m_item.menuObject().setEntries(entries(m_machine, m_apps));
     // Apps added while it was closed are there when it opens.

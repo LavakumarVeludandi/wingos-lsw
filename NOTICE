@@ -1,11 +1,11 @@
-Linux Subsystem for Windows (lsw)
+WingOS – Linux Subsystem for Windows (lsw)
 
 lsw-client (client/) is derived from wildos-rdp, part of Wild OS
 (https://github.com/wildorigins/wildos, commit 2cc5da57bd08007d5f52eb917f09fc076a8fdee9),
 Copyright (C) Wild OS Developers, licensed under the GNU General Public
 License v3.0 or later. The Wild OS name, logo and look have been removed.
 
-Changes and new code: Copyright (C) 2026 Linux Subsystem for Windows contributors.
+Changes and new code: Copyright (C) 2026 WingOS contributors.
 
 This program is free software: you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the Free
