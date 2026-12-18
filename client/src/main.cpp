@@ -599,17 +599,18 @@ int main(int argc, char **argv)
                     refused = true;  // A folder holding a read-only one: not given writable.
                 }
             }
-            // A dropped folder, while some folder is read-only: no link in it
-            // may lead outside it, or Windows could write through it.
+            // A dropped folder, while some folder is read-only: it may hold
+            // no link at all, and every folder in it must be readable, or
+            // Windows could write through a link that wasn't seen.
+            if (!refused && !options.readOnly.isEmpty() && QFileInfo(target).isDir() && !(QFileInfo(target).isReadable() && QFileInfo(target).isExecutable())) {
+                refused = true;
+            }
             if (!refused && !options.readOnly.isEmpty() && QFileInfo(target).isDir()
                 && !std::any_of(options.readOnly.cbegin(), options.readOnly.cend(), [&](const auto &p) { return target.startsWith(p.second); })) {
                 QDirIterator it(target, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
                 while (!refused && it.hasNext()) {
                     const QFileInfo entry(it.next());
-                    if (entry.isSymLink()) {
-                        const QString to = entry.canonicalFilePath();
-                        refused = to.isEmpty() || !(to == target || to.startsWith(target + u'/'));
-                    }
+                    refused = entry.isSymLink() || (entry.isDir() && !(entry.isReadable() && entry.isExecutable()));
                 }
             }
             if (!refused && QFile::link(target, dir.filePath(folder + u'/' + name))) {
