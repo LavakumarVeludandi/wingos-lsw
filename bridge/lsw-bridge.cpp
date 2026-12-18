@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <knownfolders.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <wtsapi32.h>
@@ -23,13 +24,13 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "3";
+constexpr char version[] = "4";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
-enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3 };
+enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -113,8 +114,14 @@ bool sendNow(uint8_t type, const std::string &payload)
     return ok;
 }
 
+DWORD WINAPI watchThread(void *arg);
+
 void handle(HANDLE, uint8_t type, const std::string &payload)
 {
+    if (type == Watch && payload.size() > 4 && payload.size() < 4 + MAX_PATH) {
+        CloseHandle(CreateThread(nullptr, 0, watchThread, new std::string(payload), 0, nullptr));
+        return;
+    }
     if (type == Hello) {
         say("lsw-client says hello, version ", payload.substr(0, 16).c_str());
     } else if (type == ClipHtml && payload.size() > 8 && payload.size() - 8 <= maxHtml) {
@@ -515,6 +522,71 @@ DWORD WINAPI appsThread(void *)
     }
 }
 
+// ---------------------------------------------------------------- launches
+
+uint64_t fileTime(const FILETIME &t)
+{
+    return uint64_t(t.dwHighDateTime) << 32 | t.dwLowDateTime;
+}
+
+// How many processes run this program, started since `since` (FILETIME units).
+int running(const std::wstring &exe, uint64_t since)
+{
+    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (all == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    int count = 0;
+    PROCESSENTRY32W p{};
+    p.dwSize = sizeof(p);
+    for (BOOL more = Process32FirstW(all, &p); more; more = Process32NextW(all, &p)) {
+        if (lstrcmpiW(p.szExeFile, exe.c_str()) != 0) {
+            continue;
+        }
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p.th32ProcessID);
+        FILETIME created, exited, kernel, user;
+        if (process && GetProcessTimes(process, &created, &exited, &kernel, &user) && fileTime(created) >= since) {
+            ++count;
+        }
+        if (process) {
+            CloseHandle(process);
+        }
+    }
+    CloseHandle(all);
+    return count;
+}
+
+// A program lsw-client asked Windows to start: tells it when that program has
+// ended, so its loading window stops waiting. A launcher like iexplore.exe
+// hands over to another program and ends without a window of its own.
+DWORD WINAPI watchThread(void *arg)
+{
+    const std::string payload = *static_cast<std::string *>(arg);
+    delete static_cast<std::string *>(arg);
+    std::wstring exe(payload.size() - 4, L'\0');
+    exe.resize(size_t(MultiByteToWideChar(CP_UTF8, 0, payload.data() + 4, int(payload.size() - 4), exe.data(), int(exe.size()))));
+    if (exe.find(L'.') == std::wstring::npos) {
+        exe += L".exe";
+    }
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    // Started up to two minutes ago: the first app of a connection starts
+    // before the helper hears of it.
+    const uint64_t since = fileTime(now) - 120ull * 10000000ull;
+    bool seen = false;
+    for (int tick = 0; tick < 20 * 60 * 2; ++tick) {  // Half-second steps; ten minutes at most.
+        const int n = running(exe, since);
+        seen = seen || n > 0;
+        // Gone, or never seen in ten seconds: it won't open a window now.
+        if (n == 0 && (seen || tick >= 20)) {
+            sendNow(Ended, payload.substr(0, 4));
+            return 0;
+        }
+        Sleep(500);
+    }
+    return 0;
+}
+
 // Asks the helper running in this session to quit, and waits until it has.
 void stopRunning()
 {
@@ -522,14 +594,35 @@ void stopRunning()
         SetEvent(quit);
         CloseHandle(quit);
     }
-    for (int i = 0; i < 50; ++i) {
-        HANDLE running = OpenMutexW(SYNCHRONIZE, FALSE, mutexName);
-        if (!running) {
-            return;
-        }
-        CloseHandle(running);
-        Sleep(100);
+    // Helper 3 and older can hang on the way out, still holding their file:
+    // what hasn't ended in three seconds is ended here.
+    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (all == INVALID_HANDLE_VALUE) {
+        return;
     }
+    PROCESSENTRY32W p{};
+    p.dwSize = sizeof(p);
+    for (BOOL more = Process32FirstW(all, &p); more; more = Process32NextW(all, &p)) {
+        // Any session's: Windows lets us end only this account's, and an
+        // old one left over in an ended session still holds the file.
+        if (p.th32ProcessID == GetCurrentProcessId() || lstrcmpiW(p.szExeFile, L"lsw-bridge.exe") != 0) {
+            continue;
+        }
+        HANDLE old = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, p.th32ProcessID);
+        if (!old) {
+            say("can't reach the old helper, error ", std::to_string(GetLastError()).c_str());
+        }
+        if (old) {
+            if (WaitForSingleObject(old, 3000) == WAIT_TIMEOUT) {
+                say("ending the helper that didn't quit, process ", std::to_string(p.th32ProcessID).c_str());
+                if (!TerminateProcess(old, 1) || WaitForSingleObject(old, 3000) != WAIT_OBJECT_0) {
+                    say("it didn't end, error ", std::to_string(GetLastError()).c_str());
+                }
+            }
+            CloseHandle(old);
+        }
+    }
+    CloseHandle(all);
 }
 
 std::wstring installFolder()
@@ -556,6 +649,7 @@ int install()
     if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) {
         return 1;
     }
+    say("installing, version ", version);
     stopRunning();
     bool copied = false;
     for (int i = 0; i < 20 && !copied; ++i) {
@@ -565,6 +659,7 @@ int install()
         }
     }
     if (!copied) {
+        say("could not copy the helper in, error ", std::to_string(GetLastError()).c_str());
         return 1;
     }
     const std::wstring command = L"\"" + target + L"\"";
@@ -596,6 +691,12 @@ int uninstall()
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
+    char path[MAX_PATH];
+    const DWORD n = GetTempPathA(MAX_PATH, path);
+    if (n > 0 && n < MAX_PATH - 20) {
+        std::strcat(path, "lsw-bridge.log");
+        logFile = std::fopen(path, "a");
+    }
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv && argc > 1 && wcscmp(argv[1], L"--install") == 0) {
@@ -608,12 +709,6 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     HANDLE single = CreateMutexW(nullptr, TRUE, mutexName);
     if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
         return 0;
-    }
-    char path[MAX_PATH];
-    const DWORD n = GetTempPathA(MAX_PATH, path);
-    if (n > 0 && n < MAX_PATH - 20) {
-        std::strcat(path, "lsw-bridge.log");
-        logFile = std::fopen(path, "a");
     }
     say("started, version ", version);
     InitializeCriticalSection(&channelLock);
@@ -636,7 +731,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         const DWORD woke = MsgWaitForMultipleObjects(quit ? 1 : 0, &quit, FALSE, INFINITE, QS_ALLINPUT);
         if (quit && woke == WAIT_OBJECT_0) {
             say("asked to quit");
-            break;
+            if (logFile) {
+                std::fflush(logFile);
+            }
+            // At once: the channel thread's waiting read would hold up a normal exit.
+            TerminateProcess(GetCurrentProcess(), 0);
         }
         MSG m;
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {

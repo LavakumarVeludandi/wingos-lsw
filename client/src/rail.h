@@ -87,6 +87,8 @@ public:
         return w ? w : m_loadingByToken.value(token).data();
     }
     QList<quint32> windowIds() const { return m_windows.keys(); }
+    // The loading windows that know their program, for lsw-bridge to watch.
+    QList<QPair<quint32, QString>> waitingPrograms() const;
     // Windows already minimised in Windows when the session began: kept off
     // the desktop until Windows restores them (restore() asks it to).
     QList<quint32> parkedIds() const { return m_parked.values(); }
@@ -143,6 +145,9 @@ Q_SIGNALS:
     // A window closed here that Windows has not closed, with nothing unsaved
     // in it, and its program has no other window: it can be ended.
     void closeStalled(quint32 id, quint32 pid, const QString &program);
+    // A loading window now knows its program: lsw-bridge can say when that
+    // program ends (it may hand over to another and end without a window).
+    void watchProgram(quint32 token, const QString &program);
 
 public Q_SLOTS:
     void notificationAction(uint notification, const QString &action);
@@ -232,6 +237,7 @@ private:
         // The connection's own app, asked for when it connected: its window
         // comes after Windows has sent the windows already open.
         bool cold = false;
+        qint64 since = 0;
     };
     QHash<quint32, Placeholder> m_placeholders;
     quint32 m_nextToken = 1;
@@ -255,6 +261,8 @@ private:
     // the ones waiting for the answer before they are shown, and Windows'
     // cloaked (hidden while it prepares them) windows.
     QHash<quint32, QString> m_processes;
+    // When each window first came, to tell what opened during a loading window's wait.
+    QHash<quint32, qint64> m_born;
     QSet<quint32> m_askedProcess;
     QSet<quint32> m_deciding;
     QSet<quint32> m_cloaked;

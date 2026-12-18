@@ -16,7 +16,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 3;
+inline constexpr int helperVersion = 4;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -29,7 +29,22 @@ enum Type : quint8 {
     // Helper to client: the programs in Windows' Start menu, sent when a
     // connection starts and when the Start menu changes (see parseApps).
     AppList = 3,
+    // Client to helper: a u32 token (little endian), then the file name of a
+    // program asked to start, like iexplore.exe.
+    Watch = 4,
+    // Helper to client: the u32 token of a Watch whose program has ended (or
+    // never started); its loading window has nothing more to wait for.
+    Ended = 5,
 };
+
+inline QByteArray u32(quint32 n)
+{
+    QByteArray out;
+    for (int i = 0; i < 4; ++i) {
+        out.append(char((n >> (8 * i)) & 0xff));
+    }
+    return out;
+}
 
 // One app of an AppList. icon: iconSide² pixels, top row first, each
 // B, G, R, A with premultiplied alpha; none when iconSide is 0.

@@ -358,11 +358,15 @@ quint32 Rail::prepare(const QString &appId, const QString &title, const QString 
         m_programIcons.insert(p.program, themed);
     }
     p.age.start();
+    p.since = QDateTime::currentMSecsSinceEpoch();
     p.timeout = new QTimer(this);
     p.timeout->setSingleShot(true);
     connect(p.timeout, &QTimer::timeout, this, [this, token] { loadingTimedOut(token); });
     p.timeout->start(loadingTimeoutMs);
     m_placeholders.insert(token, p);
+    if (!p.program.isEmpty()) {
+        Q_EMIT watchProgram(token, p.program);
+    }
     if (delayMs <= 0) {
         showAs(window, 0x05);
     } else {
@@ -396,6 +400,18 @@ void Rail::setProgram(quint32 token, const QString &program)
         m_programApps.insert(it->program, it->appId);
         m_programIcons.insert(it->program, it->icon);
     }
+    Q_EMIT watchProgram(token, it->program);
+}
+
+QList<QPair<quint32, QString>> Rail::waitingPrograms() const
+{
+    QList<QPair<quint32, QString>> out;
+    for (auto p = m_placeholders.cbegin(); p != m_placeholders.cend(); ++p) {
+        if (!p->program.isEmpty()) {
+            out.append({p.key(), p->program});
+        }
+    }
+    return out;
 }
 
 bool Rail::update(quint32 token, const QString &stage, const QString &reason, int percent, const QString &progress)
@@ -436,6 +452,23 @@ bool Rail::update(quint32 token, const QString &stage, const QString &reason, in
                     o->requestActivate();
                     return true;
                 }
+            }
+            // A launcher that hands over to another program and ends
+            // (Internet Explorer opening Edge): the window that came while
+            // it waited is the answer.
+            RailWindow *newest = nullptr;
+            for (RailWindow *o : std::as_const(m_windows)) {
+                const qint64 born = m_born.value(o->remoteId());
+                if (o != w && !o->loading() && !o->isPopup() && o->isVisible() && born >= p.since
+                    && (!newest || born > m_born.value(newest->remoteId()))) {
+                    newest = o;
+                }
+            }
+            if (newest) {
+                log(newest->remoteId(), QStringLiteral("opened by %1 before it ended; loading window %2 closes").arg(p.program).arg(token));
+                cancel(token, QStringLiteral("window"));
+                newest->requestActivate();
+                return true;
             }
         }
         w->setLoadingEnded();
@@ -909,6 +942,7 @@ void Rail::realize(quint32 id)
         w->setIcon(p.icon, p.iconBig);
     }
     m_windows.insert(id, w);
+    m_born.insert(id, QDateTime::currentMSecsSinceEpoch());
     if (const auto known = m_surfaces.constFind(id); known != m_surfaces.cend()) {
         w->surfaceDamaged(known->first, QRect(QPoint(0, 0), known->second), known->second);
     }
@@ -1405,6 +1439,7 @@ void Rail::deleted(quint32 id)
     m_apps.remove(id);
     m_agentApps.remove(id);
     m_processes.remove(id);
+    m_born.remove(id);
     m_askedProcess.remove(id);
     m_cloaked.remove(id);
     m_deciding.remove(id);

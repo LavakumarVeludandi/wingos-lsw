@@ -309,11 +309,23 @@ int main(int argc, char **argv)
                 installBridge();
             }
             client.bridge().send(bridgeproto::Hello, QByteArray::number(bridgeproto::helperVersion));
+            for (const auto &[token, program] : rail.waitingPrograms()) {
+                client.bridge().send(bridgeproto::Watch, bridgeproto::u32(token) + program.toUtf8());
+            }
         } else if (type == bridgeproto::ClipHtml && payload.size() > 8 && client.clipboard()) {
             client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
+        } else if (type == bridgeproto::Ended && payload.size() == 4) {
+            const quint32 token = quint32(quint8(payload[0])) | quint32(quint8(payload[1])) << 8 | quint32(quint8(payload[2])) << 16
+                | quint32(quint8(payload[3])) << 24;
+            // A launcher's real program may still be putting up its window.
+            QTimer::singleShot(2000, &rail, [&rail, token] { rail.update(token, QStringLiteral("ended"), {}, -1, {}); });
         } else if (type == bridgeproto::AppList && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
             syncApps(payload, options.lsw, options.machine);
         }
+    });
+    // Sent again with the helper's hello, for one that wasn't listening yet.
+    QObject::connect(&rail, &Rail::watchProgram, &app, [&client](quint32 token, const QString &program) {
+        client.bridge().send(bridgeproto::Watch, bridgeproto::u32(token) + program.toUtf8());
     });
     if (client.clipboard()) {
         QObject::connect(client.clipboard(), &Clipboard::htmlForWindows, &app, [&client](quint64 hash, const QByteArray &html) {
