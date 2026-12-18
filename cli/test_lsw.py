@@ -99,6 +99,15 @@ class Devices(unittest.TestCase):
             self.assertEqual(lsw.check_folder("ok", str(inner), m), str(inner.resolve()))
 
 
+class Idle(unittest.TestCase):
+    def test_connections(self):
+        ss = ("0 0 127.0.0.1:50122 127.0.0.1:3389\n0 0 [::ffff:127.0.0.1]:4 [::ffff:127.0.0.1]:3389\n"
+              "0 0 127.0.0.1:3389 127.0.0.1:50122\n0 0 10.0.0.2:5 10.0.0.9:3389\n")
+        self.assertEqual(lsw.rdp_connections({"host": "127.0.0.1", "port": 3389}, ss), 2)
+        self.assertEqual(lsw.rdp_connections({"host": "127.0.0.1", "port": 3390}, ss), 0)
+        self.assertFalse(lsw.setting({"kind": "docker"}, "pause_idle"))
+
+
 class DesktopExec(unittest.TestCase):
     def test_quote(self):
         self.assertEqual(lsw.desktop_quote("run"), "run")

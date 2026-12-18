@@ -24,6 +24,7 @@
 #include "service.h"
 #include "tray.h"
 
+#include <algorithm>
 #include <optional>
 
 #include <QElapsedTimer>
@@ -59,6 +60,8 @@ struct Options {
     // The machine as lsw names it, and the lsw command, for the tray menu.
     QString machine;
     QString lsw;
+    // Disconnects after this long with no window on screen; 0 never.
+    double idleMinutes = 0;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -75,6 +78,8 @@ Options parse(int argc, char **argv)
         if ((a == "--app-id" || a == "--title" || a == "--icon" || a == "--reason" || a == "--program" || a == "--machine" || a == "--lsw") && i + 1 < argc) {
             const QString value = QString::fromUtf8(argv[++i]);
             (a == "--app-id" ? o.appId : a == "--title" ? o.title : a == "--icon" ? o.icon : a == "--reason" ? o.reason : a == "--machine" ? o.machine : a == "--lsw" ? o.lsw : o.program) = value;
+        } else if (a == "--idle-minutes" && i + 1 < argc) {
+            o.idleMinutes = QByteArray(argv[++i]).toDouble();
         } else if (a == "/args-from:stdin") {
             o.fromStdin = true;
         } else if (a == "--prepare-session") {
@@ -216,6 +221,30 @@ int main(int argc, char **argv)
     });
 
     startSelfTest(&rail, &client);
+
+    // Pause when idle: nothing on screen for a while ends the connection, so
+    // lsw can pause the machine. Apps keep running in Windows.
+    QTimer idle;
+    QElapsedTimer lastSeen;
+    lastSeen.start();
+    if (options.idleMinutes > 0) {
+        const qint64 limit = qint64(options.idleMinutes * 60000);
+        QObject::connect(&idle, &QTimer::timeout, &app, [&, limit] {
+            const QList<quint32> ids = rail.windowIds();
+            const bool shown = std::any_of(ids.begin(), ids.end(), [&](quint32 id) {
+                RailWindow *w = rail.window(id);
+                return w && w->isVisible();
+            });
+            if (shown || !client.running()) {
+                lastSeen.restart();
+            } else if (lastSeen.elapsed() >= limit) {
+                qInfo("lsw-client: no window for %lld minutes; disconnecting", limit / 60000);
+                idle.stop();
+                client.stop();
+            }
+        });
+        idle.start(std::min<qint64>(30000, std::max<qint64>(1000, limit / 4)));
+    }
 
 
     Screens screens;

@@ -207,7 +207,8 @@ class MachinePage(Adw.NavigationPage):
         self.lent_group.set_header_suffix(add_folder)
         for key, title, subtitle in (("sound", "Sound", "Windows plays through this computer"),
                                      ("microphone", "Microphone", "Apps in Windows can record from it"),
-                                     ("printers", "Printers", "Windows can print to this computer's printers")):
+                                     ("printers", "Printers", "Windows can print to this computer's printers"),
+                                     ("pause_idle", "Pause When Idle", "After 10 minutes with no Windows app open, then 10 with no connection")):
             row = Adw.SwitchRow(title=title, subtitle=subtitle, active=lsw.setting(m, key))
             row.connect("notify::active", self.on_switch, key)
             self.lent_group.add(row)
@@ -327,6 +328,8 @@ class MachinePage(Adw.NavigationPage):
             text, look = ("Running", "success") if status["answering"] else ("Starting up", "warning")
         elif state == "stopped":
             text, look = "Shut down", "dim-label"
+        elif state == "paused":
+            text, look = "Paused; opening an app wakes it", "dim-label"
         else:
             text, look = (f"Unknown: {status['why']}" if status["why"] else "Unknown"), "error"
         self.state_row.set_subtitle(GLib.markup_escape_text(text))
@@ -339,7 +342,7 @@ class MachinePage(Adw.NavigationPage):
         else:
             self.connection_row.set_subtitle("Not connected. Opening an app connects.")
         kind = self.m["kind"]
-        self.start_button.set_visible(kind != "remote" and state == "stopped")
+        self.start_button.set_visible(kind != "remote" and state in ("stopped", "paused"))
         self.stop_button.set_visible(kind != "remote" and state == "running")
         self.disconnect_button.set_visible(status["connected"])
         for b in (self.start_button, self.stop_button, self.disconnect_button):

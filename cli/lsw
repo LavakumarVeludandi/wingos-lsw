@@ -8,6 +8,7 @@ Windows apps as windows on this desktop, through lsw-client.
 
 import argparse
 import base64
+import fcntl
 import getpass
 import json
 import os
@@ -33,6 +34,9 @@ ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
+# Pause when idle: the client disconnects after this long with no window on
+# screen, and the machine pauses after this long with nothing connected.
+IDLE_MINUTES = float(os.environ.get("LSW_IDLE_MINUTES", "10"))
 
 
 class Failure(Exception):
@@ -105,23 +109,50 @@ def lookup_password(name):
 # ---------------------------------------------------------------- machines
 
 def runtime_state(m):
-    """('running' | 'stopped' | 'unknown', why)."""
+    """('running' | 'paused' | 'stopped' | 'unknown', why)."""
     kind = m["kind"]
     if kind in ("docker", "podman"):
-        r = subprocess.run([kind, "inspect", "-f", "{{.State.Running}}", m["container"]], text=True, capture_output=True)
+        r = subprocess.run([kind, "inspect", "-f", "{{.State.Running}} {{.State.Paused}}", m["container"]], text=True, capture_output=True)
         if r.returncode != 0:
             return "unknown", r.stderr.strip() or f"{kind} inspect failed"
-        return ("running" if r.stdout.strip() == "true" else "stopped"), ""
+        running, _, paused = r.stdout.strip().partition(" ")
+        return ("paused" if paused == "true" else "running" if running == "true" else "stopped"), ""
     if kind == "libvirt":
         r = subprocess.run(["virsh", "-c", m.get("uri", "qemu:///system"), "domstate", m["domain"]], text=True, capture_output=True)
         if r.returncode != 0:
             return "unknown", r.stderr.strip()
-        return ("running" if r.stdout.strip() == "running" else "stopped"), ""
+        state = r.stdout.strip()
+        return ("running" if state == "running" else "paused" if state == "paused" else "stopped"), ""
     return ("running", "") if port_open(m) else ("unknown", "not answering")
+
+
+def pause_machine(m):
+    kind = m["kind"]
+    if kind in ("docker", "podman"):
+        cmd = [kind, "pause", m["container"]]
+    elif kind == "libvirt":
+        cmd = ["virsh", "-c", m.get("uri", "qemu:///system"), "suspend", m["domain"]]
+    else:
+        return
+    subprocess.run(cmd, capture_output=True)
+
+
+def resume_machine(m):
+    kind = m["kind"]
+    if kind in ("docker", "podman"):
+        cmd = [kind, "unpause", m["container"]]
+    else:
+        cmd = ["virsh", "-c", m.get("uri", "qemu:///system"), "resume", m["domain"]]
+    r = subprocess.run(cmd, text=True, capture_output=True)
+    if r.returncode != 0:
+        raise Failure(f"Could not wake the machine: {r.stderr.strip()}")
 
 
 def start_machine(m):
     kind = m["kind"]
+    if kind != "remote" and runtime_state(m)[0] == "paused":
+        resume_machine(m)
+        return
     if kind in ("docker", "podman"):
         cmd = [kind, "start", m["container"]]
     elif kind == "libvirt":
@@ -135,6 +166,9 @@ def start_machine(m):
 
 def stop_machine(m):
     kind = m["kind"]
+    if kind != "remote" and runtime_state(m)[0] == "paused":
+        # A paused Windows would not hear the request to shut down.
+        resume_machine(m)
     if kind in ("docker", "podman"):
         # Windows needs time to shut down cleanly.
         cmd = [kind, "stop", "-t", "120", m["container"]]
@@ -254,8 +288,8 @@ def run(name, m, program, args, title=None, app=None):
     binary = client_binary()
     password = lookup_password(name)
     state, why = runtime_state(m)
-    if state == "stopped":
-        print(f"Starting {name}…", file=sys.stderr)
+    if state in ("stopped", "paused"):
+        print(f"{'Starting' if state == 'stopped' else 'Waking'} {name}…", file=sys.stderr)
         start_machine(m)
     elif state == "unknown" and m["kind"] != "remote":
         raise Failure(f"Could not tell whether {name} is running: {why}")
@@ -278,10 +312,52 @@ def run(name, m, program, args, title=None, app=None):
     log = open(STATE / f"client-{name}.log", "ab")
     env = dict(os.environ, QT_QPA_PLATFORM="wayland")
     proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--icon", icon, "--program", image,
-                             "--machine", name, "--lsw", str(Path(__file__).resolve()), "/args-from:stdin"],
+                             "--machine", name, "--lsw", str(Path(__file__).resolve()),
+                             *(["--idle-minutes", str(IDLE_MINUTES)] if setting(m, "pause_idle") else []), "/args-from:stdin"],
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True)
     proc.stdin.write(("\n".join(lines) + "\n").encode())
     proc.stdin.close()
+    if setting(m, "pause_idle") and m["kind"] != "remote":
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "idle-watch", name],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
+
+
+def rdp_connections(m, ss_output=None):
+    """How many connections from this computer are open to the machine's RDP port (WinApps' too)."""
+    if ss_output is None:
+        ss_output = subprocess.run(["ss", "-Htn", "state", "established"], text=True, capture_output=True).stdout
+    want = f"{m['host']}:{m['port']}"
+    # Columns: Recv-Q Send-Q Local Peer; IPv6 peers are [addr]:port.
+    return sum(1 for line in ss_output.splitlines()
+               if len(line.split()) >= 4 and line.split()[3].replace("[", "").replace("]", "") in (want, f"::ffff:{want}"))
+
+
+def idle_watch(name):
+    """Pauses the machine once nothing has used it for IDLE_MINUTES. One watcher per machine."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    lock = open(STATE / f"idle-{name}.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # Another watcher has it.
+    busy = time.monotonic()
+    while True:
+        time.sleep(min(30, IDLE_MINUTES * 60 / 4))
+        try:
+            m = load()["machines"][name]
+        except KeyError:
+            return
+        if not setting(m, "pause_idle") or runtime_state(m)[0] != "running":
+            return
+        if connected_machine() == name or rdp_connections(m):
+            busy = time.monotonic()
+        elif time.monotonic() - busy >= IDLE_MINUTES * 60:
+            pause_machine(m)
+            return
+
+
+def cmd_idle_watch(a):
+    idle_watch(a.machine)
 
 
 # ---------------------------------------------------------------- apps
@@ -619,6 +695,8 @@ def cmd_machines(a):
 def lent(m):
     """What a machine gets of this computer, in a few words."""
     parts = [d for d in ("sound", "microphone", "printers") if setting(m, d)]
+    if setting(m, "pause_idle"):
+        parts.append("pauses when idle")
     folders = shared_folders(m)
     parts.append(("folders: " + ", ".join(sorted(folders))) if folders else "no folders")
     return "; ".join(parts)
@@ -633,7 +711,7 @@ def cmd_set(a):
     data = load()
     name, m = machine(data, a.machine)
     changes = {k: v == "on" for k, v in (("sound", a.sound), ("microphone", a.microphone), ("printers", a.printers),
-                                         ("share_home", a.share_home)) if v}
+                                         ("share_home", a.share_home), ("pause_idle", a.pause_idle)) if v}
     if not changes:
         print(f"{name}: {lent(m)}")
         return
@@ -646,7 +724,7 @@ def set_switches(name, changes):
     """Turns sound, microphone, printers or share_home on or off; the machine as saved."""
     data = load()
     name, m = machine(data, name)
-    m.update({k: bool(v) for k, v in changes.items() if k in ("sound", "microphone", "printers", "share_home")})
+    m.update({k: bool(v) for k, v in changes.items() if k in ("sound", "microphone", "printers", "share_home", "pause_idle")})
     save(data)
     return m
 
@@ -819,7 +897,7 @@ def main(argv=None):
         s.set_defaults(func=f)
     s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
     s.add_argument("machine", nargs="?")
-    for opt in ("sound", "microphone", "printers", "share-home"):
+    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle"):
         s.add_argument(f"--{opt}", choices=("on", "off"))
     s.set_defaults(func=cmd_set)
     s = sub.add_parser("share", help="show a folder to a machine as \\\\tsclient\\NAME")
@@ -831,6 +909,9 @@ def main(argv=None):
     s.add_argument("machine")
     s.add_argument("name")
     s.set_defaults(func=cmd_unshare)
+    s = sub.add_parser("idle-watch")  # started by run; not for people
+    s.add_argument("machine")
+    s.set_defaults(func=cmd_idle_watch)
     s = sub.add_parser("default", help="make a machine the default")
     s.add_argument("machine")
     s.set_defaults(func=cmd_default)
