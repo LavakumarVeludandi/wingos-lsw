@@ -300,6 +300,7 @@ class MachinePage(Adw.NavigationPage):
         try:
             self.saved(lsw.set_switches(self.name, {key: row.get_active()}), f"{row.get_title()} {'on' if row.get_active() else 'off'}")
         except lsw.Failure as e:
+            row.set_active(lsw.setting(self.m, key))  # Back as it is saved.
             self.window.toast(str(e))
 
     def on_add_folder(self, *_):
@@ -321,6 +322,7 @@ class MachinePage(Adw.NavigationPage):
             on = button.get_active()
             self.saved(lsw.set_read_only(self.name, share, on), f"\\\\tsclient\\{share} is {'read-only' if on else 'writable'}")
         except lsw.Failure as e:
+            self.show_folders()  # The button back as it is saved.
             self.window.toast(str(e))
 
     def on_unshare(self, _, share):

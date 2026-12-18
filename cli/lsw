@@ -854,8 +854,47 @@ def device_args(m):
     elif m.get("same_folders"):
         out += [f"/drive:lsw-{windows},{path}" for windows, path in xdg_folders()]
     for f in m.get("folders", []):
+        if f.get("read_only"):
+            check_read_only(m, f["path"], ignore=f["name"])  # Again each time: links can be added since.
         out.append(f"/drive:{f['name']},{read_only_view(f['path']) if f.get('read_only') else f['path']}")
     return out
+
+
+def writable_over(m, path, ignore=None):
+    """The writable share (Linux folder) that holds, equals or lies inside
+    a read-only folder, which would undo it; None if there is none."""
+    p = Path(path).resolve()
+    shares = [f["path"] for f in m.get("folders", []) if not f.get("read_only") and f["name"] != ignore]
+    if m.get("share_home"):
+        shares.append(str(Path.home()))
+    elif m.get("same_folders"):
+        shares += [folder for _, folder in xdg_folders()]
+    for s in shares:
+        q = Path(s).resolve()
+        if p == q or p.is_relative_to(q) or q.is_relative_to(p):
+            return s
+    return None
+
+
+def links_out(path):
+    """A link inside the folder that leads outside it, if any: through it
+    Windows would reach, and change, what it points to."""
+    root = Path(path).resolve()
+    for folder, dirs, files in os.walk(root):
+        for n in dirs + files:
+            p = Path(folder, n)
+            if p.is_symlink() and not p.resolve().is_relative_to(root):
+                return p
+    return None
+
+
+def check_read_only(m, path, ignore=None):
+    over = writable_over(m, path, ignore)
+    if over:
+        raise Failure(f"{over} is shared writable and overlaps {path}, so {path} can't be read-only. Stop sharing that first.")
+    link = links_out(path)
+    if link:
+        raise Failure(f"{link} links outside {path}; Windows could change what it points to, so {path} can't be read-only.")
 
 
 def read_only_view(path):
@@ -1235,6 +1274,11 @@ def set_switches(name, changes):
     """Turns sound, microphone, printers or share_home on or off; the machine as saved."""
     data = load()
     name, m = machine(data, name)
+    after = dict(m) | {k: bool(v) for k, v in changes.items() if k in SWITCHES}
+    if changes.get("share_home") or changes.get("same_folders"):
+        for f in m.get("folders", []):
+            if f.get("read_only") and writable_over(after, f["path"], ignore=f["name"]):
+                raise Failure(f"{f['path']} is shared read-only, and this would share it writable too. Stop sharing it read-only first.")
     m.update({k: bool(v) for k, v in changes.items() if k in SWITCHES})
     save(data)
     update_autostart(data)
@@ -1274,6 +1318,10 @@ def share_folder(name, folder, share=None, read_only=False):
     name, m = machine(data, name)
     share = share or Path(folder).expanduser().resolve().name
     path = check_folder(share, folder, m)
+    if read_only:
+        check_read_only(m, path)
+    elif any(f.get("read_only") and writable_over({"folders": [{"name": share, "path": path}]}, f["path"]) for f in m.get("folders", [])):
+        raise Failure(f"{path} overlaps a read-only shared folder; share it read-only too, or stop sharing that one.")
     m.setdefault("folders", []).append({"name": share, "path": path} | ({"read_only": True} if read_only else {}))
     save(data)
     return share, path, m
@@ -1287,6 +1335,7 @@ def set_read_only(name, share, on):
     if f is None:
         raise Failure(f"{name} has no chosen folder called '{share}' (the home folder can't be read-only).")
     if on:
+        check_read_only(m, f["path"], ignore=f["name"])
         read_only_view(f["path"])  # Fails now, not at the next connection.
         f["read_only"] = True
     else:

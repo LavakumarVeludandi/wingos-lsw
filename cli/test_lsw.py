@@ -289,3 +289,22 @@ class ReadOnly(unittest.TestCase):
             self.assertEqual(lsw.shared_folders(m)["work"], "/data/work")  # Paths from Windows still map to the real folder.
         finally:
             lsw.read_only_view = real
+
+
+class ReadOnlyChecks(unittest.TestCase):
+    def test_overlaps_and_links(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            ro = Path(d) / "ro"
+            (ro / "sub").mkdir(parents=True)
+            outside = Path(d) / "outside"
+            outside.mkdir()
+            m = {"folders": [{"name": "ro", "path": str(ro), "read_only": True}, {"name": "sub", "path": str(ro / "sub")}]}
+            self.assertEqual(lsw.writable_over(m, str(ro), ignore="ro"), str(ro / "sub"))  # A writable share inside it.
+            with self.assertRaises(lsw.Failure):
+                lsw.check_read_only(m, str(ro), ignore="ro")
+            self.assertIsNone(lsw.writable_over({"folders": []}, str(ro)))
+            os.symlink(outside, ro / "away")
+            self.assertEqual(lsw.links_out(str(ro)), ro / "away")
+            with self.assertRaises(lsw.Failure):
+                lsw.check_read_only({"folders": []}, str(ro))
