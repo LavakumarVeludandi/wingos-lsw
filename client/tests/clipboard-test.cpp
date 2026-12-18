@@ -91,6 +91,9 @@ private Q_SLOTS:
         const QByteArray noPage("Version:0.9\r\nStartHTML:-1\r\nEndHTML:-1\r\nStartFragment:0000000089\r\nEndFragment:0000000097\r\n<i>a</i>");
         QCOMPARE(noPage.indexOf("<i>"), 89);
         QVERIFY(Clipboard::fromWindowsHtml(noPage).endsWith(QStringLiteral("<i>a</i>")));
+        // An 8-bit code page instead of UTF-8 (.NET Framework writes that).
+        const QByteArray latin("Version:0.9\r\nStartHTML:-1\r\nEndHTML:-1\r\nStartFragment:0000000089\r\nEndFragment:0000000100\r\n<i>caf\xe9</i>");
+        QVERIFY(Clipboard::fromWindowsHtml(latin).endsWith(QStringLiteral("<i>café</i>")));
         // Nonsense numbers and data.
         for (const char *bad : {"", "hello", "<b>x</b>", "StartHTML:5\r\nEndHTML:99999\r\n<b>", "StartHTML:20\r\nEndHTML:3\r\n<b>", "StartHTML:-9\r\nEndHTML:9\r\n<b>",
                                 "StartHTML:99999999999999999999\r\nEndHTML:9\r\n<b>", "StartHTML:"}) {

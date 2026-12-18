@@ -14,6 +14,7 @@
 // Settings' "Open Windows desktop"; the arguments arrive the same way.
 
 #include "client.h"
+#include "clipboard.h"
 #include "desktopwindow.h"
 #include "rail.h"
 #include "railwindow.h"
@@ -226,8 +227,15 @@ int main(int argc, char **argv)
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
             client.bridge().send(bridgeproto::Hello, QByteArrayLiteral("1"));
+        } else if (type == bridgeproto::ClipHtml && payload.size() > 8 && client.clipboard()) {
+            client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
         }
     });
+    if (client.clipboard()) {
+        QObject::connect(client.clipboard(), &Clipboard::htmlForWindows, &app, [&client](quint64 hash, const QByteArray &html) {
+            client.bridge().send(bridgeproto::ClipHtml, bridgeproto::withHash(hash, html));
+        });
+    }
 
     // Pause when idle: nothing on screen for a while ends the connection, so
     // lsw can pause the machine. Apps keep running in Windows.

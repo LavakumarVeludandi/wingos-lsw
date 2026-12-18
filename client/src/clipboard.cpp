@@ -1,4 +1,5 @@
 #include "clipboard.h"
+#include "bridgeproto.h"
 
 #include <QBuffer>
 #include <QClipboard>
@@ -7,6 +8,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QMimeData>
+#include <QStringDecoder>
 #include <QtEndian>
 
 #include <freerdp/channels/cliprdr.h>
@@ -429,6 +431,10 @@ void Clipboard::fetchNext()
         if (const QString html = fromWindowsHtml(m_html); !html.isEmpty()) {
             mime->setHtml(html);
         }
+        m_ownHash = m_text.isEmpty() ? 0 : bridgeproto::textHash(m_text);
+        if (!mime->hasHtml()) {
+            useBridgeHtml(mime, m_ownHash);
+        }
         // RTF is 7-bit text; Windows ends it with a zero.
         if (m_rtf.startsWith("{\\rtf")) {
             const qsizetype zero = m_rtf.indexOf('\0');
@@ -583,6 +589,58 @@ QByteArray Clipboard::toWindowsFiles(const QByteArray &uriList, quint32 flags)
     return result;
 }
 
+QMimeData *Clipboard::useBridgeHtml(QMimeData *mime, quint64 textHash)
+{
+    if (textHash == 0 || textHash != m_bridgeHash || m_bridgeHtml.isEmpty()
+        || QDateTime::currentMSecsSinceEpoch() - m_bridgeAt > answerMs) {
+        return nullptr;
+    }
+    const QString html = fromWindowsHtml(m_bridgeHtml);
+    m_bridgeHtml.clear();
+    m_bridgeHash = 0;
+    if (html.isEmpty()) {
+        return nullptr;
+    }
+    mime->setHtml(html);
+    return mime;
+}
+
+void Clipboard::bridgeHtml(quint64 textHash, const QByteArray &windowsHtml)
+{
+    if (windowsHtml.size() > maxFormattedBytes) {
+        return;
+    }
+    m_bridgeHtml = windowsHtml;
+    m_bridgeHash = textHash;
+    m_bridgeAt = QDateTime::currentMSecsSinceEpoch();
+    // The copy may be on the desktop's clipboard already, without it.
+    const QMimeData *current = QGuiApplication::clipboard()->mimeData();
+    if (!current || m_ownHash != textHash || current->hasHtml() || !current->hasFormat(ownMark)
+        || current->data(ownMark) != ownMarkValue()) {
+        return;
+    }
+    auto *mime = new QMimeData;
+    for (const QString &format : current->formats()) {
+        mime->setData(format, current->data(format));
+    }
+    if (current->hasImage()) {
+        mime->setImageData(current->imageData());
+    }
+    if (current->hasUrls()) {
+        mime->setUrls(current->urls());
+    }
+    if (!useBridgeHtml(mime, textHash)) {
+        delete mime;
+        return;
+    }
+    m_settingOwn = true;
+    QGuiApplication::clipboard()->setMimeData(mime);
+    m_settingOwn = false;
+    if (debugging()) {
+        qInfo("clipboard: added lsw-bridge's HTML to Windows' copy");
+    }
+}
+
 QByteArray Clipboard::toWindowsHtml(const QString &source)
 {
     QByteArray html = source.toUtf8();
@@ -649,9 +707,15 @@ QString Clipboard::fromWindowsHtml(const QByteArray &data)
     if (html.trimmed().isEmpty()) {
         return {};
     }
-    // Windows' format is always UTF-8 and does not say so; apps here guess
-    // when nobody tells them.
-    return QStringLiteral("<meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\">") + QString::fromUtf8(html);
+    // Windows' format is meant to be UTF-8 and does not say so; apps here
+    // guess when nobody tells them. Some Windows programs (.NET Framework's
+    // own clipboard) write their 8-bit code page instead.
+    QStringDecoder utf8(QStringDecoder::Utf8);
+    QString text = utf8(html);
+    if (utf8.hasError()) {
+        text = QString::fromLatin1(html);
+    }
+    return QStringLiteral("<meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\">") + text;
 }
 
 void Clipboard::announce(bool afterDrop)
@@ -675,6 +739,13 @@ void Clipboard::announce(bool afterDrop)
     }
     if (mime && mime->hasHtml()) {
         formats.append({ownHtmlFormat, htmlFormatName});
+        // Windows drops the format; lsw-bridge adds it to Windows' copy.
+        if (mime->hasText()) {
+            const QByteArray html = toWindowsHtml(mime->html());
+            if (!html.isEmpty() && html.size() <= maxFormattedBytes) {
+                Q_EMIT htmlForWindows(bridgeproto::textHash(toWindowsText(mime->text())), html);
+            }
+        }
     }
     if (mime && std::any_of(rtfTypes.begin(), rtfTypes.end(), [mime](const QString &type) { return mime->hasFormat(type); })) {
         formats.append({ownRtfFormat, rtfFormatName});

@@ -23,6 +23,18 @@ private Q_SLOTS:
         }
     }
 
+    void textHashStopsAtZero()
+    {
+        const QByteArray a("h\0i\0\0\0junk", 10);
+        const QByteArray b("h\0i\0", 4);
+        QCOMPARE(bridgeproto::textHash(a), bridgeproto::textHash(b));
+        QVERIFY(bridgeproto::textHash(b) != bridgeproto::textHash(QByteArray("h\0j\0", 4)));
+        // FNV-1a's offset for nothing; the Windows side must give the same.
+        QCOMPARE(bridgeproto::textHash(QByteArray()), 14695981039346656037ull);
+        QCOMPARE(bridgeproto::textHash(QByteArray("a\0", 2)), 0x089be207b544f1e4ull);
+        QCOMPARE(bridgeproto::hashOf(bridgeproto::withHash(0x0102030405060708ull, "x")), 0x0102030405060708ull);
+    }
+
     void refusesNonsense()
     {
         bridgeproto::Reader r;

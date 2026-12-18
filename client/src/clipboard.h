@@ -23,6 +23,8 @@
 // context does that part: files copied in Windows show up in a folder of
 // their own (FUSE) that reads them from Windows, and Windows reads files
 // copied here through the clipboard channel, those and no others.
+class QMimeData;
+
 class Clipboard : public QObject
 {
     Q_OBJECT
@@ -42,6 +44,9 @@ public:
     // what Windows sent is not that.
     static QByteArray toWindowsHtml(const QString &html);
     static QString fromWindowsHtml(const QByteArray &data);
+    // HTML for a Windows copy, from lsw-bridge: added to the desktop's copy
+    // whose text has `textHash`, whether it is made yet or not.
+    void bridgeHtml(quint64 textHash, const QByteArray &windowsHtml);
 
     // Offers Windows these files in place of what the desktop's clipboard
     // holds, whatever happens to that meanwhile (a window getting the focus
@@ -65,6 +70,8 @@ public:
 
 Q_SIGNALS:
     void dropReady(bool ok);
+    // HTML for lsw-bridge to add to Windows' copy of the desktop's one.
+    void htmlForWindows(quint64 textHash, const QByteArray &windowsHtml);
 
 private:
     static UINT monitorReady(CliprdrClientContext *context, const CLIPRDR_MONITOR_READY *ready);
@@ -117,6 +124,13 @@ private:
     QByteArray m_image;
     QByteArray m_fileList;
     bool m_settingOwn = false;
+    // lsw-bridge's HTML for a Windows copy (bridgeHtml), until it is used,
+    // and the text hash of the copy last put on the desktop's clipboard.
+    QByteArray m_bridgeHtml;
+    quint64 m_bridgeHash = 0;
+    qint64 m_bridgeAt = 0;
+    quint64 m_ownHash = 0;
+    QMimeData *useBridgeHtml(QMimeData *mime, quint64 textHash);
     // Files dropped on a window, offered instead of the clipboard's.
     QList<QUrl> m_dropped;
     bool m_dropPending = false;

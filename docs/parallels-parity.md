@@ -27,7 +27,7 @@ The rest can be done from the Linux side over RDP.
 |---|---|---|---|
 | Copy and paste files, both ways | The same | Works | |
 | Copy and paste pictures | The same | Works | |
-| Copy and paste formatted text | The same | Works as RTF (office apps). HTML (browsers) arrives as plain text: Windows holds it back | Helper for HTML |
+| Copy and paste formatted text | The same | RTF (office apps) works; HTML (browsers) works both ways with `lsw-bridge` running in Windows | Helper installed by hand for now |
 | Drag files onto a Windows app | The same | Built as a paste into the window; see below | Helper for a true drop |
 | Drag files out of a Windows app | The same | Missing | Helper |
 

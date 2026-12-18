@@ -17,7 +17,47 @@ inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
     Hello = 1,
+    // Both ways: formatted text for a copy, which Windows' own clipboard
+    // channel drops. textHash() of the copy's plain text (8 bytes, little
+    // endian), then Windows' "HTML Format" as it is on its clipboard. Only
+    // added to the copy whose text has that hash.
+    ClipHtml = 2,
 };
+
+// FNV-1a over UTF-16 text as Windows holds it (CF_UNICODETEXT), up to its
+// first zero: the two sides' way to tell they mean the same copy.
+inline quint64 textHash(const QByteArray &utf16)
+{
+    quint64 h = 14695981039346656037ull;
+    for (qsizetype i = 0; i + 1 < utf16.size(); i += 2) {
+        if (utf16[i] == 0 && utf16[i + 1] == 0) {
+            break;
+        }
+        for (const char c : {utf16[i], utf16[i + 1]}) {
+            h ^= quint8(c);
+            h *= 1099511628211ull;
+        }
+    }
+    return h;
+}
+
+inline QByteArray withHash(quint64 hash, const QByteArray &payload)
+{
+    QByteArray out;
+    for (int i = 0; i < 8; ++i) {
+        out.append(char((hash >> (8 * i)) & 0xff));
+    }
+    return out + payload;
+}
+
+inline quint64 hashOf(const QByteArray &payload)
+{
+    quint64 h = 0;
+    for (int i = 0; i < 8 && i < payload.size(); ++i) {
+        h |= quint64(quint8(payload[i])) << (8 * i);
+    }
+    return h;
+}
 
 inline QByteArray frame(quint8 type, const QByteArray &payload)
 {
