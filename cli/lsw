@@ -306,7 +306,7 @@ def run(name, m, program, args, title=None, app=None):
     lines = connection_lines(m) + [app]
     setup = bridge_setup(name, m)
     if setup:
-        lines.append(setup[1])
+        lines += setup[1]
     lines.append(f"/p:{password}")  # Last, and only ever on stdin.
 
     STATE.mkdir(parents=True, exist_ok=True)
@@ -571,7 +571,15 @@ def bridge_setup(name, m):
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True, mode=0o700)
     shutil.copyfile(exe, folder / "lsw-bridge.exe")
-    return ["--bridge-setup", "install" if wanted else "remove"], f"/drive:lsw-setup,{folder}"
+    if not wanted:
+        return ["--bridge-setup", "remove"], [f"/drive:lsw-setup,{folder}"]
+    # Files dropped on Windows apps: links to them, one folder per drop
+    # (rmtree takes the links away, never what they point to).
+    drop = runtime / "lsw" / f"drop-{name}"
+    shutil.rmtree(drop, ignore_errors=True)
+    drop.mkdir(parents=True, mode=0o700)
+    return (["--bridge-setup", "install", "--drop-dir", str(drop)],
+            [f"/drive:lsw-setup,{folder}", f"/drive:lsw-drop,{drop}"])
 
 
 def device_args(m):

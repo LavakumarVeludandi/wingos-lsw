@@ -29,7 +29,10 @@
 #include <optional>
 
 #include <QBuffer>
+#include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
@@ -73,6 +76,9 @@ struct Options {
     // to install when it is missing or old.
     // "install" or "remove".
     QString bridgeSetup;
+    // Shown to Windows as \\tsclient\lsw-drop: links to the files dropped
+    // on its apps, one folder per drop.
+    QString dropDir;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -91,6 +97,8 @@ Options parse(int argc, char **argv)
             (a == "--app-id" ? o.appId : a == "--title" ? o.title : a == "--icon" ? o.icon : a == "--reason" ? o.reason : a == "--machine" ? o.machine : a == "--lsw" ? o.lsw : o.program) = value;
         } else if (a == "--bridge-setup" && i + 1 < argc) {
             o.bridgeSetup = QString::fromUtf8(argv[++i]);
+        } else if (a == "--drop-dir" && i + 1 < argc) {
+            o.dropDir = QString::fromUtf8(argv[++i]);
         } else if (a == "--idle-minutes" && i + 1 < argc) {
             o.idleMinutes = QByteArray(argv[++i]).toDouble();
         } else if (a == "/args-from:stdin") {
@@ -301,9 +309,12 @@ int main(int argc, char **argv)
         }
     });
     QObject::connect(&client, &Client::connectionBack, &app, [&] { bridgeAsked = false; });
+    int helperRunning = 0;
+    quint32 dropWindow = 0;
     QObject::connect(&client, &Client::bridgeMessage, &app, [&](quint8 type, const QByteArray &payload) {
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
+            helperRunning = payload.toInt();
             bridgeWait.stop();
             if (payload.toInt() < bridgeproto::helperVersion && options.bridgeSetup == QLatin1String("install")) {
                 installBridge();
@@ -314,6 +325,12 @@ int main(int argc, char **argv)
             }
         } else if (type == bridgeproto::ClipHtml && payload.size() > 8 && client.clipboard()) {
             client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
+        } else if (type == bridgeproto::DropDone && payload.size() == 1) {
+            qInfo("lsw-client: %s", payload[0] ? "the app took the drop" : "nothing there took the drop");
+            // The helper stepped in front for the drop; the app comes back.
+            if (dropWindow) {
+                client.activate(dropWindow, true);
+            }
         } else if (type == bridgeproto::Ended && payload.size() == 4) {
             const quint32 token = quint32(quint8(payload[0])) | quint32(quint8(payload[1])) << 8 | quint32(quint8(payload[2])) << 16
                 | quint32(quint8(payload[3])) << 24;
@@ -323,6 +340,35 @@ int main(int argc, char **argv)
             syncApps(payload, options.lsw, options.machine);
         }
     });
+    // Files dropped on a Windows app: linked into a new folder of the drop
+    // folder (nothing is copied, so a film drops as fast as a picture), and
+    // lsw-bridge drags them onto the point as Explorer would.
+    rail.dropHandler = [&](quint32 id, QPoint at, const QStringList &files) {
+        if (helperRunning < 11 || options.dropDir.isEmpty()) {
+            return false;
+        }
+        dropWindow = id;
+        static int drops = 0;
+        const QString folder = QString::number(QDateTime::currentSecsSinceEpoch()) + u'-' + QString::number(++drops);
+        const QDir dir(options.dropDir);
+        if (!dir.mkpath(folder)) {
+            return false;
+        }
+        QStringList names;
+        for (const QString &file : files) {
+            QString name = QFileInfo(file).fileName();
+            if (name.isEmpty() || name.contains(u'\n') || name.contains(u'\\')) {
+                continue;
+            }
+            for (int n = 2; names.contains(name, Qt::CaseInsensitive); ++n) {
+                name = QStringLiteral("%1 %2").arg(n).arg(QFileInfo(file).fileName());
+            }
+            if (QFile::link(file, dir.filePath(folder + u'/' + name))) {
+                names.append(name);
+            }
+        }
+        return !names.isEmpty() && client.bridge().send(bridgeproto::DropFiles, bridgeproto::dropFiles(at.x(), at.y(), folder, names));
+    };
     // Sent again with the helper's hello, for one that wasn't listening yet.
     QObject::connect(&rail, &Rail::watchProgram, &app, [&client](quint32 token, const QString &program) {
         client.bridge().send(bridgeproto::Watch, bridgeproto::u32(token) + program.toUtf8());

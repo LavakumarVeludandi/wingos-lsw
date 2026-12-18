@@ -69,7 +69,9 @@ void startSelfTest(Rail *rail, Client *client)
             QTimer::singleShot(1500, rail, [=] {
                 RailWindow *w = rail->window(id);
                 if (w && w->title().contains(target, Qt::CaseInsensitive)) {
-                    rail->dropFiles(w, {QUrl::fromLocalFile(dropped)}, true);
+                    // LSW_TEST_DROP_REAL: a true drop, in the window's middle.
+                    const bool real = qEnvironmentVariableIsSet("LSW_TEST_DROP_REAL");
+                    rail->dropFiles(w, {QUrl::fromLocalFile(dropped)}, !real, w->toRemote(QPointF(w->width() / 2.0, w->height() / 2.0)));
                 }
             });
         });

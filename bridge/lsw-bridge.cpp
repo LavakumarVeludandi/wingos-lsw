@@ -7,6 +7,7 @@
 
 #include <windows.h>
 #include <knownfolders.h>
+#include <ole2.h>
 #include <psapi.h>
 #include <tlhelp32.h>
 #include <shlobj.h>
@@ -16,7 +17,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <map>
+#include <vector>
 #include <string>
 
 namespace
@@ -24,13 +27,13 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "4";
+constexpr char version[] = "11";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
-enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5 };
+enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -115,9 +118,14 @@ bool sendNow(uint8_t type, const std::string &payload)
 }
 
 DWORD WINAPI watchThread(void *arg);
+DWORD WINAPI dropThread(void *arg);
 
 void handle(HANDLE, uint8_t type, const std::string &payload)
 {
+    if (type == DropFiles && payload.size() > 8 && payload.size() < 1024 * 1024) {
+        CloseHandle(CreateThread(nullptr, 0, dropThread, new std::string(payload), 0, nullptr));
+        return;
+    }
     if (type == Watch && payload.size() > 4 && payload.size() < 4 + MAX_PATH) {
         CloseHandle(CreateThread(nullptr, 0, watchThread, new std::string(payload), 0, nullptr));
         return;
@@ -520,6 +528,138 @@ DWORD WINAPI appsThread(void *)
             say("sent the app list, bytes ", std::to_string(list.size()).c_str());
         }
     }
+}
+
+// ---------------------------------------------------------------- drops
+
+// The drag's source: it lets go once the cursor has been over the target a
+// moment. The mouse button plays no part, so the app under the point sees
+// only a drag arriving and a drop, as from Explorer.
+class DropSource : public IDropSource
+{
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override
+    {
+        if (id == IID_IUnknown || id == IID_IDropSource) {
+            *out = static_cast<IDropSource *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD) override
+    {
+        if (escape || GetTickCount() - started > 5000) {
+            return DRAGDROP_S_CANCEL;
+        }
+        return ++asked > 3 && GetTickCount() - started > 300 ? DRAGDROP_S_DROP : S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+
+    ULONG refs = 1;
+    int asked = 0;
+    DWORD started = GetTickCount();
+};
+
+struct Nudge {
+    int x;
+    int y;
+    DWORD thread;
+};
+
+// Turns the drag's loop: a mouse move posted to the window the drag
+// captured the mouse with, while the cursor stands on the point. Posted,
+// not real input, which Windows gives only to the program in front.
+DWORD WINAPI nudgeThread(void *arg)
+{
+    const Nudge at = *static_cast<Nudge *>(arg);
+    delete static_cast<Nudge *>(arg);
+    bool found = false;
+    for (int i = 0; i <= 60; ++i) {
+        Sleep(50);
+        GUITHREADINFO info{};
+        info.cbSize = sizeof(info);
+        if (!GetGUIThreadInfo(at.thread, &info) || !info.hwndCapture) {
+            continue;
+        }
+        if (!found) {
+            found = true;
+            say("the drag has the mouse");
+        }
+        SetCursorPos(at.x + (i % 2 && i < 60 ? 1 : 0), at.y);
+        POINT p{at.x, at.y};
+        ScreenToClient(info.hwndCapture, &p);
+        PostMessageW(info.hwndCapture, WM_MOUSEMOVE, 0, MAKELPARAM(p.x, p.y));
+    }
+    if (!found) {
+        say("the drag never took the mouse");
+    }
+    return 0;
+}
+
+std::wstring wide(const std::string &s)
+{
+    std::wstring out(s.size(), L'\0');
+    out.resize(size_t(MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), out.data(), int(out.size()))));
+    return out;
+}
+
+DWORD WINAPI dropThread(void *arg)
+{
+    const std::string payload = *static_cast<std::string *>(arg);
+    delete static_cast<std::string *>(arg);
+    int32_t point[2];
+    std::memcpy(point, payload.data(), 8);
+    std::vector<std::wstring> lines;
+    size_t at = 8;
+    while (at <= payload.size()) {
+        const size_t end = std::min(payload.find('\n', at), payload.size());
+        lines.push_back(wide(payload.substr(at, end - at)));
+        at = end + 1;
+    }
+    bool taken = false;
+    say("drop asked for, files ", std::to_string(lines.size() - 1).c_str());
+    const HRESULT ole = OleInitialize(nullptr);
+    if (FAILED(ole)) {
+        say("OLE didn't start, error ", std::to_string(ole).c_str());
+    }
+    std::vector<PIDLIST_ABSOLUTE> items;
+    for (size_t i = 1; i < lines.size(); ++i) {
+        const std::wstring path = L"\\\\tsclient\\lsw-drop\\" + lines[0] + L"\\" + lines[i];
+        if (PIDLIST_ABSOLUTE item = ILCreateFromPathW(path.c_str())) {
+            items.push_back(item);
+        } else {
+            say("can't reach a dropped file, error ", std::to_string(GetLastError()).c_str());
+        }
+    }
+    IShellItemArray *array = nullptr;
+    IDataObject *data = nullptr;
+    if (!items.empty() && SUCCEEDED(SHCreateShellItemArrayFromIDLists(UINT(items.size()), const_cast<PCIDLIST_ABSOLUTE_ARRAY>(items.data()), &array))
+        && SUCCEEDED(array->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&data)))) {
+        say("dragging to ", (std::to_string(point[0]) + "," + std::to_string(point[1])).c_str());
+        SetCursorPos(point[0], point[1]);
+        CloseHandle(CreateThread(nullptr, 0, nudgeThread, new Nudge{point[0], point[1], GetCurrentThreadId()}, 0, nullptr));
+        DropSource source;
+        DWORD effect = DROPEFFECT_NONE;
+        const HRESULT done = DoDragDrop(data, &source, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
+        taken = done == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE;
+        say(taken ? "drop taken, files " : "drop not taken, files ", std::to_string(items.size()).c_str());
+    }
+    if (data) {
+        data->Release();
+    }
+    if (array) {
+        array->Release();
+    }
+    for (PIDLIST_ABSOLUTE item : items) {
+        ILFree(item);
+    }
+    OleUninitialize();
+    sendNow(DropDone, std::string(1, taken ? '\1' : '\0'));
+    return 0;
 }
 
 // ---------------------------------------------------------------- launches

@@ -2,6 +2,7 @@
 
 #include "client.h"
 
+#include <functional>
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QHash>
@@ -119,7 +120,10 @@ public:
     // Files dropped on a window: pasted into it, RDP having no way to drop.
     // Only once Windows says that window is the one in front, so they never
     // land in another. With `dryRun` (the self-test) nothing is pasted.
-    void dropFiles(RailWindow *window, const QList<QUrl> &urls, bool dryRun = false);
+    void dropFiles(RailWindow *window, const QList<QUrl> &urls, bool dryRun = false, QPoint at = {});
+    // A true drop at a point of Windows' screen, through lsw-bridge; false
+    // when it can't, and the files are pasted instead.
+    std::function<bool(quint32 id, QPoint at, const QStringList &files)> dropHandler;
     // Our close (taskbar, Alt+F4): off the screen now, Windows told after.
     void closeRequested(RailWindow *window);
     void loadingShown(quint32 token);

@@ -107,6 +107,9 @@ public:
     // The loading window as it looks now.
     QImage loadingSnapshot(qreal dpr) const;
 
+    // A point of this window in Windows' screen.
+    QPoint toRemote(const QPointF &local) const;
+
 protected:
     bool event(QEvent *event) override;
     void exposeEvent(QExposeEvent *event) override;
@@ -135,7 +138,6 @@ private:
     // The size the window is on its way to, or has.
     QSize intendedSize() const;
     void renderRemote();
-    QPoint toRemote(const QPointF &local) const;
     void sendButton(QMouseEvent *event, bool down);
     void releaseKeys();
     void sendIcon();

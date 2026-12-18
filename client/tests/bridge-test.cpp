@@ -55,6 +55,13 @@ private Q_SLOTS:
         QVERIFY(!bridgeproto::parseApps(QByteArray("\xff\xff\xff\xff", 4), apps));
     }
 
+    void dropPayload()
+    {
+        const QByteArray p = bridgeproto::dropFiles(-5, 300, QStringLiteral("17"), {QStringLiteral("a b.png"), QStringLiteral("é.mp4")});
+        QCOMPARE(p.left(8), QByteArray("\xfb\xff\xff\xff\x2c\x01\0\0", 8));
+        QCOMPARE(QString::fromUtf8(p.mid(8)), QStringLiteral("17\na b.png\né.mp4"));
+    }
+
     void refusesNonsense()
     {
         bridgeproto::Reader r;

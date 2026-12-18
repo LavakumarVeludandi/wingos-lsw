@@ -711,7 +711,7 @@ bool RailWindow::event(QEvent *event)
         }
         drop->setDropAction(Qt::CopyAction);
         drop->accept();
-        m_rail->dropFiles(this, urls);
+        m_rail->dropFiles(this, urls, false, toRemote(drop->position()));
         return true;
     }
     case QEvent::NativeGesture:

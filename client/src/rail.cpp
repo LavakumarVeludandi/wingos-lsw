@@ -1716,9 +1716,24 @@ void Rail::closeUnanswered(quint32 id, bool end)
     Q_EMIT closeStalled(id, it->pid, m_processes.value(id));
 }
 
-void Rail::dropFiles(RailWindow *window, const QList<QUrl> &urls, bool dryRun)
+void Rail::dropFiles(RailWindow *window, const QList<QUrl> &urls, bool dryRun, QPoint at)
 {
     const quint32 id = window->remoteId();
+    if (!dryRun && dropHandler) {
+        QStringList files;
+        for (const QUrl &url : urls) {
+            if (url.isLocalFile()) {
+                files.append(url.toLocalFile());
+            }
+        }
+        // Windows' window in front first: the drop goes to what is under the point.
+        m_active = id;
+        m_client->activate(id, true);
+        if (!files.isEmpty() && dropHandler(id, at, files)) {
+            log(id, QStringLiteral("%1 files dropped through the helper").arg(files.size()));
+            return;
+        }
+    }
     Clipboard *clipboard = m_client->clipboard();
     disconnect(clipboard, &Clipboard::dropReady, this, nullptr);
     // An earlier drop still waiting for its window must not paste these.

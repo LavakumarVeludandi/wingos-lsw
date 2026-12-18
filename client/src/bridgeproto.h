@@ -9,6 +9,7 @@
 #include <QList>
 #include <QPair>
 #include <QString>
+#include <QStringList>
 
 namespace bridgeproto
 {
@@ -16,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 4;
+inline constexpr int helperVersion = 11;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -35,7 +36,27 @@ enum Type : quint8 {
     // Helper to client: the u32 token of a Watch whose program has ended (or
     // never started); its loading window has nothing more to wait for.
     Ended = 5,
+    // Client to helper: files dropped on a Windows app. The point in
+    // Windows' screen (two i32), then UTF-8 lines: the drop's folder in
+    // \\tsclient\lsw-drop, then each file's name in it. The helper drags
+    // them there as Explorer would.
+    DropFiles = 6,
+    // Helper to client: a byte, 1 when the app under the point took the
+    // drop, 0 when it refused it or nothing was there.
+    DropDone = 7,
 };
+
+// A DropFiles payload.
+inline QByteArray dropFiles(int x, int y, const QString &folder, const QStringList &names)
+{
+    QByteArray out;
+    for (const qint32 v : {qint32(x), qint32(y)}) {
+        for (int i = 0; i < 4; ++i) {
+            out.append(char((quint32(v) >> (8 * i)) & 0xff));
+        }
+    }
+    return out + QStringList(QStringList{folder} + names).join(u'\n').toUtf8();
+}
 
 inline QByteArray u32(quint32 n)
 {
