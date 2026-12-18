@@ -43,6 +43,7 @@
 #include <QGuiApplication>
 #include <QStyleHints>
 #include <QDBusConnection>
+#include <QDirIterator>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
 #include <QIcon>
@@ -465,7 +466,7 @@ int main(int argc, char **argv)
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
             helperRunning = payload.toInt();
-            rail.setNotificationsForwarded(helperRunning >= 29);
+            rail.setNotificationsForwarded(helperRunning >= 29 && !options.isolated);
             // A little later: right after an upgrade the old helper may still
             // hold the channel and swallow what is sent now.
             QTimer::singleShot(2000, &app, [&, version = helperRunning] {
@@ -526,7 +527,7 @@ int main(int argc, char **argv)
             static const char *const kinds[] = {"open", "show", "link", "app", "with"};
             QProcess::startDetached(options.lsw, {QStringLiteral("open-from-windows"), options.machine, QLatin1String(kinds[quint8(payload[0])]),
                                                   QString::fromUtf8(payload.mid(1))});
-        } else if (type == bridgeproto::Notify && payload.size() >= 6) {
+        } else if (type == bridgeproto::Notify && payload.size() >= 6 && !options.isolated) {
             QList<QByteArray> parts;
             qsizetype at = 0;
             while (parts.size() < 3 && at + 2 <= payload.size()) {
@@ -539,8 +540,9 @@ int main(int argc, char **argv)
                 qInfo("lsw-client: a Windows notification from %s", qPrintable(app));
                 QDBusMessage notify = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
                                                                      QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+                // The body as plain text: GNOME reads markup in it.
                 notify << app + QStringLiteral(" (Windows)") << 0u << QStringLiteral("org.wingos.lsw.App") << QString::fromUtf8(parts[1])
-                       << QString::fromUtf8(parts[2]) << QStringList() << QVariantMap() << -1;
+                       << QString::fromUtf8(parts[2]).toHtmlEscaped() << QStringList() << QVariantMap() << -1;
                 QDBusConnection::sessionBus().asyncCall(notify);
             }
         } else if (type == bridgeproto::Attention && payload.size() == 4) {
@@ -595,6 +597,19 @@ int main(int argc, char **argv)
                 }
                 if (real.startsWith(target + u'/')) {
                     refused = true;  // A folder holding a read-only one: not given writable.
+                }
+            }
+            // A dropped folder, while some folder is read-only: no link in it
+            // may lead outside it, or Windows could write through it.
+            if (!refused && !options.readOnly.isEmpty() && QFileInfo(target).isDir()
+                && !std::any_of(options.readOnly.cbegin(), options.readOnly.cend(), [&](const auto &p) { return target.startsWith(p.second); })) {
+                QDirIterator it(target, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+                while (!refused && it.hasNext()) {
+                    const QFileInfo entry(it.next());
+                    if (entry.isSymLink()) {
+                        const QString to = entry.canonicalFilePath();
+                        refused = to.isEmpty() || !(to == target || to.startsWith(target + u'/'));
+                    }
                 }
             }
             if (!refused && QFile::link(target, dir.filePath(folder + u'/' + name))) {
