@@ -36,7 +36,7 @@ The rest can be done from the Linux side over RDP.
 | Parallels on a Mac | On GNOME | lsw today | Needs |
 |---|---|---|---|
 | "Open With" a Windows app; make it the default for a type | Files, "Open With" | Built, not tested with a real file | |
-| Share chosen folders, read-only if wanted | The same | Any folders, read and write (`lsw share`, or + in the app) | Read-only missing |
+| Share chosen folders, read-only if wanted | The same | Works: any folders (`lsw share`, or + in the app); read-only with `--read-only` or the lock button, through a read-only view (fuse-overlayfs). Windows is told a delete worked though nothing changed | |
 | Desktop, Documents, Pictures, Downloads are the same folders on both sides | The same | Built, a switch (Same Folders as Linux, off by default): Windows' Documents, Pictures, Music and Videos point at the Linux ones after their files move over; off points them back. Downloads and Desktop stay Windows' own, so downloads keep Windows' internet mark. Not yet tried live | |
 | Windows' disks in Finder | In Files' sidebar | Missing | Helper |
 | "Open on Mac" / "Show in Finder" inside Windows | "Open in Linux" / "Show in Files" | Works: Explorer's menu (under "Show more options" on Windows 11); a Windows-only file is copied over first. Programs and scripts are never opened | |

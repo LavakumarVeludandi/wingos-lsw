@@ -854,8 +854,27 @@ def device_args(m):
     elif m.get("same_folders"):
         out += [f"/drive:lsw-{windows},{path}" for windows, path in xdg_folders()]
     for f in m.get("folders", []):
-        out.append(f"/drive:{f['name']},{f['path']}")
+        out.append(f"/drive:{f['name']},{read_only_view(f['path']) if f.get('read_only') else f['path']}")
     return out
+
+
+def read_only_view(path):
+    """A read-only view of a folder (fuse-overlayfs with only a lower
+    layer), for Windows to share in its place: FreeRDP's drives can't be
+    read-only. Kept mounted for later connections."""
+    import hashlib
+    if not shutil.which("fuse-overlayfs"):
+        raise Failure("Read-only folders need fuse-overlayfs (sudo dnf install fuse-overlayfs).")
+    if "," in path or ":" in path:
+        raise Failure(f"{path}: a folder with a comma or colon in its path can't be shared read-only.")
+    view = Path(os.environ.get("XDG_RUNTIME_DIR") or STATE) / "lsw" / "read-only" / hashlib.sha256(path.encode()).hexdigest()[:16]
+    if os.path.ismount(view):
+        return str(view)
+    view.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run(["fuse-overlayfs", "-o", f"lowerdir={path}", str(view)], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Failure(f"Couldn't make a read-only view of {path}: {r.stderr.strip()}")
+    return str(view)
 
 
 def check_folder(name, path, m):
@@ -1185,7 +1204,8 @@ def lent(m):
     if setting(m, "isolated"):
         parts.append("ISOLATED from Linux")
     folders = shared_folders(m)
-    parts.append(("folders: " + ", ".join(sorted(folders))) if folders else "no folders")
+    read_only = {f["name"] for f in m.get("folders", []) if f.get("read_only")}
+    parts.append(("folders: " + ", ".join(n + (" (read-only)" if n in read_only else "") for n in sorted(folders))) if folders else "no folders")
     return "; ".join(parts)
 
 
@@ -1248,15 +1268,31 @@ def cmd_autostart(a):
             print(f"{name}: {e}", file=sys.stderr)
 
 
-def share_folder(name, folder, share=None):
+def share_folder(name, folder, share=None, read_only=False):
     """Shows a folder to a machine; returns the share's name, its path and the machine."""
     data = load()
     name, m = machine(data, name)
     share = share or Path(folder).expanduser().resolve().name
     path = check_folder(share, folder, m)
-    m.setdefault("folders", []).append({"name": share, "path": path})
+    m.setdefault("folders", []).append({"name": share, "path": path} | ({"read_only": True} if read_only else {}))
     save(data)
     return share, path, m
+
+
+def set_read_only(name, share, on):
+    """Makes a chosen folder read-only for Windows, or not; returns the machine."""
+    data = load()
+    name, m = machine(data, name)
+    f = next((f for f in m.get("folders", []) if f["name"].lower() == share.lower()), None)
+    if f is None:
+        raise Failure(f"{name} has no chosen folder called '{share}' (the home folder can't be read-only).")
+    if on:
+        read_only_view(f["path"])  # Fails now, not at the next connection.
+        f["read_only"] = True
+    else:
+        f.pop("read_only", None)
+    save(data)
+    return m
 
 
 def unshare_folder(name, share):
@@ -1275,8 +1311,8 @@ def unshare_folder(name, share):
 
 def cmd_share(a):
     name, m = machine(load(), a.machine)
-    share, path, m = share_folder(name, a.folder, a.name)
-    print(f"{path} is \\\\tsclient\\{share} on {name}.")
+    share, path, m = share_folder(name, a.folder, a.name, a.read_only)
+    print(f"{path} is \\\\tsclient\\{share} on {name}{', read-only' if a.read_only else ''}.")
     if m["kind"] == "remote":
         print("Everyone signed in to that PC as this user can read and change it while you are connected.")
     changed_note(name)
@@ -1431,6 +1467,7 @@ def main(argv=None):
     s.add_argument("machine")
     s.add_argument("folder")
     s.add_argument("--as", dest="name", help="the name Windows sees (default: the folder's)")
+    s.add_argument("--read-only", action="store_true", help="Windows can read it but not change it")
     s.set_defaults(func=cmd_share)
     s = sub.add_parser("unshare", help="stop showing a folder to a machine")
     s.add_argument("machine")

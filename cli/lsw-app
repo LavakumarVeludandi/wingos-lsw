@@ -276,6 +276,12 @@ class MachinePage(Adw.NavigationPage):
         for share, path in sorted(lsw.shared_folders(self.m).items()):
             row = Adw.ActionRow(title=GLib.markup_escape_text(path), subtitle=GLib.markup_escape_text(f"\\\\tsclient\\{share}"))
             row.add_prefix(Gtk.Image(icon_name="folder-symbolic"))
+            chosen = next((f for f in self.m.get("folders", []) if f["name"] == share), None)
+            if chosen is not None:
+                lock = Gtk.ToggleButton(icon_name="changes-prevent-symbolic", tooltip_text="Read Only: Windows can't change it",
+                                        valign=Gtk.Align.CENTER, css_classes=["flat"], active=bool(chosen.get("read_only")))
+                lock.connect("toggled", self.on_read_only, share)
+                row.add_suffix(lock)
             remove = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Stop Sharing", valign=Gtk.Align.CENTER, css_classes=["flat"])
             remove.connect("clicked", self.on_unshare, share)
             row.add_suffix(remove)
@@ -309,6 +315,13 @@ class MachinePage(Adw.NavigationPage):
                 self.window.toast(str(e))
 
         Gtk.FileDialog(title="Share a Folder With Windows").select_folder(self.window, None, chosen)
+
+    def on_read_only(self, button, share):
+        try:
+            on = button.get_active()
+            self.saved(lsw.set_read_only(self.name, share, on), f"\\\\tsclient\\{share} is {'read-only' if on else 'writable'}")
+        except lsw.Failure as e:
+            self.window.toast(str(e))
 
     def on_unshare(self, _, share):
         try:

@@ -275,3 +275,17 @@ class LinuxApps(unittest.TestCase):
                     os.environ.pop("XDG_DATA_DIRS", None)
                 else:
                     os.environ["XDG_DATA_DIRS"] = old[1]
+
+
+class ReadOnly(unittest.TestCase):
+    def test_view_shared_in_its_place(self):
+        real = lsw.read_only_view
+        lsw.read_only_view = lambda path: "/run/view/" + Path(path).name
+        try:
+            m = {"folders": [{"name": "work", "path": "/data/work", "read_only": True}, {"name": "pics", "path": "/data/pics"}]}
+            args = lsw.device_args(m)
+            self.assertIn("/drive:work,/run/view/work", args)
+            self.assertIn("/drive:pics,/data/pics", args)
+            self.assertEqual(lsw.shared_folders(m)["work"], "/data/work")  # Paths from Windows still map to the real folder.
+        finally:
+            lsw.read_only_view = real
