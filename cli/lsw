@@ -201,7 +201,10 @@ def wait_for_rdp(m):
 # ---------------------------------------------------------------- client
 
 def client_binary():
-    candidates = [os.environ.get("LSW_CLIENT"),
+    # The client installed with this lsw first: another one may be older
+    # and not know its options.
+    here = Path(os.path.realpath(__file__)).parent
+    candidates = [os.environ.get("LSW_CLIENT"), str(here.parent / "libexec" / "lsw" / "lsw-client"),
                   str(Path.home() / ".local/libexec/lsw/lsw-client"),
                   "/usr/local/libexec/lsw/lsw-client", "/usr/libexec/lsw/lsw-client"]
     for c in candidates:
@@ -321,6 +324,12 @@ def run(name, m, program, args, title=None, app=None):
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True)
     proc.stdin.write(("\n".join(lines) + "\n").encode())
     proc.stdin.close()
+    try:
+        code = proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        code = None  # Connecting, as it should be.
+    if code:
+        raise Failure(f"The Windows client stopped at once (code {code}). 'lsw logs {name}' shows why.")
     if setting(m, "pause_idle") and m["kind"] != "remote":
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "idle-watch", name],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)

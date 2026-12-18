@@ -93,6 +93,11 @@ Options parse(int argc, char **argv)
             o.prepareSession = true;
         } else if (a == "--desktop") {
             o.desktop = true;
+        } else if (a.startsWith("--")) {
+            // FreeRDP's own options start with / or +; this one is lsw's,
+            // from an lsw newer than this client.
+            std::fprintf(stderr, "lsw-client: unknown option %s; lsw and lsw-client are from different versions\n", a.constData());
+            std::exit(2);
         } else {
             o.freerdp.append(a);
         }
