@@ -221,7 +221,7 @@ class MachinePage(Adw.NavigationPage):
         behaviour = Adw.PreferencesGroup(title="This Machine")
         switches = [("bridge", "Windows Helper", "Installs lsw-bridge in Windows: formatted copy and paste, new apps in the app grid"),
                     ("same_folders", "Same Folders as Linux",
-                     "Windows' Desktop, Documents, Downloads, Pictures, Music and Videos become yours here; what is in them moves over")]
+                     "Windows' Documents, Pictures, Music and Videos become yours here; what is in them moves over")]
         if m["kind"] != "remote":
             switches[:0] = [("start_at_login", "Start at Login", "Windows is ready by the time you open an app"),
                             ("pause_idle", "Pause When Idle", "After 10 minutes with no Windows app open, then 10 with no connection")]

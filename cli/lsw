@@ -544,7 +544,7 @@ def shared_folders(m):
     if m.get("share_home"):
         out["home"] = str(Path.home())
     elif m.get("same_folders"):
-        # Only those six folders, each on its own, not all of home.
+        # Only those folders, each on its own, not all of home.
         for windows, path in xdg_folders():
             out[f"lsw-{windows}"] = path
     return out
@@ -561,12 +561,14 @@ def bridge_exe():
 
 
 # Windows' own folders, and the XDG names of the Linux ones they become.
-SAME_FOLDERS = (("Desktop", "DESKTOP"), ("Documents", "DOCUMENTS"), ("Downloads", "DOWNLOAD"),
-                ("Pictures", "PICTURES"), ("Music", "MUSIC"), ("Videos", "VIDEOS"))
+# Not Downloads or Desktop: what Windows downloads there must keep its
+# "from the internet" mark (Zone.Identifier), which Linux folders can't hold,
+# or Windows runs downloaded programs without a warning.
+SAME_FOLDERS = (("Documents", "DOCUMENTS"), ("Pictures", "PICTURES"), ("Music", "MUSIC"), ("Videos", "VIDEOS"))
 
 
 def xdg_folders(user_dir=None):
-    """(Windows name, Linux folder) for each of the six Linux has; one set to
+    """(Windows name, Linux folder) for each of the four Linux has; one set to
     the home folder itself counts as missing."""
     if user_dir is None:
         def user_dir(key):

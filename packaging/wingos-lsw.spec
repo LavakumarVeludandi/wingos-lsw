@@ -68,7 +68,8 @@ QT_QPA_PLATFORM=offscreen %ctest
 
 %changelog
 * Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-9
-- Same Folders shares only those six folders with Windows, not the whole home folder
+- Same Folders shares only its folders with Windows, not the whole home folder
+- Same Folders leaves Downloads and Desktop in Windows, so downloads keep their internet warnings
 * Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-8
 - Same Folders as Linux: Windows' Desktop, Documents, Downloads, Pictures, Music and Videos become the Linux ones (a switch, off by default)
 * Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-7

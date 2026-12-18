@@ -193,10 +193,10 @@ class SameFolders(unittest.TestCase):
                 lsw.xdg_folders = lambda user_dir=None: real_xdg(user_dir or dirs.get)
                 try:
                     # Home shared anyway: through it. Otherwise each folder on its own, never all of home.
-                    self.assertEqual(lsw.same_folders({"same_folders": True, "share_home": True}),
-                                     ["Desktop=\\\\tsclient\\home\\Desk", "Documents=\\\\tsclient\\home\\Docs"])
+                    # Desktop stays Windows' own (downloads keep their internet mark there).
+                    self.assertEqual(lsw.same_folders({"same_folders": True, "share_home": True}), ["Documents=\\\\tsclient\\home\\Docs"])
                     m = {"same_folders": True}
-                    self.assertEqual(lsw.same_folders(m), ["Desktop=\\\\tsclient\\lsw-Desktop", "Documents=\\\\tsclient\\lsw-Documents"])
+                    self.assertEqual(lsw.same_folders(m), ["Documents=\\\\tsclient\\lsw-Documents"])
                     self.assertNotIn("+home-drive", lsw.device_args(m))
                     self.assertIn(f"/drive:lsw-Documents,{home / 'Docs'}", lsw.device_args(m))
                 finally:
