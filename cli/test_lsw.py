@@ -68,6 +68,37 @@ class Paths(unittest.TestCase):
                 os.environ["HOME"] = old
 
 
+class Devices(unittest.TestCase):
+    def test_defaults_and_switches(self):
+        self.assertEqual(lsw.device_args({"kind": "docker"}), ["/sound", "/printer"])
+        self.assertEqual(lsw.device_args({"kind": "remote"}), ["/sound"])
+        self.assertEqual(lsw.device_args({"kind": "remote", "sound": False, "microphone": True, "printers": True}),
+                         ["/microphone", "/printer"])
+
+    def test_folders(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            inner = Path(d, "Work", "Inner")
+            inner.mkdir(parents=True)
+            Path(inner, "f.txt").write_text("x")
+            m = {"kind": "docker", "folders": [{"name": "Work", "path": str(Path(d, "Work"))}, {"name": "In", "path": str(inner)}]}
+            self.assertIn(f"/drive:Work,{Path(d, 'Work')}", lsw.device_args(m))
+            # The innermost share wins.
+            self.assertEqual(lsw.to_windows_path(str(inner / "f.txt"), m), "\\\\tsclient\\In\\f.txt")
+            for bad in ("home", "Work", "work", "a,b", "", "x" * 40, "../x", "a/b"):
+                with self.assertRaises(lsw.Failure, msg=bad):
+                    lsw.check_folder(bad, d, m)
+            with self.assertRaises(lsw.Failure):
+                lsw.check_folder("ok", "/", m)
+            with self.assertRaises(lsw.Failure):
+                lsw.check_folder("ok", str(inner / "f.txt"), m)
+            comma = Path(d, "a,b")
+            comma.mkdir()
+            with self.assertRaises(lsw.Failure):
+                lsw.check_folder("ok", str(comma), m)
+            self.assertEqual(lsw.check_folder("ok", str(inner), m), str(inner.resolve()))
+
+
 class DesktopExec(unittest.TestCase):
     def test_quote(self):
         self.assertEqual(lsw.desktop_quote("run"), "run")

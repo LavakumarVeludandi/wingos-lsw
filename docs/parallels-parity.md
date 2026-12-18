@@ -36,7 +36,7 @@ The rest can be done from the Linux side over RDP.
 | Parallels on a Mac | On GNOME | lsw today | Needs |
 |---|---|---|---|
 | "Open With" a Windows app; make it the default for a type | Files, "Open With" | Built, not tested with a real file | |
-| Share chosen folders, read-only if wanted | The same | Home folder or nothing | |
+| Share chosen folders, read-only if wanted | The same | Any folders, read and write (`lsw share`, or + in the app) | Read-only missing |
 | Desktop, Documents, Pictures, Downloads are the same folders on both sides | The same | Missing | Helper |
 | Windows' disks in Finder | In Files' sidebar | Missing | Helper |
 | "Open on Mac" / "Show in Finder" inside Windows | "Open in Linux" / "Show in Files" | Missing | Helper |
@@ -47,8 +47,8 @@ The rest can be done from the Linux side over RDP.
 
 | Parallels on a Mac | On GNOME | lsw today | Needs |
 |---|---|---|---|
-| Sound | The same | Switched on, not tested | |
-| Microphone, webcam, Mac printers in Windows | The same | Missing | |
+| Sound | The same | On by default; Windows sees the device (not listened to yet) | |
+| Microphone, webcam, Mac printers in Windows | The same | Microphone (off by default) and printers work; webcam missing | |
 | Pause Windows when no app is open; start it at login | The same | Missing | |
 | Clock kept in step | Time zone and clock | Missing | |
 | One switch to isolate Windows from the Mac | Per machine | Missing | |
@@ -74,7 +74,7 @@ can't be paused.
 ## Order
 
 1. Done: formatted text except HTML, tray icons, the top bar menu.
-2. Sound, microphone, printers, chosen folders, pause when idle.
+2. Pause when idle, webcam, read-only folders. (Done: sound, microphone, printers, chosen folders.)
 3. `lsw-bridge` in Windows: app list kept current, attention and notifications,
    "Open in Linux", links, shared Desktop and Documents, true drag and drop,
    dark mode.

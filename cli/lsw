@@ -269,11 +269,8 @@ def run(name, m, program, args, title=None, app=None):
     lines = [f"/v:{m['host']}:{m['port']}", f"/u:{m['user']}"]
     if m.get("domain"):
         lines.append(f"/d:{m['domain']}")
-    lines += ["/cert:tofu", "/sec:nla", "/auth-pkg-list:!kerberos", "/sound", app, "/log-level:WARN"]
-    if m.get("share_home"):
-        # Everything in home, keys included, is open to that Windows: only
-        # when asked for (adopt-winapps follows WinApps' own setting).
-        lines.append("+home-drive")
+    lines += ["/cert:tofu", "/sec:nla", "/auth-pkg-list:!kerberos", app, "/log-level:WARN"]
+    lines += device_args(m)
     lines.append(f"/p:{password}")  # Last, and only ever on stdin.
 
     STATE.mkdir(parents=True, exist_ok=True)
@@ -379,15 +376,71 @@ def import_winapps_apps(machine_name, m):
     return added
 
 
+def setting(m, key):
+    """A machine's switch, or what it is when never set."""
+    if key in m:
+        return bool(m[key])
+    # Printers and sound are no secret from a machine on this computer; a
+    # remote PC gets them only when asked.
+    return {"sound": True, "printers": m.get("kind") != "remote"}.get(key, False)
+
+
+def shared_folders(m):
+    """name -> Linux folder, for every folder Windows sees as \\\\tsclient\\name."""
+    out = {f["name"]: f["path"] for f in m.get("folders", [])}
+    if m.get("share_home"):
+        out["home"] = str(Path.home())
+    return out
+
+
+def device_args(m):
+    """What the machine is lent of this computer, as FreeRDP options."""
+    out = []
+    if setting(m, "sound"):
+        out.append("/sound")
+    if setting(m, "microphone"):
+        out.append("/microphone")
+    if setting(m, "printers"):
+        out.append("/printer")
+    if m.get("share_home"):
+        # Everything in home, keys included, is open to that Windows: only
+        # when asked for (adopt-winapps follows WinApps' own setting).
+        out.append("+home-drive")
+    for f in m.get("folders", []):
+        out.append(f"/drive:{f['name']},{f['path']}")
+    return out
+
+
+def check_folder(name, path, m):
+    """A folder to share, made safe for FreeRDP's option; returns its full path."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}", name) or name.lower() == "home":
+        raise Failure(f"'{name}' cannot be a share name: use letters, digits, spaces, '-', '_' or '.' (not 'home').")
+    if name.lower() in {n.lower() for n in shared_folders(m)}:
+        raise Failure(f"This machine already has a shared folder called '{name}'.")
+    full = Path(path).expanduser().resolve()
+    if not full.is_dir():
+        raise Failure(f"{path} is not a folder.")
+    if "," in str(full) or "\n" in str(full):
+        raise Failure("Folders with a comma or a line break in their path cannot be shared yet.")
+    if full == Path("/"):
+        raise Failure("Sharing the whole computer is not allowed; pick a folder.")
+    return str(full)
+
+
 def to_windows_path(arg, m):
     """A Linux file named on the command line, as the Windows machine sees it."""
     if not arg.startswith("/") or not os.path.exists(arg):
         return arg
-    home = Path.home().resolve()
     path = Path(arg).resolve()
-    if not m.get("share_home") or not path.is_relative_to(home):
-        raise Failure(f"{arg} is not in a folder shared with this machine, so Windows cannot open it.")
-    return "\\\\tsclient\\home\\" + "\\".join(path.relative_to(home).parts)
+    # The innermost shared folder that holds it.
+    best = None
+    for name, folder in shared_folders(m).items():
+        root = Path(folder).resolve()
+        if path.is_relative_to(root) and (best is None or len(root.parts) > len(best[1].parts)):
+            best = (name, root)
+    if best is None:
+        raise Failure(f"{arg} is not in a folder shared with this machine, so Windows cannot open it. 'lsw share' adds one.")
+    return "\\\\tsclient\\" + "\\".join((best[0],) + path.relative_to(best[1]).parts)
 
 
 def desktop_quote(arg):
@@ -560,8 +613,83 @@ def cmd_machines(a):
     for name, m in data["machines"].items():
         target = m.get("container") or m.get("domain") or ""
         mark = "*" if name == data["default"] else " "
-        share = "home shared" if m.get("share_home") else "nothing shared"
-        print(f"{mark} {name:<12} {m['kind']:<8} {target:<14} {m['user']}@{m['host']}:{m['port']}  {share}")
+        print(f"{mark} {name:<12} {m['kind']:<8} {target:<14} {m['user']}@{m['host']}:{m['port']}  {lent(m)}")
+
+
+def lent(m):
+    """What a machine gets of this computer, in a few words."""
+    parts = [d for d in ("sound", "microphone", "printers") if setting(m, d)]
+    folders = shared_folders(m)
+    parts.append(("folders: " + ", ".join(sorted(folders))) if folders else "no folders")
+    return "; ".join(parts)
+
+
+def changed_note(name):
+    if connected_machine() == name:
+        print("This takes effect the next time it connects ('lsw disconnect', then open an app).")
+
+
+def cmd_set(a):
+    data = load()
+    name, m = machine(data, a.machine)
+    changes = {k: v == "on" for k, v in (("sound", a.sound), ("microphone", a.microphone), ("printers", a.printers),
+                                         ("share_home", a.share_home)) if v}
+    if not changes:
+        print(f"{name}: {lent(m)}")
+        return
+    m = set_switches(name, changes)
+    print(f"{name}: {lent(m)}")
+    changed_note(name)
+
+
+def set_switches(name, changes):
+    """Turns sound, microphone, printers or share_home on or off; the machine as saved."""
+    data = load()
+    name, m = machine(data, name)
+    m.update({k: bool(v) for k, v in changes.items() if k in ("sound", "microphone", "printers", "share_home")})
+    save(data)
+    return m
+
+
+def share_folder(name, folder, share=None):
+    """Shows a folder to a machine; returns the share's name, its path and the machine."""
+    data = load()
+    name, m = machine(data, name)
+    share = share or Path(folder).expanduser().resolve().name
+    path = check_folder(share, folder, m)
+    m.setdefault("folders", []).append({"name": share, "path": path})
+    save(data)
+    return share, path, m
+
+
+def unshare_folder(name, share):
+    data = load()
+    name, m = machine(data, name)
+    folders = m.get("folders", [])
+    keep = [f for f in folders if f["name"].lower() != share.lower()]
+    if share.lower() == "home" and m.get("share_home"):
+        m["share_home"] = False
+    elif len(keep) == len(folders):
+        raise Failure(f"{name} has no shared folder called '{share}'.")
+    m["folders"] = keep
+    save(data)
+    return m
+
+
+def cmd_share(a):
+    name, m = machine(load(), a.machine)
+    share, path, m = share_folder(name, a.folder, a.name)
+    print(f"{path} is \\\\tsclient\\{share} on {name}.")
+    if m["kind"] == "remote":
+        print("Everyone signed in to that PC as this user can read and change it while you are connected.")
+    changed_note(name)
+
+
+def cmd_unshare(a):
+    name, m = machine(load(), a.machine)
+    m = unshare_folder(name, a.name)
+    print(f"{name}: {lent(m)}")
+    changed_note(name)
 
 
 def cmd_status(a):
@@ -689,6 +817,20 @@ def main(argv=None):
         s = sub.add_parser(cmd, help=h)
         s.add_argument("machine", nargs="?")
         s.set_defaults(func=f)
+    s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
+    s.add_argument("machine", nargs="?")
+    for opt in ("sound", "microphone", "printers", "share-home"):
+        s.add_argument(f"--{opt}", choices=("on", "off"))
+    s.set_defaults(func=cmd_set)
+    s = sub.add_parser("share", help="show a folder to a machine as \\\\tsclient\\NAME")
+    s.add_argument("machine")
+    s.add_argument("folder")
+    s.add_argument("--as", dest="name", help="the name Windows sees (default: the folder's)")
+    s.set_defaults(func=cmd_share)
+    s = sub.add_parser("unshare", help="stop showing a folder to a machine")
+    s.add_argument("machine")
+    s.add_argument("name")
+    s.set_defaults(func=cmd_unshare)
     s = sub.add_parser("default", help="make a machine the default")
     s.add_argument("machine")
     s.set_defaults(func=cmd_default)

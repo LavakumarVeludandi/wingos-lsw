@@ -200,6 +200,21 @@ class MachinePage(Adw.NavigationPage):
         run_group.add(self.program)
         page.add(run_group)
 
+        self.lent_group = Adw.PreferencesGroup(title="Shared With Windows",
+                                               description="Changes take effect the next time it connects.")
+        add_folder = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Share a Folder…", css_classes=["flat"])
+        add_folder.connect("clicked", self.on_add_folder)
+        self.lent_group.set_header_suffix(add_folder)
+        for key, title, subtitle in (("sound", "Sound", "Windows plays through this computer"),
+                                     ("microphone", "Microphone", "Apps in Windows can record from it"),
+                                     ("printers", "Printers", "Windows can print to this computer's printers")):
+            row = Adw.SwitchRow(title=title, subtitle=subtitle, active=lsw.setting(m, key))
+            row.connect("notify::active", self.on_switch, key)
+            self.lent_group.add(row)
+        self.folder_rows = []
+        self.show_folders()
+        page.add(self.lent_group)
+
         self.app_rows = []
         apps = sorted(m.get("apps", []), key=lambda a: a["name"].lower())
         if apps:
@@ -230,8 +245,54 @@ class MachinePage(Adw.NavigationPage):
     def describe(self):
         m = self.m
         where = m.get("container") or m.get("domain") or ""
-        share = "home folder shared" if m.get("share_home") else "nothing shared"
-        return " · ".join(p for p in (where, f"{m['user']} at {m['host']}:{m['port']}", share) if p)
+        return " · ".join(p for p in (where, f"{m['user']} at {m['host']}:{m['port']}") if p)
+
+    def show_folders(self):
+        for row in self.folder_rows:
+            self.lent_group.remove(row)
+        self.folder_rows = []
+        for share, path in sorted(lsw.shared_folders(self.m).items()):
+            row = Adw.ActionRow(title=GLib.markup_escape_text(path), subtitle=GLib.markup_escape_text(f"\\\\tsclient\\{share}"))
+            row.add_prefix(Gtk.Image(icon_name="folder-symbolic"))
+            remove = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Stop Sharing", valign=Gtk.Align.CENTER, css_classes=["flat"])
+            remove.connect("clicked", self.on_unshare, share)
+            row.add_suffix(remove)
+            self.lent_group.add(row)
+            self.folder_rows.append(row)
+
+    def saved(self, m, message):
+        self.m = m
+        self.show_folders()
+        connected = bool(self.status and self.status.get("connected"))
+        self.window.toast(message + (" (from the next connection)" if connected else ""))
+
+    def on_switch(self, row, _, key):
+        if lsw.setting(self.m, key) == row.get_active():
+            return
+        try:
+            self.saved(lsw.set_switches(self.name, {key: row.get_active()}), f"{row.get_title()} {'on' if row.get_active() else 'off'}")
+        except lsw.Failure as e:
+            self.window.toast(str(e))
+
+    def on_add_folder(self, *_):
+        def chosen(dialog, result):
+            try:
+                folder = dialog.select_folder_finish(result)
+            except GLib.Error:
+                return
+            try:
+                share, _, m = lsw.share_folder(self.name, folder.get_path())
+                self.saved(m, f"Shared as \\\\tsclient\\{share}")
+            except lsw.Failure as e:
+                self.window.toast(str(e))
+
+        Gtk.FileDialog(title="Share a Folder With Windows").select_folder(self.window, None, chosen)
+
+    def on_unshare(self, _, share):
+        try:
+            self.saved(lsw.unshare_folder(self.name, share), f"\\\\tsclient\\{share} is no longer shared")
+        except lsw.Failure as e:
+            self.window.toast(str(e))
 
     def app_row(self, app):
         row = Adw.ActionRow(title=GLib.markup_escape_text(app["name"]), subtitle=GLib.markup_escape_text(app["program"]),
