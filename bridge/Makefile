@@ -1,0 +1,5 @@
+# The helper inside Windows; needs MinGW-w64 (Fedora: mingw64-gcc-c++).
+CXX = x86_64-w64-mingw32-g++
+CXXFLAGS = -O2 -std=c++20 -Wall -Wextra -municode -static -mwindows -s
+lsw-bridge.exe: lsw-bridge.cpp
+	$(CXX) $(filter-out -municode,$(CXXFLAGS)) -o $@ $< -lwtsapi32

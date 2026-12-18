@@ -222,6 +222,13 @@ int main(int argc, char **argv)
 
     startSelfTest(&rail, &client);
 
+    QObject::connect(&client, &Client::bridgeMessage, &app, [&client](quint8 type, const QByteArray &payload) {
+        if (type == bridgeproto::Hello) {
+            qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
+            client.bridge().send(bridgeproto::Hello, QByteArrayLiteral("1"));
+        }
+    });
+
     // Pause when idle: nothing on screen for a while ends the connection, so
     // lsw can pause the machine. Apps keep running in Windows.
     QTimer idle;

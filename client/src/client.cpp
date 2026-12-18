@@ -6,6 +6,7 @@
 #include <QMetaObject>
 
 #include <freerdp/channels/channels.h>
+#include <freerdp/client.h>
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/client/cmdline.h>
@@ -95,6 +96,7 @@ struct ClientCallbacks {
     static BOOL clientNew(freerdp *instance, rdpContext *)
     {
         instance->PreConnect = preConnect;
+        instance->LoadChannels = loadChannels;
         instance->PostConnect = postConnect;
         instance->PostDisconnect = postDisconnect;
         instance->AuthenticateEx = authenticate;
@@ -118,6 +120,20 @@ struct ClientCallbacks {
     static int clientStop(rdpContext *)
     {
         return 0;
+    }
+
+    // FreeRDP drops the channels added before it and loads them all again
+    // here, on every connection: ours goes with them.
+    static BOOL loadChannels(freerdp *instance)
+    {
+        if (!freerdp_client_load_channels(instance)) {
+            return FALSE;
+        }
+        // Without lsw-bridge in Windows the channel just stays quiet.
+        if (!clientOf(instance->context)->m_bridge.load(instance->context)) {
+            qWarning("lsw-client: the bridge channel could not be added");
+        }
+        return TRUE;
     }
 
     static BOOL preConnect(freerdp *instance)

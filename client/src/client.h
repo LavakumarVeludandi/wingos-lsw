@@ -8,6 +8,7 @@
 #include <QRect>
 #include <QRegion>
 
+#include "bridge.h"
 #include "tray.h"
 #include "monitors.h"
 
@@ -129,6 +130,8 @@ public:
     bool withPrimary(const std::function<void(const uchar *data, int stride, QSize size)> &paint);
 
     Clipboard *clipboard() const { return m_clipboard; }
+    // The channel to lsw-bridge inside Windows.
+    Bridge &bridge() { return m_bridge; }
 
 Q_SIGNALS:
     void connected();
@@ -167,6 +170,8 @@ Q_SIGNALS:
     // The process behind a window: its image (full path), App User Model
     // ID and process id.
     void windowProcess(quint32 id, const QString &image, const QString &appUserModel, quint32 pid);
+    // A message from lsw-bridge (bridgeproto.h).
+    void bridgeMessage(quint8 type, const QByteArray &payload);
 
 private:
     friend struct ClientCallbacks;
@@ -177,6 +182,7 @@ private:
     void deliverDamage();
 
     rdpContext *m_context = nullptr;
+    Bridge m_bridge{this};
     std::thread m_thread;
     std::atomic<bool> m_running = false;
     std::atomic<bool> m_stopping = false;
