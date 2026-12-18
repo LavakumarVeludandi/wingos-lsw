@@ -72,6 +72,8 @@ lsw add office --kind docker --container WinApps --user me
 lsw apps --import-winapps    # the apps WinApps knows about
 lsw run notepad              # open a program
 lsw run --app word ~/Documents/report.docx
+lsw desktop                  # the whole Windows desktop in one window, like Remote Desktop
+                             # (Ctrl+Alt+Break: full screen)
 lsw shortcut add word        # put an app in the app grid
 lsw set --microphone on      # what the machine gets of this computer
 lsw share office ~/Projects  # show a folder to Windows as \\tsclient\Projects

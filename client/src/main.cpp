@@ -146,6 +146,10 @@ int runDesktop(QGuiApplication &app, const Options &options)
         return 1;
     }
     QGuiApplication::setQuitOnLastWindowClosed(true);
+    // Its own entry in the dock, apart from the app windows'.
+    if (!options.appId.isEmpty()) {
+        QGuiApplication::setDesktopFileName(options.appId);
+    }
     int status = 0;
     QString error;
     {

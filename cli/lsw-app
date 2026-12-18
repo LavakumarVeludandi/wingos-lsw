@@ -179,10 +179,12 @@ class MachinePage(Adw.NavigationPage):
         self.start_button.connect("clicked", self.on_start)
         self.stop_button = Gtk.Button(label="Shut Down", visible=False)
         self.stop_button.connect("clicked", self.on_stop)
+        self.desktop_button = Gtk.Button(label="Open Desktop", tooltip_text="The whole Windows desktop in one window, like Remote Desktop")
+        self.desktop_button.connect("clicked", self.on_desktop)
         self.disconnect_button = Gtk.Button(label="Disconnect", visible=False,
                                             tooltip_text="Close the connection; apps keep running in Windows")
         self.disconnect_button.connect("clicked", self.on_disconnect)
-        for b in (self.start_button, self.stop_button, self.disconnect_button):
+        for b in (self.desktop_button, self.start_button, self.stop_button, self.disconnect_button):
             buttons.append(b)
         overview.set_header_suffix(buttons)
         self.state_row = Adw.ActionRow(title="Windows", subtitle="Checking…")
@@ -346,7 +348,7 @@ class MachinePage(Adw.NavigationPage):
         self.start_button.set_visible(kind != "remote" and state in ("stopped", "paused"))
         self.stop_button.set_visible(kind != "remote" and state == "running")
         self.disconnect_button.set_visible(status["connected"])
-        for b in (self.start_button, self.stop_button, self.disconnect_button):
+        for b in (self.desktop_button, self.start_button, self.stop_button, self.disconnect_button):
             b.set_sensitive(not self.busy)
 
     def refresh(self):
@@ -373,6 +375,9 @@ class MachinePage(Adw.NavigationPage):
 
     def open_app(self, app):
         self.act(lambda: lsw.run(self.name, self.m, None, [], app=app), f"Opening {app['name']}…")
+
+    def on_desktop(self, *_):
+        self.act(lambda: lsw.open_desktop(self.name, self.m), "Opening the Windows desktop…")
 
     def on_run_program(self, entry):
         text = entry.get_text().strip()

@@ -17,6 +17,7 @@ constexpr int titleId = 1;
 constexpr int allAppsId = 2;
 constexpr int lswId = 3;
 constexpr int disconnectId = 4;
+constexpr int desktopId = 5;
 constexpr int separatorId = 10;
 // The menu travels over D-Bus whole.
 constexpr qsizetype maxApps = 1000;
@@ -89,7 +90,8 @@ QList<MenuNode> MachineMenu::entries(const QString &machine, const QList<App> &a
     if (!apps.isEmpty()) {
         top.append(all);
     }
-    top << separator(0) << item(lswId, QStringLiteral("Machines and apps…")) << item(disconnectId, QStringLiteral("Disconnect"));
+    top << separator(0) << item(desktopId, QStringLiteral("Whole Windows Desktop")) << item(lswId, QStringLiteral("Machines and apps…"))
+        << item(disconnectId, QStringLiteral("Disconnect"));
     return top;
 }
 
@@ -117,6 +119,8 @@ void MachineMenu::clicked(int id)
 {
     if (id == lswId) {
         openLsw();
+    } else if (id == desktopId) {
+        QProcess::startDetached(m_command, {QStringLiteral("desktop"), m_machine});
     } else if (id == disconnectId) {
         m_client->stop();
     } else if (id >= firstApp) {

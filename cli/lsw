@@ -280,6 +280,9 @@ def run(name, m, program, args, title=None, app=None):
     icon = (app or {}).get("icon", "")
     image = re.split(r"[\\/]", exe)[-1]
     cmdline = windows_args([to_windows_path(x, m) for x in args])
+    if desktop_open(name):
+        raise Failure(f"The whole Windows desktop of '{name}' is open, and Windows has one session per account: "
+                      "open the app there, or close the desktop to have apps in their own windows.")
     if client_running():
         current = connected_machine()
         if current and current != name:
@@ -290,24 +293,14 @@ def run(name, m, program, args, title=None, app=None):
         return
     binary = client_binary()
     password = lookup_password(name)
-    state, why = runtime_state(m)
-    if state in ("stopped", "paused"):
-        print(f"{'Starting' if state == 'stopped' else 'Waking'} {name}…", file=sys.stderr)
-        start_machine(m)
-    elif state == "unknown" and m["kind"] != "remote":
-        raise Failure(f"Could not tell whether {name} is running: {why}")
-    wait_for_rdp(m)
+    make_ready(name, m)
 
     app = f"/app:program:{exe},name:{title}"
     if cmdline:
         if "," in cmdline:
             raise Failure("Arguments with commas cannot go to the first app yet: open any app first, then run this again.")
         app += f",cmd:{cmdline}"
-    lines = [f"/v:{m['host']}:{m['port']}", f"/u:{m['user']}"]
-    if m.get("domain"):
-        lines.append(f"/d:{m['domain']}")
-    lines += ["/cert:tofu", "/sec:nla", "/auth-pkg-list:!kerberos", app, "/log-level:WARN"]
-    lines += device_args(m)
+    lines = connection_lines(m) + [app]
     setup = bridge_setup(name, m)
     if setup:
         lines.append(setup[1])
@@ -333,6 +326,74 @@ def run(name, m, program, args, title=None, app=None):
     if setting(m, "pause_idle") and m["kind"] != "remote":
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "idle-watch", name],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
+
+
+def make_ready(name, m):
+    """Starts or wakes the machine, and waits until Windows answers."""
+    state, why = runtime_state(m)
+    if state in ("stopped", "paused"):
+        print(f"{'Starting' if state == 'stopped' else 'Waking'} {name}…", file=sys.stderr)
+        start_machine(m)
+    elif state == "unknown" and m["kind"] != "remote":
+        raise Failure(f"Could not tell whether {name} is running: {why}")
+    wait_for_rdp(m)
+
+
+def connection_lines(m):
+    """The client's FreeRDP options for a machine, without the password."""
+    lines = [f"/v:{m['host']}:{m['port']}", f"/u:{m['user']}"]
+    if m.get("domain"):
+        lines.append(f"/d:{m['domain']}")
+    return lines + ["/cert:tofu", "/sec:nla", "/auth-pkg-list:!kerberos", "/log-level:WARN"] + device_args(m)
+
+
+def desktop_pid_file(name):
+    return STATE / f"desktop-{name}.pid"
+
+
+def desktop_open(name):
+    """Whether a whole-desktop window for this machine is open."""
+    try:
+        pid = int(desktop_pid_file(name).read_text())
+        return Path(f"/proc/{pid}/comm").read_text().strip() == "lsw-client"
+    except (OSError, ValueError):
+        return False
+
+
+def open_desktop(name, m):
+    """The whole Windows desktop in one window, like Remote Desktop."""
+    if desktop_open(name):
+        raise Failure(f"The Windows desktop of '{name}' is already open.")
+    if client_running() and connected_machine() == name:
+        # One session per account: the apps move into the desktop.
+        gdbus("Disconnect")
+        for _ in range(50):
+            if not client_running():
+                break
+            time.sleep(0.2)
+    binary = client_binary()
+    password = lookup_password(name)
+    make_ready(name, m)
+    lines = connection_lines(m) + ["/dynamic-resolution", f"/title:{name} – Windows", f"/p:{password}"]
+    STATE.mkdir(parents=True, exist_ok=True)
+    log = open(STATE / f"desktop-{name}.log", "ab")
+    env = dict(os.environ, QT_QPA_PLATFORM="wayland")
+    proc = subprocess.Popen([binary, "--desktop", "--app-id", f"lsw-{name}-desktop", "/args-from:stdin"],
+                            stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True)
+    proc.stdin.write(("\n".join(lines) + "\n").encode())
+    proc.stdin.close()
+    desktop_pid_file(name).write_text(f"{proc.pid}\n")
+    try:
+        code = proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        code = None
+    if code:
+        raise Failure(f"The Windows desktop closed at once (code {code}). {STATE / f'desktop-{name}.log'} shows why.")
+
+
+def cmd_desktop(a):
+    name, m = machine(load(), a.machine)
+    open_desktop(name, m)
 
 
 def rdp_connections(m, ss_output=None):
@@ -971,6 +1032,10 @@ def main(argv=None):
     s.add_argument("program", nargs="?", help=r"notepad, winword.exe or C:\path\app.exe")
     s.add_argument("args", nargs=argparse.REMAINDER, help="arguments; Linux files become \\\\tsclient\\home paths")
     s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("desktop", help="the whole Windows desktop in one window, like Remote Desktop")
+    s.add_argument("machine", nargs="?")
+    s.set_defaults(func=cmd_desktop)
 
     s = sub.add_parser("apps", help="a machine's apps (+ is in the app grid)")
     s.add_argument("-m", "--machine")
