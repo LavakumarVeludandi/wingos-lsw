@@ -54,7 +54,9 @@ The rest can be done from the Linux side over RDP.
 | One switch to isolate Windows from the Mac | Per machine | Works: Isolate from Linux (off by default): sound only; no folders, clipboard, printers, microphone, drops, drags out or links, and Windows' folders become its own again | |
 
 Not in the guide pages read, but part of feeling native: Windows notifications
-in GNOME (messages from tray icons work; the newer kind needs the helper), and
+in GNOME (works: tray icons' messages, and Windows' notifications through
+the helper, which reads Windows' notification database; Windows' own popup
+is then not shown), and
 dark mode following GNOME (works: Light or Dark as Linux, on by default).
 
 ## What lsw does that Parallels does not aim at

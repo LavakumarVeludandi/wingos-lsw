@@ -27,14 +27,14 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "28";
+constexpr char version[] = "29";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
-                   Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19 };
+                   Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -1404,6 +1404,130 @@ int asEdge(int argc, wchar_t **argv)
     return 0;  // Edge on its own, or its background start: nothing to open.
 }
 
+// ---------------------------------------------------------------- notifications
+
+// Windows' notifications (toasts) as GNOME's: Windows keeps them in each
+// user's wpndatabase.db, read here with Windows' own SQLite (winsqlite3.dll)
+// every 2 seconds. Only packaged apps may listen for them otherwise.
+std::string xmlUnescape(std::string s)
+{
+    const std::pair<const char *, const char *> entities[] = {{"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&amp;", "&"}};
+    for (const auto &[from, to] : entities) {
+        for (size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + strlen(to))) {
+            s.replace(at, strlen(from), to);
+        }
+    }
+    return s;
+}
+
+// The <text> elements of a toast: title first, then the lines of its body.
+std::vector<std::string> toastTexts(const std::string &xml)
+{
+    std::vector<std::string> out;
+    for (size_t at = xml.find("<text"); at != std::string::npos && out.size() < 8; at = xml.find("<text", at + 5)) {
+        const size_t open = xml.find('>', at);
+        if (open == std::string::npos || xml[open - 1] == '/') {
+            continue;
+        }
+        const size_t close = xml.find("</text>", open);
+        if (close == std::string::npos) {
+            break;
+        }
+        std::string text = xmlUnescape(xml.substr(open + 1, close - open - 1));
+        if (!text.empty()) {
+            out.push_back(text.substr(0, 1000));
+        }
+    }
+    return out;
+}
+
+// A function of a DLL, as the type it is.
+template <class T> T function(HMODULE module, const char *name)
+{
+    return reinterpret_cast<T>(reinterpret_cast<void *>(GetProcAddress(module, name)));
+}
+
+DWORD WINAPI notificationsThread(void *)
+{
+    using Open = int (*)(const char *, void **, int, const char *);
+    using Prepare = int (*)(void *, const char *, int, void **, const char **);
+    using Step = int (*)(void *);
+    using Int64 = long long (*)(void *, int);
+    using Bind = int (*)(void *, int, long long);
+    using Blob = const void *(*)(void *, int);
+    using Bytes = int (*)(void *, int);
+    using Finalize = int (*)(void *);
+    using Close = int (*)(void *);
+    HMODULE sqlite = LoadLibraryExW(L"winsqlite3.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!sqlite) {
+        say("notifications: no winsqlite3.dll");
+        return 0;
+    }
+    auto open = function<Open>(sqlite, "sqlite3_open_v2");
+    auto prepare = function<Prepare>(sqlite, "sqlite3_prepare_v2");
+    auto step = function<Step>(sqlite, "sqlite3_step");
+    auto int64 = function<Int64>(sqlite, "sqlite3_column_int64");
+    auto bind = function<Bind>(sqlite, "sqlite3_bind_int64");
+    auto blob = function<Blob>(sqlite, "sqlite3_column_blob");
+    auto bytes = function<Bytes>(sqlite, "sqlite3_column_bytes");
+    auto finalize = function<Finalize>(sqlite, "sqlite3_finalize");
+    auto close = function<Close>(sqlite, "sqlite3_close");
+    if (!open || !prepare || !step || !int64 || !bind || !blob || !bytes || !finalize || !close) {
+        say("notifications: winsqlite3.dll lacks what is needed");
+        return 0;
+    }
+    wchar_t base[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        return 0;
+    }
+    const std::string path = utf8(std::wstring(base) + L"\\Microsoft\\Windows\\Notifications\\wpndatabase.db");
+    long long last = -1;  // Those already there when the helper starts are not shown.
+    for (;; Sleep(2000)) {
+        void *db = nullptr;
+        if (open(path.c_str(), &db, 1 /* SQLITE_OPEN_READONLY */, nullptr) != 0) {
+            if (db) {
+                close(db);
+            }
+            continue;
+        }
+        void *query = nullptr;
+        const char *sql = last < 0 ? "SELECT IFNULL(MAX(Id), 0) FROM Notification"
+                                   : "SELECT n.Id, h.PrimaryId, n.Payload FROM Notification n JOIN NotificationHandler h ON n.HandlerId = h.RecordId "
+                                     "WHERE n.Type = 'toast' AND n.Id > ? ORDER BY n.Id LIMIT 20";
+        if (prepare(db, sql, -1, &query, nullptr) == 0) {
+            if (last < 0) {
+                if (step(query) == 100 /* SQLITE_ROW */) {
+                    last = int64(query, 0);
+                }
+            } else {
+                bind(query, 1, last);
+                while (step(query) == 100) {
+                    last = std::max(last, int64(query, 0));
+                    const auto *app = static_cast<const char *>(blob(query, 1));
+                    const std::string appId = app ? std::string(app, size_t(bytes(query, 1))) : "";
+                    const auto *payload = static_cast<const char *>(blob(query, 2));
+                    const std::vector<std::string> texts = toastTexts(payload ? std::string(payload, size_t(bytes(query, 2))) : "");
+                    if (texts.empty()) {
+                        continue;
+                    }
+                    std::string body;
+                    for (size_t i = 1; i < texts.size(); ++i) {
+                        body += (i > 1 ? "\n" : "") + texts[i];
+                    }
+                    auto u16 = [](const std::string &s) {
+                        const uint16_t len = uint16_t(std::min<size_t>(s.size(), 65535));
+                        return std::string(reinterpret_cast<const char *>(&len), 2) + s.substr(0, len);
+                    };
+                    sendNow(Notify, u16(appId) + u16(texts[0]) + u16(body));
+                }
+            }
+            finalize(query);
+        }
+        close(db);
+    }
+}
+
 // ---------------------------------------------------------------- Linux apps
 
 // A PNG as a one-picture .ico (Windows takes PNG inside since Vista).
@@ -1825,6 +1949,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     }
     watchAttention();
     useClientTimeZone();
+    CloseHandle(CreateThread(nullptr, 0, notificationsThread, nullptr, 0, nullptr));
     connectedEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CloseHandle(CreateThread(nullptr, 0, channelThread, nullptr, 0, nullptr));
     CloseHandle(CreateThread(nullptr, 0, appsThread, nullptr, 0, nullptr));

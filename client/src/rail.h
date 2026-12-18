@@ -98,6 +98,9 @@ public:
     // each); false when it has none open.
     bool forceQuit(const QString &appId);
     quint32 pidOf(quint32 id) const { return m_pids.value(id); }
+    // Windows' notifications reach GNOME through lsw-bridge: Windows' own
+    // popup for them is not shown as well.
+    void setNotificationsForwarded(bool on) { m_notificationsForwarded = on; }
     const QCursor &cursor() const { return m_cursor; }
 
     // Each app's last place on screen, kept between sessions.
@@ -284,6 +287,7 @@ private:
     QHash<QString, QIcon> m_programIcons;
     QSet<quint32> m_agentApps;
     QHash<quint32, quint32> m_pids;
+    bool m_notificationsForwarded = false;
 
     // Windows closed here that Windows has not closed yet.
     struct Closing {

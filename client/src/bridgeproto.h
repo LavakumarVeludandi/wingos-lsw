@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 28;
+inline constexpr int helperVersion = 29;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -86,7 +86,30 @@ enum Type : quint8 {
     // "id<TAB>name<TAB>pdf;png" each, and id.png icons). Not in the message:
     // a long message from Linux stalls the channel.
     LinuxApps = 19,
+    // Helper to client: a Windows notification: u16-long app id (Windows'
+    // own, such as Microsoft.Office.OUTLOOK.EXE.15), title and body, UTF-8.
+    Notify = 20,
 };
+
+// A readable name from Windows' notification app id: "Outlook" from
+// Microsoft.Office.OUTLOOK.EXE.15, "Powershell" from ...\powershell.exe.
+inline QString notifierName(const QString &id)
+{
+    QString s = id.section(u'!', 0, 0).section(u'\\', -1).section(u'_', 0, 0);
+    static const QStringList skip = {QStringLiteral("exe"), QStringLiteral("microsoft"), QStringLiteral("windows"), QStringLiteral("office")};
+    QString best;
+    for (const QString &part : s.split(u'.', Qt::SkipEmptyParts)) {
+        bool number = false;
+        part.toInt(&number);
+        if (!number && !skip.contains(part.toLower()) && !part.startsWith(u'{')) {
+            best = part;
+        }
+    }
+    if (best.isEmpty()) {
+        return QStringLiteral("Windows");
+    }
+    return best.at(0).toUpper() + (best == best.toUpper() ? best.mid(1).toLower() : best.mid(1));
+}
 
 inline quint32 u32At(const QByteArray &b, qsizetype at = 0)
 {

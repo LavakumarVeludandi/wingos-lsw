@@ -279,14 +279,19 @@ class LinuxApps(unittest.TestCase):
 
 class ReadOnly(unittest.TestCase):
     def test_view_shared_in_its_place(self):
+        import tempfile
         real = lsw.read_only_view
         lsw.read_only_view = lambda path: "/run/view/" + Path(path).name
         try:
-            m = {"folders": [{"name": "work", "path": "/data/work", "read_only": True}, {"name": "pics", "path": "/data/pics"}]}
-            args = lsw.device_args(m)
-            self.assertIn("/drive:work,/run/view/work", args)
-            self.assertIn("/drive:pics,/data/pics", args)
-            self.assertEqual(lsw.shared_folders(m)["work"], "/data/work")  # Paths from Windows still map to the real folder.
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / "work").mkdir()
+                (Path(d) / "pics").mkdir()
+                work, pics = str(Path(d) / "work"), str(Path(d) / "pics")
+                m = {"folders": [{"name": "work", "path": work, "read_only": True}, {"name": "pics", "path": pics}]}
+                args = lsw.device_args(m)
+                self.assertIn("/drive:work,/run/view/work", args)
+                self.assertIn(f"/drive:pics,{pics}", args)
+                self.assertEqual(lsw.shared_folders(m)["work"], work)  # Paths from Windows still map to the real folder.
         finally:
             lsw.read_only_view = real
 
@@ -309,6 +314,9 @@ class ReadOnlyChecks(unittest.TestCase):
             os.unlink(ro / "absolute")
             os.symlink("sub", ro / "relative")
             self.assertIsNone(lsw.links_out(str(ro)))
+            os.symlink("../ro/sub", ro / "climbs")  # Leaves and comes back: refused.
+            self.assertEqual(lsw.links_out(str(ro)), ro / "climbs")
+            os.unlink(ro / "climbs")
             os.symlink(ro, outside / "back")  # A writable share linking into it.
             self.assertEqual(lsw.link_into(str(outside), str(ro)), outside / "back")
             with self.assertRaises(lsw.Failure):

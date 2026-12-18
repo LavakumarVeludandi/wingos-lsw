@@ -42,6 +42,9 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QStyleHints>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCall>
 #include <QIcon>
 #include <QImage>
 #include <QJsonArray>
@@ -101,6 +104,9 @@ struct Options {
     bool isolated = false;
     // Where Linux's apps are left for lsw-bridge (lsw-setup\linux-apps).
     QString linuxAppsDir;
+    // Read-only folders and their read-only views: a file dropped from one
+    // is linked through its view, or Windows could change it.
+    QList<QPair<QString, QString>> readOnly;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -121,6 +127,9 @@ Options parse(int argc, char **argv)
             o.bridgeSetup = QString::fromUtf8(argv[++i]);
         } else if (a == "--drop-dir" && i + 1 < argc) {
             o.dropDir = QString::fromUtf8(argv[++i]);
+        } else if (a == "--read-only-view" && i + 2 < argc) {
+            o.readOnly.append({QString::fromUtf8(argv[i + 1]), QString::fromUtf8(argv[i + 2])});
+            i += 2;
         } else if (a == "--linux-apps-dir" && i + 1 < argc) {
             o.linuxAppsDir = QString::fromUtf8(argv[++i]);
         } else if (a == "--isolated") {
@@ -456,6 +465,7 @@ int main(int argc, char **argv)
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
             helperRunning = payload.toInt();
+            rail.setNotificationsForwarded(helperRunning >= 29);
             // A little later: right after an upgrade the old helper may still
             // hold the channel and swallow what is sent now.
             QTimer::singleShot(2000, &app, [&, version = helperRunning] {
@@ -516,6 +526,23 @@ int main(int argc, char **argv)
             static const char *const kinds[] = {"open", "show", "link", "app", "with"};
             QProcess::startDetached(options.lsw, {QStringLiteral("open-from-windows"), options.machine, QLatin1String(kinds[quint8(payload[0])]),
                                                   QString::fromUtf8(payload.mid(1))});
+        } else if (type == bridgeproto::Notify && payload.size() >= 6) {
+            QList<QByteArray> parts;
+            qsizetype at = 0;
+            while (parts.size() < 3 && at + 2 <= payload.size()) {
+                const quint16 n = quint16(quint8(payload[at])) | quint16(quint8(payload[at + 1])) << 8;
+                parts << payload.mid(at + 2, n);
+                at += 2 + n;
+            }
+            if (parts.size() == 3) {
+                const QString app = bridgeproto::notifierName(QString::fromUtf8(parts[0]));
+                qInfo("lsw-client: a Windows notification from %s", qPrintable(app));
+                QDBusMessage notify = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
+                                                                     QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+                notify << app + QStringLiteral(" (Windows)") << 0u << QStringLiteral("org.wingos.lsw.App") << QString::fromUtf8(parts[1])
+                       << QString::fromUtf8(parts[2]) << QStringList() << QVariantMap() << -1;
+                QDBusConnection::sessionBus().asyncCall(notify);
+            }
         } else if (type == bridgeproto::Attention && payload.size() == 4) {
             if (RailWindow *w = rail.window(bridgeproto::u32At(payload, 0))) {
                 qInfo("lsw-client: a window wants attention");
@@ -559,7 +586,18 @@ int main(int argc, char **argv)
             for (int n = 2; names.contains(name, Qt::CaseInsensitive); ++n) {
                 name = QStringLiteral("%1 %2").arg(n).arg(QFileInfo(file).fileName());
             }
-            if (QFile::link(file, dir.filePath(folder + u'/' + name))) {
+            QString target = QFileInfo(file).canonicalFilePath();
+            bool refused = target.isEmpty();
+            for (const auto &[real, view] : std::as_const(options.readOnly)) {
+                if (target == real || target.startsWith(real + u'/')) {
+                    target = view + target.mid(real.size());
+                    break;
+                }
+                if (real.startsWith(target + u'/')) {
+                    refused = true;  // A folder holding a read-only one: not given writable.
+                }
+            }
+            if (!refused && QFile::link(target, dir.filePath(folder + u'/' + name))) {
                 names.append(name);
             }
         }

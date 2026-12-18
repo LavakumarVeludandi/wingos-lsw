@@ -833,6 +833,14 @@ void Rail::realize(quint32 id)
     // Windows 11 draws a window's drop shadow as see-through windows round
     // it; the compositor draws shadows here. A see-through window over an
     // app window is content (a XAML island, an overlay) and is shown.
+    // Windows' notification popup: a bare popup (no other style), topmost
+    // and a tool window and nothing else, of nobody's; created untitled,
+    // then "New notification". GNOME shows the notification already.
+    if (m_notificationsForwarded && popup && !s.owner && (s.style & ~WS_VISIBLE) == WS_POPUP && s.exStyle == (WS_EX_TOOLWINDOW | WS_EX_TOPMOST)
+        && (s.title.isEmpty() || s.title == QLatin1String("New notification"))) {
+        log(id, QStringLiteral("not shown: Windows' notification popup; GNOME shows the notification"));
+        return;
+    }
     if ((s.exStyle & WS_EX_LAYERED) && popup && !overlapsAppWindow(rect)) {
         log(id, QStringLiteral("not shown: see-through, beside an app window rather than over one"));
         return;

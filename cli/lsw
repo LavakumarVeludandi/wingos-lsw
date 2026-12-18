@@ -830,7 +830,12 @@ def bridge_setup(name, m):
     if setting(m, "linux_apps"):
         (folder / "linux-apps").mkdir(mode=0o700)
         apps = ["--linux-apps-dir", str(folder / "linux-apps")]
-    return (["--bridge-setup", "install", "--drop-dir", str(drop), "--out-dir", str(out)] + links + apps
+    # Dropped files from read-only folders go through the read-only view.
+    views = []
+    for f in m.get("folders", []):
+        if f.get("read_only"):
+            views += ["--read-only-view", str(Path(f["path"]).resolve()), read_only_view(f["path"])]
+    return (["--bridge-setup", "install", "--drop-dir", str(drop), "--out-dir", str(out)] + links + apps + views
             + (["--same-folders", folders] if folders else []),
             [f"/drive:lsw-setup,{folder}", f"/drive:lsw-drop,{drop}", f"/drive:lsw-out,{out}"])
 
@@ -881,24 +886,34 @@ def links_out(path):
     Windows would reach, and change, what it points to. Every absolute link
     counts: from the read-only view it leads to the real, writable folder."""
     root = Path(path).resolve()
-    for folder, dirs, files in os.walk(root):
+    for folder, dirs, files in os.walk(root, onerror=unreadable):
         for n in dirs + files:
             p = Path(folder, n)
-            if p.is_symlink() and (os.path.isabs(os.readlink(p)) or not p.resolve().is_relative_to(root)):
-                return p
+            if p.is_symlink():
+                target = os.readlink(p)
+                # Strict: no absolute target and no "..", which could leave
+                # and come back through somewhere else.
+                if os.path.isabs(target) or ".." in Path(target).parts or not p.resolve().is_relative_to(root):
+                    return p
     return None
 
 
+def unreadable(error):
+    raise Failure(f"{error.filename} can't be read to check it; a read-only folder must be checkable throughout.")
+
+
 def link_into(share, target):
-    """A link inside a writable share that leads to, into or around the
-    read-only folder: Windows would write there through it."""
+    """A link inside a writable share that leads outside it, while a folder
+    is read-only: through it, or a chain of links, Windows could reach the
+    read-only folder and write there. Strict, so chains need no following."""
+    root = Path(share).resolve()
     t = Path(target).resolve()
-    for folder, dirs, files in os.walk(Path(share).resolve()):
+    for folder, dirs, files in os.walk(root, onerror=unreadable):
         for n in dirs + files:
             p = Path(folder, n)
             if p.is_symlink():
                 r = p.resolve()
-                if r == t or r.is_relative_to(t) or t.is_relative_to(r):
+                if not r.is_relative_to(root) or r == t or r.is_relative_to(t) or t.is_relative_to(r):
                     return p
     return None
 
@@ -923,7 +938,7 @@ def check_read_only(m, path, ignore=None):
     for share in writable_shares(m, ignore):
         link = link_into(share, path)
         if link:
-            raise Failure(f"{link}, in a writable share, leads into {path}; Windows could change {path} through it.")
+            raise Failure(f"{link}, in a writable share, leads outside it; while {path} is read-only, writable shares may have no such links.")
 
 
 def read_only_view(path):
