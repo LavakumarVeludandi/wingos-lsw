@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 12;
+inline constexpr int helperVersion = 13;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -59,6 +59,13 @@ enum Type : quint8 {
     // dropped in Linux. The client lets go of the button in Windows next,
     // which ends Windows' drag on the helper's target.
     DragEnd = 11,
+    // Client to helper: Windows' own folders to become Linux's, as UTF-8
+    // lines like Documents=\\tsclient\home\Documents (Desktop, Documents,
+    // Downloads, Pictures, Music, Videos); or "off" to point them back. What
+    // is in them moves over first.
+    Folders = 12,
+    // Helper to client: what it did, in a line of text.
+    FoldersDone = 13,
 };
 
 inline quint32 u32At(const QByteArray &b, qsizetype at = 0)

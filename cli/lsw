@@ -34,7 +34,7 @@ ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
 AUTOSTART = CONFIG_HOME / "autostart" / "org.wingos.lsw.autostart.desktop"
 APP_FOLDER = "lsw-windows"
-SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login")
+SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 # Pause when idle: the client disconnects after this long with no window on
@@ -541,7 +541,7 @@ def setting(m, key):
 def shared_folders(m):
     """name -> Linux folder, for every folder Windows sees as \\\\tsclient\\name."""
     out = {f["name"]: f["path"] for f in m.get("folders", [])}
-    if m.get("share_home"):
+    if m.get("share_home") or m.get("same_folders"):  # The same folders live in the home folder.
         out["home"] = str(Path.home())
     return out
 
@@ -554,6 +554,31 @@ def bridge_exe():
         if c and Path(c).is_file():
             return Path(c)
     return None
+
+
+# Windows' own folders, and the XDG names of the Linux ones they become.
+SAME_FOLDERS = (("Desktop", "DESKTOP"), ("Documents", "DOCUMENTS"), ("Downloads", "DOWNLOAD"),
+                ("Pictures", "PICTURES"), ("Music", "MUSIC"), ("Videos", "VIDEOS"))
+
+
+def same_folders(m, user_dir=None):
+    """Lines like Documents=\\\\tsclient\\home\\Documents for the helper: each
+    Windows folder and the Linux one it becomes. Folders Linux lacks (or sets
+    to the home folder itself) are left out."""
+    if user_dir is None:
+        def user_dir(key):
+            r = subprocess.run(["xdg-user-dir", key], text=True, capture_output=True) if shutil.which("xdg-user-dir") else None
+            return r.stdout.strip() if r and r.returncode == 0 else ""
+    lines = []
+    for windows, key in SAME_FOLDERS:
+        path = user_dir(key)
+        if not path or Path(path).resolve() == Path.home().resolve() or not Path(path).is_dir():
+            continue
+        try:
+            lines.append(f"{windows}={to_windows_path(path, m)}")
+        except Failure:
+            continue
+    return lines
 
 
 def bridge_setup(name, m):
@@ -583,7 +608,10 @@ def bridge_setup(name, m):
     out = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lsw" / f"out-{name}"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True, mode=0o700)
-    return (["--bridge-setup", "install", "--drop-dir", str(drop), "--out-dir", str(out)],
+    # Windows' Desktop, Documents and the rest: Linux's own while switched
+    # on; "off" points them back.
+    folders = "\n".join(same_folders(m)) if setting(m, "same_folders") else ("off" if m.get("same_folders") is False else "")
+    return (["--bridge-setup", "install", "--drop-dir", str(drop), "--out-dir", str(out)] + (["--same-folders", folders] if folders else []),
             [f"/drive:lsw-setup,{folder}", f"/drive:lsw-drop,{drop}", f"/drive:lsw-out,{out}"])
 
 
@@ -596,9 +624,10 @@ def device_args(m):
         out.append("/microphone")
     if setting(m, "printers"):
         out.append("/printer")
-    if m.get("share_home"):
+    if m.get("share_home") or m.get("same_folders"):
         # Everything in home, keys included, is open to that Windows: only
-        # when asked for (adopt-winapps follows WinApps' own setting).
+        # when asked for (adopt-winapps follows WinApps' own setting), or
+        # for the same folders, which live there.
         out.append("+home-drive")
     for f in m.get("folders", []):
         out.append(f"/drive:{f['name']},{f['path']}")
@@ -915,6 +944,8 @@ def lent(m):
         parts.append("helper")
     if setting(m, "start_at_login"):
         parts.append("starts at login")
+    if setting(m, "same_folders"):
+        parts.append("same folders as Linux")
     folders = shared_folders(m)
     parts.append(("folders: " + ", ".join(sorted(folders))) if folders else "no folders")
     return "; ".join(parts)
@@ -930,7 +961,8 @@ def cmd_set(a):
     name, m = machine(data, a.machine)
     changes = {k: v == "on" for k, v in (("sound", a.sound), ("microphone", a.microphone), ("printers", a.printers),
                                          ("share_home", a.share_home), ("pause_idle", a.pause_idle),
-                                         ("bridge", a.bridge), ("start_at_login", a.start_at_login)) if v}
+                                         ("bridge", a.bridge), ("start_at_login", a.start_at_login),
+                                         ("same_folders", a.same_folders)) if v}
     if not changes:
         print(f"{name}: {lent(m)}")
         return
@@ -1144,7 +1176,7 @@ def main(argv=None):
         s.set_defaults(func=f)
     s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
     s.add_argument("machine", nargs="?")
-    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login"):
+    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login", "same-folders"):
         s.add_argument(f"--{opt}", choices=("on", "off"))
     s.set_defaults(func=cmd_set)
     s = sub.add_parser("share", help="show a folder to a machine as \\\\tsclient\\NAME")

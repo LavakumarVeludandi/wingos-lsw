@@ -27,13 +27,13 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "12";
+constexpr char version[] = "13";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
-enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11 };
+enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -119,6 +119,7 @@ bool sendNow(uint8_t type, const std::string &payload)
 
 DWORD WINAPI watchThread(void *arg);
 DWORD WINAPI dropThread(void *arg);
+DWORD WINAPI foldersThread(void *arg);
 // The drag-out thread and what it is told (see "drags out").
 DWORD dragOutThread = 0;
 constexpr UINT probeMessage = WM_APP + 2;
@@ -128,6 +129,10 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
 {
     if (type == DropFiles && payload.size() > 8 && payload.size() < 1024 * 1024) {
         CloseHandle(CreateThread(nullptr, 0, dropThread, new std::string(payload), 0, nullptr));
+        return;
+    }
+    if (type == Folders && !payload.empty() && payload.size() < 64 * 1024) {
+        CloseHandle(CreateThread(nullptr, 0, foldersThread, new std::string(payload), 0, nullptr));
         return;
     }
     if (type == DragProbe && payload.size() == 8 && dragOutThread) {
@@ -909,6 +914,110 @@ DWORD WINAPI dragOutLoop(void *)
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+    return 0;
+}
+
+// ---------------------------------------------------------------- same folders
+
+struct SameFolder {
+    const char *name;
+    const KNOWNFOLDERID *id;
+};
+const SameFolder sameFolders[] = {{"Desktop", &FOLDERID_Desktop}, {"Documents", &FOLDERID_Documents}, {"Downloads", &FOLDERID_Downloads},
+                                  {"Pictures", &FOLDERID_Pictures}, {"Music", &FOLDERID_Music},     {"Videos", &FOLDERID_Videos}};
+// Where each folder was before it became Linux's, to point it back.
+constexpr wchar_t foldersKey[] = L"Software\\WingOS\\lsw-bridge\\Folders";
+
+std::wstring storedFolder(const std::wstring &name)
+{
+    wchar_t value[MAX_PATH * 2] = {};
+    DWORD size = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, foldersKey, name.c_str(), RRF_RT_REG_SZ, nullptr, value, &size) == ERROR_SUCCESS ? value : L"";
+}
+
+// Moves what is in a folder into another; a name already there gets a new
+// one ("name (2)"), so nothing is overwritten.
+bool moveContents(const std::wstring &from, const std::wstring &to)
+{
+    std::wstring list;
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW((from + L"\\*").c_str(), &entry);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            const std::wstring name = entry.cFileName;
+            if (name != L"." && name != L".." && lower(name) != L"desktop.ini") {
+                list += from + L"\\" + name + L'\0';
+            }
+        } while (FindNextFileW(find, &entry));
+        FindClose(find);
+    }
+    if (list.empty()) {
+        return true;
+    }
+    list += L'\0';
+    const std::wstring target = to + L'\0';
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_MOVE;
+    op.pFrom = list.c_str();
+    op.pTo = target.c_str();
+    op.fFlags = FOF_NO_UI | FOF_RENAMEONCOLLISION;
+    return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+}
+
+// Windows' Desktop, Documents and the rest become the Linux folders named
+// (what is in them moves over first), or, given "off", point back to where
+// they were.
+DWORD WINAPI foldersThread(void *arg)
+{
+    const std::string payload = *static_cast<std::string *>(arg);
+    delete static_cast<std::string *>(arg);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    std::string report;
+    for (const SameFolder &f : sameFolders) {
+        const std::wstring name = wide(f.name);
+        const std::wstring current = knownFolder(*f.id);
+        if (payload == "off") {
+            const std::wstring back = storedFolder(name);
+            if (!back.empty()) {
+                CreateDirectoryW(back.c_str(), nullptr);
+                if (SUCCEEDED(SHSetKnownFolderPath(*f.id, 0, nullptr, back.c_str()))) {
+                    RegDeleteKeyValueW(HKEY_CURRENT_USER, foldersKey, name.c_str());
+                    report += std::string(f.name) + " back in Windows; ";
+                }
+            }
+            continue;
+        }
+        const std::string prefix = std::string(f.name) + "=";
+        const size_t at = payload.find(prefix);
+        if (at == std::string::npos || (at > 0 && payload[at - 1] != '\n')) {
+            continue;
+        }
+        const std::wstring target = wide(payload.substr(at + prefix.size(), payload.find('\n', at) - at - prefix.size()));
+        const DWORD attributes = GetFileAttributesW(target.c_str());
+        if (target.empty() || attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            report += std::string(f.name) + ": Linux folder not reachable; ";
+            continue;
+        }
+        if (lower(current) == lower(target)) {
+            continue;  // Already Linux's.
+        }
+        if (lower(current).find(L"\\onedrive") != std::wstring::npos) {
+            report += std::string(f.name) + " is in OneDrive, left alone; ";
+            continue;
+        }
+        if (storedFolder(name).empty()) {
+            RegSetKeyValueW(HKEY_CURRENT_USER, foldersKey, name.c_str(), REG_SZ, current.c_str(), DWORD((current.size() + 1) * sizeof(wchar_t)));
+        }
+        if (!moveContents(current, target)) {
+            report += std::string(f.name) + ": not everything moved, left as it was; ";
+            continue;
+        }
+        report += SUCCEEDED(SHSetKnownFolderPath(*f.id, 0, nullptr, target.c_str())) ? std::string(f.name) + " is Linux's; "
+                                                                                       : std::string(f.name) + ": Windows refused; ";
+    }
+    say("folders: ", report.c_str());
+    sendNow(FoldersDone, report.empty() ? "nothing to change" : report);
+    CoUninitialize();
     return 0;
 }
 

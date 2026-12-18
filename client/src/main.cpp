@@ -88,6 +88,8 @@ struct Options {
     // Shown to Windows as \\tsclient\lsw-out: files dragged out of its
     // apps are copied there, one folder per drag, and offered to Linux.
     QString outDir;
+    // For lsw-bridge: Windows' folders to become Linux's, or "off".
+    QString sameFolders;
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
@@ -108,6 +110,8 @@ Options parse(int argc, char **argv)
             o.bridgeSetup = QString::fromUtf8(argv[++i]);
         } else if (a == "--drop-dir" && i + 1 < argc) {
             o.dropDir = QString::fromUtf8(argv[++i]);
+        } else if (a == "--same-folders" && i + 1 < argc) {
+            o.sameFolders = QString::fromUtf8(argv[++i]);
         } else if (a == "--out-dir" && i + 1 < argc) {
             o.outDir = QString::fromUtf8(argv[++i]);
         } else if (a == "--idle-minutes" && i + 1 < argc) {
@@ -377,6 +381,9 @@ int main(int argc, char **argv)
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
             helperRunning = payload.toInt();
+            if (helperRunning >= 13 && !options.sameFolders.isEmpty()) {
+                client.bridge().send(bridgeproto::Folders, options.sameFolders.toUtf8());
+            }
             bridgeWait.stop();
             if (payload.toInt() < bridgeproto::helperVersion && options.bridgeSetup == QLatin1String("install")) {
                 installBridge();
@@ -413,6 +420,8 @@ int main(int argc, char **argv)
             // its drag, on the helper's target.
             rdpinput::button(&client, Qt::LeftButton, false, at);
             dragOut.window.clear();
+        } else if (type == bridgeproto::FoldersDone) {
+            qInfo("lsw-client: Windows' folders: %s", payload.left(500).constData());
         } else if (type == bridgeproto::DragCopied && payload.size() == 5) {
             if (bridgeproto::u32At(payload) == dragOut.number) {
                 dragOut.copied = payload[4] ? 1 : 0;

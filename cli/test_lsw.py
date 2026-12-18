@@ -176,3 +176,21 @@ class StartAtLogin(unittest.TestCase):
             data["machines"]["pc"]["start_at_login"] = False
             lsw.update_autostart(data)  # A remote PC alone is never started.
             self.assertFalse(lsw.AUTOSTART.exists())
+
+
+class SameFolders(unittest.TestCase):
+    def test_lines(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            (home / "Docs").mkdir()
+            (home / "Desk").mkdir()
+            real_home = lsw.Path.home
+            lsw.Path.home = classmethod(lambda cls: home)
+            try:
+                m = {"same_folders": True}
+                dirs = {"DOCUMENTS": str(home / "Docs"), "DESKTOP": str(home / "Desk"), "MUSIC": str(home), "VIDEOS": str(home / "gone")}
+                self.assertEqual(lsw.same_folders(m, dirs.get), ["Desktop=\\\\tsclient\\home\\Desk", "Documents=\\\\tsclient\\home\\Docs"])
+                self.assertIn("+home-drive", lsw.device_args(m))  # The same folders need the home folder shared.
+            finally:
+                lsw.Path.home = real_home
