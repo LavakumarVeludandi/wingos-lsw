@@ -27,7 +27,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "17";
+constexpr char version[] = "18";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1218,8 +1218,13 @@ std::wstring percentDecoded(const std::wstring &s)
 // Edge itself, for whoever has no helper running (another user, or nobody
 // connected): started as a debuggee, which Windows doesn't send back here,
 // then let go.
-int realEdge()
+int realEdge(const wchar_t *image)
 {
+    // Only Edge itself, named to Windows outright: nothing re-read from the line.
+    const wchar_t *slash = std::wcsrchr(image, L'\\');
+    if (!slash || lower(slash + 1) != L"msedge.exe" || GetFileAttributesW(image) == INVALID_FILE_ATTRIBUTES) {
+        return 1;
+    }
     const wchar_t *line = GetCommandLineW();
     const wchar_t *at = std::wcsstr(line, L" --edge ");
     if (!at) {
@@ -1229,7 +1234,7 @@ int realEdge()
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, edge.data(), nullptr, nullptr, FALSE, DEBUG_ONLY_THIS_PROCESS, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(image, edge.data(), nullptr, nullptr, FALSE, DEBUG_ONLY_THIS_PROCESS, nullptr, nullptr, &si, &pi)) {
         return 1;
     }
     DebugSetProcessKillOnExit(FALSE);
@@ -1243,7 +1248,7 @@ int realEdge()
 int asEdge(int argc, wchar_t **argv)
 {
     if (!FindWindowExW(HWND_MESSAGE, nullptr, L"lsw-bridge", nullptr)) {
-        return realEdge();  // No helper of this user here: Edge as usual.
+        return argc > 2 ? realEdge(argv[2]) : 1;  // No helper of this user here: Edge as usual.
     }
     for (int i = 3; i < argc; ++i) {
         std::wstring a = argv[i];
