@@ -15,6 +15,7 @@ cp "$root/packaging/wingos-lsw.spec" "$work/SPECS/"
 podman run --rm --security-opt label=disable -v "$work:/rpm" -v "$root/dist:/dist" "registry.fedoraproject.org/fedora:$release" bash -euc '
     dnf -y -q install rpm-build "dnf-command(builddep)" >/dev/null
     dnf -y -q builddep /rpm/SPECS/wingos-lsw.spec >/dev/null 2>&1
-    rpmbuild --quiet --define "_topdir /rpm" -ba /rpm/SPECS/wingos-lsw.spec
+    set -o pipefail
+    rpmbuild --define "_topdir /rpm" -ba /rpm/SPECS/wingos-lsw.spec 2>&1 | { grep -E "tests passed|tests failed|^error|Wrote:" || true; }
     cp /rpm/RPMS/*/*.rpm /rpm/SRPMS/*.rpm /dist/'
 ls -l "$root/dist"
