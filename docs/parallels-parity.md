@@ -13,7 +13,7 @@ The rest can be done from the Linux side over RDP.
 | Windows apps sit beside Mac apps, no Windows desktop | The same, as Wayland windows | Works | |
 | Each app has its own Dock icon and can be kept there | Dash, pin to dash | Works | |
 | All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Works: the helper sends the Start menu; new apps get an entry (in a "Windows" folder on GNOME) and a notification, uninstalled ones go. Store (UWP) apps not yet | |
-| Opening an app starts or resumes Windows first | The same | Starts it; no resume | |
+| Opening an app starts or resumes Windows first | The same | Works: a stopped machine is started, a paused one resumed | |
 | Windows tray icons in the Mac menu bar | Top bar | Works, with their menus and messages; not yet seen on a real desktop | |
 | Windows Start menu from the menu bar icon | Top bar icon listing the apps | Works while connected | |
 | Dock icon bounces when an app wants attention | "Window is ready" / urgent mark | Works: a window Windows flashes is marked in GNOME ("… is ready") | |
@@ -48,7 +48,7 @@ The rest can be done from the Linux side over RDP.
 | Parallels on a Mac | On GNOME | lsw today | Needs |
 |---|---|---|---|
 | Sound | The same | On by default; Windows sees the device (not listened to yet) | |
-| Microphone, webcam, Mac printers in Windows | The same | Microphone (off by default) and printers work; webcam missing | |
+| Microphone, webcam, Mac printers in Windows | The same | Microphone (off by default) and printers work; webcam missing: Fedora's FreeRDP is built without its camera channel (MS-RDPECAM), so it needs a FreeRDP of our own | |
 | Pause Windows when no app is open; start it at login | The same | Pause works (a switch, off by default; waits for WinApps connections too); Start at Login is a switch too | |
 | Clock kept in step | Time zone and clock | Works: Windows shows Linux's time zone (from the connection after the helper first runs); the clock is the computer's own | |
 | One switch to isolate Windows from the Mac | Per machine | Works: Isolate from Linux (off by default): sound only; no folders, clipboard, printers, microphone, drops, drags out or links, and Windows' folders become its own again | |
