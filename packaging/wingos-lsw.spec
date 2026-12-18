@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        21%{?dist}
+Release:        22%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -12,6 +12,7 @@ BuildRequires:  qt6-qtbase-devel
 BuildRequires:  qt6-qtbase-private-devel
 BuildRequires:  freerdp-devel >= 3.32
 BuildRequires:  libwinpr-devel
+BuildRequires:  libusb1-devel
 BuildRequires:  wayland-devel
 BuildRequires:  wayland-protocols-devel
 BuildRequires:  mingw64-gcc-c++
@@ -69,6 +70,8 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-22
+- Cameras in Windows: a Cameras switch, with FreeRDP's camera channel built in
 * Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-21
 - Windows notifications appear as GNOME notifications
 - Stricter read-only folders: no links leaving writable shares or climbing out; drops from them go through the read-only view

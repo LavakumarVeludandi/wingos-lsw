@@ -7,6 +7,13 @@ enable_testing()
 
 add_subdirectory(client)
 
+# Cameras for Windows: FreeRDP's camera channel, which Fedora's FreeRDP
+# lacks (needs libusb1-devel).
+option(LSW_CAMERA "Build FreeRDP's camera channel for lsw-client" ON)
+if(LSW_CAMERA)
+    add_subdirectory(third_party/freerdp-rdpecam)
+endif()
+
 install(PROGRAMS cli/lsw cli/lsw-app DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/org.wingos.lsw.App.desktop data/lsw.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/org.wingos.lsw.App.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)

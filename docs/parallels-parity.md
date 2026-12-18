@@ -48,7 +48,7 @@ The rest can be done from the Linux side over RDP.
 | Parallels on a Mac | On GNOME | lsw today | Needs |
 |---|---|---|---|
 | Sound | The same | On by default; Windows sees the device (not listened to yet) | |
-| Microphone, webcam, Mac printers in Windows | The same | Microphone (off by default) and printers work; webcam missing: Fedora's FreeRDP is built without its camera channel (MS-RDPECAM), so it needs a FreeRDP of our own | |
+| Microphone, webcam, Mac printers in Windows | The same | Microphone (off by default) and printers work; cameras work too (a Cameras switch, off by default): lsw carries FreeRDP's camera channel (MS-RDPECAM), which Fedora's FreeRDP lacks, and Windows sees each camera as "(redirected)" | |
 | Pause Windows when no app is open; start it at login | The same | Pause works (a switch, off by default; waits for WinApps connections too); Start at Login is a switch too | |
 | Clock kept in step | Time zone and clock | Works: Windows shows Linux's time zone (from the connection after the helper first runs); the clock is the computer's own | |
 | One switch to isolate Windows from the Mac | Per machine | Works: Isolate from Linux (off by default): sound only; no folders, clipboard, printers, microphone, drops, drags out or links, and Windows' folders become its own again | |
@@ -76,7 +76,7 @@ can't be paused.
 ## Order
 
 1. Done: formatted text except HTML, tray icons, the top bar menu.
-2. Webcam, read-only folders, start at login. (Done: sound, microphone, printers, chosen folders, pause when idle.)
+2. (Done: webcam, read-only folders, start at login, sound, microphone, printers, chosen folders, pause when idle.)
 3. `lsw-bridge` in Windows: app list kept current, attention and notifications,
    "Open in Linux", links, shared Desktop and Documents, true drag and drop,
    dark mode.

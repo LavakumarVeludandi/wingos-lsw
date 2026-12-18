@@ -11,3 +11,8 @@ This program is free software: you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the Free
 Software Foundation, either version 3 of the License, or (at your option)
 any later version. See LICENSE.
+
+third_party/freerdp-rdpecam/ is FreeRDP 3.34.2's camera channel
+(channels/rdpecam, https://github.com/FreeRDP/FreeRDP), unchanged,
+Copyright 2024 Oleg Turovski and the FreeRDP contributors, licensed under
+the Apache License 2.0 (third_party/freerdp-rdpecam/LICENSE).

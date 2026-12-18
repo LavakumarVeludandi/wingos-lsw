@@ -19,12 +19,50 @@
 #include <freerdp/rail.h>
 #include <freerdp/window.h>
 #include <winpr/synch.h>
+#include <freerdp/addin.h>
+
+#include <QCoreApplication>
+#include <QFileInfo>
+#include <dlfcn.h>
 
 #include <QElapsedTimer>
 
 #include <algorithm>
 #include <cstring>
 #include <vector>
+
+namespace {
+// FreeRDP's own loader for channel add-ins (Fedora's has no camera channel,
+// MS-RDPECAM); ours hands out lsw's build of it and leaves the rest to it.
+FREERDP_LOAD_CHANNEL_ADDIN_ENTRY_FN freerdpAddins = nullptr;
+
+// lsw's FreeRDP plugins: LSW_FREERDP_PLUGINS, or "freerdp" beside lsw-client.
+QByteArray pluginDir()
+{
+    const QByteArray set = qgetenv("LSW_FREERDP_PLUGINS");
+    return set.isEmpty() ? (QCoreApplication::applicationDirPath() + QStringLiteral("/freerdp")).toUtf8() : set;
+}
+
+PVIRTUALCHANNELENTRY lswAddins(LPCSTR name, LPCSTR subsystem, LPCSTR type, DWORD flags)
+{
+    if (name && std::strcmp(name, "rdpecam") == 0 && (!type || !*type)) {
+        const bool backend = subsystem && *subsystem;
+        if (!backend || std::strcmp(subsystem, "v4l") == 0) {
+            const QByteArray file = pluginDir() + (backend ? "/librdpecam-client-v4l.so" : "/librdpecam-client.so");
+            if (void *library = dlopen(file.constData(), RTLD_NOW | RTLD_LOCAL)) {
+                if (void *entry = dlsym(library, backend ? "freerdp_rdpecam_client_subsystem_entry" : "DVCPluginEntry")) {
+                    qInfo("lsw-client: camera plugin %s loaded", backend ? "(v4l)" : "");
+                    return reinterpret_cast<PVIRTUALCHANNELENTRY>(entry);
+                }
+                dlclose(library);
+            } else {
+                qWarning("lsw-client: camera plugin %s: %s", file.constData(), dlerror());
+            }
+        }
+    }
+    return freerdpAddins ? freerdpAddins(name, subsystem, type, flags) : nullptr;
+}
+}
 
 namespace
 {
@@ -126,6 +164,10 @@ struct ClientCallbacks {
     // here, on every connection: ours goes with them.
     static BOOL loadChannels(freerdp *instance)
     {
+        if (freerdp_get_current_addin_provider() != lswAddins) {
+            freerdpAddins = freerdp_get_current_addin_provider();
+            freerdp_register_addin_provider(lswAddins, 0);
+        }
         if (!freerdp_client_load_channels(instance)) {
             return FALSE;
         }

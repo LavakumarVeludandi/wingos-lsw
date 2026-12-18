@@ -210,6 +210,7 @@ class MachinePage(Adw.NavigationPage):
         for key, title, subtitle in (("sound", "Sound", "Windows plays through this computer"),
                                      ("microphone", "Microphone", "Apps in Windows can record from it"),
                                      ("printers", "Printers", "Windows can print to this computer's printers"),
+                                     ("camera", "Cameras", "Apps in Windows can use this computer's cameras"),
                                      ):
             row = Adw.SwitchRow(title=title, subtitle=subtitle, active=lsw.setting(m, key))
             row.connect("notify::active", self.on_switch, key)
