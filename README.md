@@ -38,28 +38,31 @@ What is missing, and what Parallels does that lsw doesn't yet:
 | `cli/lsw` | The `lsw` command: machines, apps, starting and connecting (Python, standard library only) |
 | `cli/lsw-app` | Windows Apps, the GTK 4 / libadwaita app |
 
-## Building
+## Installing
 
-Needs CMake 3.25, a C++20 compiler, Qt 6.8 or later (base, private headers,
-Wayland), FreeRDP 3.32 or later, Wayland and wayland-protocols. On Fedora:
+**Fedora:** build the package in a throwaway container (needs Podman), then
+install it:
 
 ```sh
-sudo dnf install cmake gcc-c++ qt6-qtbase-devel qt6-qtbase-private-devel \
-    qt6-qtwayland freerdp-devel libwinpr-devel wayland-devel wayland-protocols-devel
-cmake -S client -B build -DCMAKE_BUILD_TYPE=Release
+packaging/build-rpm.sh
+sudo dnf install dist/wingos-lsw-*.x86_64.rpm
+```
+
+**Other distributions:** needs CMake 3.25, a C++20 compiler, Qt 6.8 or later
+(base, private headers, Wayland), FreeRDP 3.32 or later, Wayland and
+wayland-protocols; MinGW-w64 for the Windows helper; and to run, Python 3,
+PyGObject, GTK 4 and libadwaita.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build
+sudo cmake --install build
 ```
 
-The `lsw` command and the app need Python 3, GTK 4, libadwaita and PyGObject.
-
-## Installing (for now, per user)
-
-```sh
-install -Dm755 build/lsw-client ~/.local/libexec/lsw/lsw-client
-ln -s "$PWD/cli/lsw" ~/.local/bin/lsw
-lsw install-desktop          # Windows Apps in the app grid
-```
+Windows Apps then appears in the app grid. `lsw` installs its helper,
+`lsw-bridge`, into Windows by itself on the first connection
+(`lsw set --bridge off` to not).
 
 ## Using it
 

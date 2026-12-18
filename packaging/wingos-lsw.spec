@@ -1,0 +1,71 @@
+Name:           wingos-lsw
+Version:        0.1.0
+Release:        1%{?dist}
+Summary:        Windows apps as windows on a Linux Wayland desktop
+License:        GPL-3.0-or-later
+URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
+Source0:        %{name}-%{version}.tar.gz
+
+BuildRequires:  cmake
+BuildRequires:  gcc-c++
+BuildRequires:  qt6-qtbase-devel
+BuildRequires:  qt6-qtbase-private-devel
+BuildRequires:  freerdp-devel >= 3.32
+BuildRequires:  libwinpr-devel
+BuildRequires:  wayland-devel
+BuildRequires:  wayland-protocols-devel
+BuildRequires:  mingw64-gcc-c++
+BuildRequires:  mingw64-winpthreads-static
+BuildRequires:  desktop-file-utils
+
+# Qt's private headers tie the client to this exact Qt.
+%{?_qt6_version:Requires: qt6-qtbase%{?_isa} = %{_qt6_version}}
+Requires:       qt6-qtwayland%{?_isa}
+Requires:       freerdp-libs%{?_isa} >= 3.32
+Requires:       python3
+Requires:       python3-gobject
+Requires:       gtk4
+Requires:       libadwaita
+# gdbus, busctl and ss
+Requires:       glib2
+Requires:       systemd
+Requires:       iproute
+Recommends:     libsecret
+Suggests:       podman
+
+%description
+WingOS – Linux Subsystem for Windows runs Windows apps as ordinary windows on
+a Wayland desktop: each in its own window, in the dock and the app grid, with
+copy and paste, files and tray icons shared. Windows runs in a Docker or
+Podman container, a libvirt virtual machine or on another PC; lsw connects to
+it over RDP (RemoteApp). Includes lsw-bridge.exe, a small helper lsw installs
+in Windows for formatted copy and paste.
+
+%prep
+%autosetup
+
+%build
+%cmake
+%cmake_build
+
+%install
+%cmake_install
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/*.desktop
+QT_QPA_PLATFORM=offscreen %ctest
+
+%files
+%license LICENSE NOTICE
+%doc README.md docs/desktops.md docs/parallels-parity.md
+%{_bindir}/lsw
+%{_bindir}/lsw-app
+%{_libexecdir}/lsw/
+%{_datadir}/lsw/
+%{_datadir}/applications/org.wingos.lsw.App.desktop
+%{_datadir}/applications/lsw.desktop
+%{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
+
+%changelog
+* Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-1
+- First package
