@@ -304,6 +304,17 @@ class ReadOnlyChecks(unittest.TestCase):
             with self.assertRaises(lsw.Failure):
                 lsw.check_read_only(m, str(ro), ignore="ro")
             self.assertIsNone(lsw.writable_over({"folders": []}, str(ro)))
+            os.symlink(ro / "sub", ro / "absolute")  # Inside, but absolute: from the view, the real folder.
+            self.assertEqual(lsw.links_out(str(ro)), ro / "absolute")
+            os.unlink(ro / "absolute")
+            os.symlink("sub", ro / "relative")
+            self.assertIsNone(lsw.links_out(str(ro)))
+            os.symlink(ro, outside / "back")  # A writable share linking into it.
+            self.assertEqual(lsw.link_into(str(outside), str(ro)), outside / "back")
+            with self.assertRaises(lsw.Failure):
+                lsw.check_read_only({"folders": [{"name": "o", "path": str(outside)}]}, str(ro))
+            with self.assertRaises(lsw.Failure):
+                lsw.check_read_only({"share_home": True}, str(ro))
             os.symlink(outside, ro / "away")
             self.assertEqual(lsw.links_out(str(ro)), ro / "away")
             with self.assertRaises(lsw.Failure):

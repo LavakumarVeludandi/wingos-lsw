@@ -878,23 +878,52 @@ def writable_over(m, path, ignore=None):
 
 def links_out(path):
     """A link inside the folder that leads outside it, if any: through it
-    Windows would reach, and change, what it points to."""
+    Windows would reach, and change, what it points to. Every absolute link
+    counts: from the read-only view it leads to the real, writable folder."""
     root = Path(path).resolve()
     for folder, dirs, files in os.walk(root):
         for n in dirs + files:
             p = Path(folder, n)
-            if p.is_symlink() and not p.resolve().is_relative_to(root):
+            if p.is_symlink() and (os.path.isabs(os.readlink(p)) or not p.resolve().is_relative_to(root)):
                 return p
     return None
 
 
+def link_into(share, target):
+    """A link inside a writable share that leads to, into or around the
+    read-only folder: Windows would write there through it."""
+    t = Path(target).resolve()
+    for folder, dirs, files in os.walk(Path(share).resolve()):
+        for n in dirs + files:
+            p = Path(folder, n)
+            if p.is_symlink():
+                r = p.resolve()
+                if r == t or r.is_relative_to(t) or t.is_relative_to(r):
+                    return p
+    return None
+
+
+def writable_shares(m, ignore=None):
+    shares = [f["path"] for f in m.get("folders", []) if not f.get("read_only") and f["name"] != ignore]
+    if m.get("same_folders") and not m.get("share_home"):
+        shares += [folder for _, folder in xdg_folders()]
+    return shares
+
+
 def check_read_only(m, path, ignore=None):
+    if m.get("share_home"):
+        # Home holds everything, links to anywhere included.
+        raise Failure("Folders can't be read-only while the whole home folder is shared. Turn off Share Home Folder first.")
     over = writable_over(m, path, ignore)
     if over:
         raise Failure(f"{over} is shared writable and overlaps {path}, so {path} can't be read-only. Stop sharing that first.")
     link = links_out(path)
     if link:
-        raise Failure(f"{link} links outside {path}; Windows could change what it points to, so {path} can't be read-only.")
+        raise Failure(f"{link} is a link leading out of {path} (or an absolute one); Windows could change what it points to, so {path} can't be read-only.")
+    for share in writable_shares(m, ignore):
+        link = link_into(share, path)
+        if link:
+            raise Failure(f"{link}, in a writable share, leads into {path}; Windows could change {path} through it.")
 
 
 def read_only_view(path):
@@ -1277,8 +1306,11 @@ def set_switches(name, changes):
     after = dict(m) | {k: bool(v) for k, v in changes.items() if k in SWITCHES}
     if changes.get("share_home") or changes.get("same_folders"):
         for f in m.get("folders", []):
-            if f.get("read_only") and writable_over(after, f["path"], ignore=f["name"]):
-                raise Failure(f"{f['path']} is shared read-only, and this would share it writable too. Stop sharing it read-only first.")
+            if f.get("read_only"):
+                try:
+                    check_read_only(after, f["path"], ignore=f["name"])
+                except Failure as e:
+                    raise Failure(f"{f['path']} is shared read-only, and this would undo it: {e}")
     m.update({k: bool(v) for k, v in changes.items() if k in SWITCHES})
     save(data)
     update_autostart(data)
@@ -1320,8 +1352,10 @@ def share_folder(name, folder, share=None, read_only=False):
     path = check_folder(share, folder, m)
     if read_only:
         check_read_only(m, path)
-    elif any(f.get("read_only") and writable_over({"folders": [{"name": share, "path": path}]}, f["path"]) for f in m.get("folders", [])):
-        raise Failure(f"{path} overlaps a read-only shared folder; share it read-only too, or stop sharing that one.")
+    else:
+        for f in m.get("folders", []):
+            if f.get("read_only") and (writable_over({"folders": [{"name": share, "path": path}]}, f["path"]) or link_into(path, f["path"])):
+                raise Failure(f"{path} overlaps, or links into, the read-only folder {f['path']}; share it read-only too, or stop sharing that one.")
     m.setdefault("folders", []).append({"name": share, "path": path} | ({"read_only": True} if read_only else {}))
     save(data)
     return share, path, m
