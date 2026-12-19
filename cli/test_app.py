@@ -33,7 +33,7 @@ class AppTest(unittest.TestCase):
         # Nothing here may reach a real container, the keyring or Windows.
         mock.patch.object(core.lsw, "runtime_state", return_value=("stopped", "")).start()
         mock.patch.object(core.lsw, "port_open", return_value=False).start()
-        mock.patch.object(core.lsw, "connected_machine", return_value=None).start()
+        mock.patch.object(core.lsw, "connected", return_value=False).start()
         mock.patch.object(core.lsw, "update_autostart").start()
         mock.patch.object(core.lsw, "refresh_applications").start()
         mock.patch.object(core.lsw, "forget_password").start()

@@ -251,28 +251,50 @@ def gvariant_string(s):
     return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def gdbus(method, *args):
-    r = subprocess.run(["gdbus", "call", "--session", "--dest", BUS_NAME, "--object-path", BUS_PATH,
+def bus_name(machine_name):
+    """Where the client connected to that machine answers: one client, and one name, for each."""
+    if client_before_update() == machine_name:
+        return BUS_NAME
+    return f"{BUS_NAME}.m-{machine_name}"
+
+
+def bus_has(name):
+    r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
+                        "--method", "org.freedesktop.DBus.NameHasOwner", name], text=True, capture_output=True)
+    return "true" in r.stdout
+
+
+def client_before_update():
+    """The machine of a client from before several could run, still open since the update; None when there is none."""
+    try:
+        name = (STATE / "client-machine").read_text().strip()
+    except OSError:
+        return None
+    return name if name and bus_has(BUS_NAME) else None
+
+
+def connected(machine_name):
+    """Whether a client is connected to that machine, or connecting."""
+    return bus_has(bus_name(machine_name))
+
+
+def gdbus(machine_name, method, *args):
+    r = subprocess.run(["gdbus", "call", "--session", "--dest", bus_name(machine_name), "--object-path", BUS_PATH,
                         "--method", f"{BUS_NAME}.{method}", "--", *args], text=True, capture_output=True, timeout=10)
     if r.returncode != 0:
         raise Failure(f"lsw-client did not answer {method}: {r.stderr.strip()}")
     return r.stdout.strip()
 
 
-def connected_machine():
-    """Which machine the running lsw-client is connected to, or None."""
-    if not client_running():
-        return None
+def client_status(machine_name):
+    """What the machine's client says of itself: {"connected": …, "windows": […]}; None when it doesn't."""
+    r = subprocess.run(["busctl", "--user", "--json=short", "call", bus_name(machine_name), BUS_PATH, BUS_NAME, "Status"],
+                       text=True, capture_output=True, timeout=10)
     try:
-        return (STATE / "client-machine").read_text().strip() or None
-    except OSError:
+        status = json.loads(json.loads(r.stdout)["data"][0])
+        return status if isinstance(status["windows"], list) and "connected" in status else None
+    except (ValueError, KeyError, IndexError, TypeError):
         return None
-
-
-def client_running():
-    r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
-                        "--method", "org.freedesktop.DBus.NameHasOwner", BUS_NAME], text=True, capture_output=True)
-    return "true" in r.stdout
 
 
 def program_parts(program):
@@ -325,13 +347,10 @@ def run(name, m, program, args, title=None, app=None):
     if desktop_open(name):
         raise Failure(f"The whole Windows desktop of '{name}' is open, and Windows has one session per account: "
                       "open the app there, or close the desktop to have apps in their own windows.")
-    if client_running():
-        current = connected_machine()
-        if current and current != name:
-            raise Failure(f"Connected to '{current}'. Disconnect it first ('lsw disconnect'); several at once comes later.")
+    if connected(name):
         cmdline = windows_args([windows_file(x, name, m) for x in args])
-        gdbus("Prepare", gvariant_string(app_id), gvariant_string(title), gvariant_string(icon), gvariant_string(image), "uint32 0")
-        if "true" not in gdbus("Launch", gvariant_string(exe), gvariant_string(cmdline), "''"):
+        gdbus(name, "Prepare", gvariant_string(app_id), gvariant_string(title), gvariant_string(icon), gvariant_string(image), "uint32 0")
+        if "true" not in gdbus(name, "Launch", gvariant_string(exe), gvariant_string(cmdline), "''"):
             raise Failure("lsw-client is still connecting or closing; try again in a moment.")
         return
     binary = client_binary()
@@ -351,7 +370,6 @@ def run(name, m, program, args, title=None, app=None):
     lines.append(f"/p:{password}")  # Last, and only ever on stdin.
 
     STATE.mkdir(parents=True, exist_ok=True)
-    (STATE / "client-machine").write_text(name + "\n")
     log = open(STATE / f"client-{name}.log", "ab")
     env = dict(os.environ, QT_QPA_PLATFORM="wayland")
     proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--icon", icon, "--program", image,
@@ -376,7 +394,7 @@ def find_apps(name, m):
     """Connects once, without opening anything, for the list of apps in Windows; the client saves it (sync-apps)."""
     if desktop_open(name):
         raise Failure(f"The whole Windows desktop of '{name}' is open: close it first, Windows has one session per account.")
-    if connected_machine() == name:
+    if connected(name):
         raise Failure(f"'{name}' is in use: its apps are listed by themselves in a moment.")
     if not setting(m, "bridge"):
         raise Failure("The list comes from lsw's helper in Windows, which is switched off for this machine.")
@@ -476,6 +494,16 @@ def cmd_mount_disks(a):
         print(f"lsw: Windows' disk {letter}: {error or 'in Files'}", file=sys.stderr)
 
 
+def warn_memory(name, m):
+    """Says so before another Windows takes more memory than there is: Linux ends programs then."""
+    needs = (m.get("resources") or limits(m)).get("memory", 0)
+    free = memory_free()
+    if needs and free < needs + 1:
+        others = [label(n, o) for n, o in load()["machines"].items() if n != name and o["kind"] != "remote" and runtime_state(o)[0] == "running"]
+        notify("Memory is getting short", f"{label(name, m)} takes up to {needs} GB and {free:.0f} GB are free."
+               + (f" Shut down {' or '.join(others)} if you don't need it." if others else " Close what you don't need."))
+
+
 def make_ready(name, m):
     """Starts or wakes the machine, and waits until Windows answers."""
     if m.get("installing"):
@@ -483,6 +511,8 @@ def make_ready(name, m):
         if not done:
             raise Failure(f"Windows is still being set up ({step}{f', {percent}%' if percent is not None else ''}). Try again when it is ready.")
     state, why = runtime_state(m)
+    if state == "stopped" and m["kind"] != "remote":
+        warn_memory(name, m)
     if state in ("stopped", "paused"):
         print(f"{'Starting' if state == 'stopped' else 'Waking'} {name}…", file=sys.stderr)
         start_machine(m)
@@ -518,11 +548,11 @@ def open_desktop(name, m):
     """The whole Windows desktop in one window, like Remote Desktop."""
     if desktop_open(name):
         raise Failure(f"The Windows desktop of '{name}' is already open.")
-    if client_running() and connected_machine() == name:
+    if connected(name):
         # One session per account: the apps move into the desktop.
-        gdbus("Disconnect")
+        gdbus(name, "Disconnect")
         for _ in range(50):
-            if not client_running():
+            if not connected(name):
                 break
             time.sleep(0.2)
     binary = client_binary()
@@ -577,7 +607,7 @@ def idle_watch(name):
             return
         if not setting(m, "pause_idle") or runtime_state(m)[0] != "running":
             return
-        if connected_machine() == name or rdp_connections(m):
+        if connected(name) or rdp_connections(m):
             busy = time.monotonic()
         elif time.monotonic() - busy >= IDLE_MINUTES * 60:
             pause_machine(m)
@@ -1263,24 +1293,20 @@ def types_of_extensions(exts, by_type):
 LENT_AT_MOST = 200_000  # Files and folders looked through before a folder is lent.
 
 
-def link_to_more(folder, m):
-    """A link in the folder through which Windows would reach more than it: another folder, whatever it holds,
-    or a file that is hidden in the home folder or shared read-only."""
-    home, read_only = Path.home().resolve(), [Path(f["path"]).resolve() for f in m.get("folders", []) if f.get("read_only")]
+def link_to_more(folder):
+    """A link in the folder that leads out of it, through which Windows would reach more than was lent."""
+    def closed(error):
+        raise Failure(f"{folder} can't be lent to Windows: {error.filename} can't be looked into.")
     seen = 0
-    for base, dirs, files in os.walk(folder):
+    for base, dirs, files in os.walk(folder, onerror=closed):
+        if not os.access(base, os.R_OK | os.X_OK):
+            closed(PermissionError(errno.EACCES, "", base))
         seen += len(dirs) + len(files)
         if seen > LENT_AT_MOST:
             raise Failure(f"{folder} holds too many files to check. Share it with 'lsw share', or put the file in a folder of its own.")
         for n in dirs + files:
             p = Path(base, n)
-            if not p.is_symlink():
-                continue
-            to = p.resolve()
-            if to.is_relative_to(folder):
-                continue
-            if to.is_dir() or any(to.is_relative_to(r) for r in read_only) or (
-                    to.is_relative_to(home) and any(part.startswith(".") for part in to.relative_to(home).parts)):
+            if p.is_symlink() and not p.resolve().is_relative_to(folder):
                 return p
     return None
 
@@ -1304,7 +1330,7 @@ def lend_folder(name, m, file):
         why = "its folder belongs to the whole computer"
     elif any(Path(f["path"]).resolve().is_relative_to(folder) for f in m.get("folders", []) if f.get("read_only")):
         why = "its folder holds one that is shared read-only"
-    elif link := link_to_more(folder, m):
+    elif link := link_to_more(folder):
         why = f"its folder has a link that leads out of it ({link.name})"
     if why:
         raise Failure(f"{path.name} can't be opened in Windows from where it is: {why}. Put it in a folder of its own, or share its folder.")
@@ -1343,7 +1369,7 @@ def mime_defaults(types):
     """MIME type -> the app that opens it now (its desktop file's name), or None. In a process of its own: one that has asked before remembers."""
     code = ("import json,sys\nfrom gi.repository import Gio\nout={}\nfor t in json.load(sys.stdin):\n"
             " a=Gio.AppInfo.get_default_for_type(t,False); out[t]=a.get_id() if a else None\nprint(json.dumps(out))")
-    r = subprocess.run(["/usr/bin/python3", "-c", code], input=json.dumps(sorted(types)), text=True, capture_output=True)
+    r = subprocess.run(["/usr/bin/python3", "-I", "-c", code], input=json.dumps(sorted(types)), text=True, capture_output=True, cwd="/")  # -I: no module from here.
     try:
         return json.loads(r.stdout)
     except ValueError:
@@ -1577,8 +1603,8 @@ def remove_machine(name):
     """Forgets a machine: its entry, password, shortcuts and icons. Windows itself is not touched."""
     data = load()
     name, m = machine(data, name)
-    if connected_machine() == name:
-        gdbus("Disconnect")
+    if connected(name):
+        gdbus(name, "Disconnect")
     for app in m.get("apps", []):
         shortcut_path(name, app).unlink(missing_ok=True)
     refresh_applications()
@@ -1665,7 +1691,7 @@ def lent(m):
 
 
 def changed_note(name):
-    if connected_machine() == name:
+    if connected(name):
         print("This takes effect the next time it connects ('lsw disconnect', then open an app).")
 
 
@@ -2709,8 +2735,8 @@ def delete_windows(name):
     name, m = machine(load(), name)
     if not m.get("created"):
         raise Failure(f"lsw did not install {name}, so it won't delete it. 'lsw remove {name}' forgets it.")
-    if connected_machine() == name:
-        gdbus("Disconnect")
+    if connected(name):
+        gdbus(name, "Disconnect")
     lock = worker_lock(name)
     if lock is None:
         raise Failure(f"{name} is still being installed. Delete it when that is done.")
@@ -2808,14 +2834,11 @@ def cmd_status(a):
         done, step, percent = install_progress(name)
         print(f"  setting up: {step}{f' {percent}%' if percent is not None else ''}")
     print(f"  Windows answering on {m['host']}:{m['port']}: {'yes' if port_open(m) else 'no'}")
-    if not client_running():
+    if not connected(name):
         print("  not connected")
         return
-    reply = subprocess.run(["busctl", "--user", "--json=short", "call", BUS_NAME, BUS_PATH, BUS_NAME, "Status"],
-                           text=True, capture_output=True, timeout=10)
-    try:
-        status = json.loads(json.loads(reply.stdout)["data"][0])
-    except (ValueError, KeyError, IndexError):
+    status = client_status(name)
+    if status is None:
         print("  connected (no status)")
         return
     shown = sum(1 for w in status["windows"] if w.get("visible"))
@@ -2836,15 +2859,17 @@ def cmd_start(a):
 
 def cmd_stop(a):
     name, m = machine(load(), a.machine)
-    if client_running():
-        gdbus("Disconnect")
+    if connected(name):
+        gdbus(name, "Disconnect")
     stop_machine(m)
     print(f"{name} is stopping.")
 
 
 def cmd_disconnect(a):
-    if client_running():
-        gdbus("Disconnect")
+    data = load()
+    for name in [machine(data, a.machine)[0]] if a.machine else data["machines"]:
+        if connected(name):
+            gdbus(name, "Disconnect")
 
 
 def cmd_password(a):
@@ -2884,7 +2909,7 @@ def cmd_force_quit(a):
     data = load()
     name, m = machine(data, a.machine)
     app = find_app(m, a.app)
-    if connected_machine() != name or gdbus("ForceQuit", gvariant_string(window_app_id(name, app))) != "(true,)":
+    if not connected(name) or gdbus(name, "ForceQuit", gvariant_string(window_app_id(name, app))) != "(true,)":
         raise Failure(f"{app['name']} has no window open.")
 
 
@@ -3020,7 +3045,9 @@ def main(argv=None):
     s = sub.add_parser("default", help="make a machine the default")
     s.add_argument("machine")
     s.set_defaults(func=cmd_default)
-    sub.add_parser("disconnect", help="close the connection; apps keep running in Windows").set_defaults(func=cmd_disconnect)
+    s = sub.add_parser("disconnect", help="close the connection, or all of them; apps keep running in Windows")
+    s.add_argument("machine", nargs="?")
+    s.set_defaults(func=cmd_disconnect)
 
     s = sub.add_parser("run", help="open a Windows app")
     s.add_argument("-m", "--machine")

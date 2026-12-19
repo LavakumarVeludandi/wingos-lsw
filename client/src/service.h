@@ -16,7 +16,7 @@ class Service : public QObject
 
 public:
     Service(Rail *rail, Client *client, QObject *parent = nullptr);
-    bool registerOnBus();
+    bool registerOnBus(const QString &machine);
 
     void setConnected(bool connected) { m_connected = connected; }
 

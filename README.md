@@ -113,7 +113,7 @@ replace the app that opens a type now. A file in a shared folder opens from
 there. For any other, Windows gets the file's folder until it next connects,
 since programs save by putting a new file in the old one's place; a
 notification says so. lsw doesn't lend your home folder itself, hidden folders,
-or folders with links that lead further.
+or folders with links that lead out of them.
 
 ## The container
 

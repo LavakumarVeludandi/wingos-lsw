@@ -299,7 +299,7 @@ class Certificates(unittest.TestCase):
         machines = {"default": "a", "machines": {"a": {"kind": "podman", "container": "a", "created": True, "host": "127.0.0.1", "port": 3391},
                                                  "b": {"kind": "docker", "container": "b", "host": "127.0.0.1", "port": 3389}}}
         with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG_HOME", Path(d)), mock.patch.object(lsw, "STATE", Path(d)), \
-                mock.patch.object(lsw, "load", return_value=machines), mock.patch.object(lsw, "connected_machine", return_value=None), \
+                mock.patch.object(lsw, "load", return_value=machines), mock.patch.object(lsw, "connected", return_value=False), \
                 mock.patch.object(lsw, "runtime_state", return_value=("stopped", "")), mock.patch.object(lsw, "run_or_fail"), \
                 mock.patch.object(lsw.subprocess, "run", return_value=mock.Mock(returncode=0)), mock.patch.object(lsw, "remove_machine"):
             kept = Path(d) / "freerdp" / "server"
@@ -563,7 +563,7 @@ class OpenWith(unittest.TestCase):
         ro = {"kind": "podman", "folders": [{"name": "ro", "path": str(self.home / "Shared" / "ro"), "read_only": True}]}
         path, link = self.file("Work/a.txt"), self.home / "Work" / "link"
         for to, m, lent in ((".secret/key", {"kind": "podman"}, False), ("Other", {"kind": "podman"}, False), ("Shared/ro/r.txt", ro, False),
-                            ("Other/o.txt", ro, True), ("Work", ro, True)):
+                            ("Other/o.txt", ro, False), ("Work", ro, True)):
             link.unlink(missing_ok=True)
             link.symlink_to(self.home / to)
             if lent:
@@ -571,6 +571,27 @@ class OpenWith(unittest.TestCase):
             else:
                 with self.assertRaises(lsw.Failure, msg=to):
                     lsw.windows_file(path, "pc", m)
+
+    def test_a_folder_that_cannot_be_checked(self):
+        path, shut = self.file("Work/a.txt"), self.home / "Work" / "shut"
+        shut.mkdir()
+        for mode in (0o000, 0o400):  # Not readable; readable, but what is in it can't be looked at.
+            shut.chmod(mode)
+            try:
+                with self.assertRaises(lsw.Failure):
+                    lsw.windows_file(path, "pc", {"kind": "podman"})
+            finally:
+                shut.chmod(0o700)
+
+    def test_no_code_from_the_current_folder(self):
+        here, marker = os.getcwd(), Path(self.dir.name) / "ran"
+        (self.home / "json.py").write_text(f"open({str(marker)!r}, 'w')")
+        os.chdir(self.home)
+        try:
+            lsw.mime_defaults(["text/plain"])
+        finally:
+            os.chdir(here)
+        self.assertFalse(marker.exists())
 
     def test_said_once_per_folder(self):
         for name in ("Work/a.txt", "Work/b.txt"):
@@ -599,13 +620,51 @@ class OpenWith(unittest.TestCase):
         self.assertEqual({a["id"]: a["mime"] for a in m["apps"]}, {"w": ["a/b"], "s": ["text/plain"], "n": ["text/plain"]})
 
 
+class SeveralMachines(unittest.TestCase):
+    def names(self, owned, note=None):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "STATE", Path(d)), mock.patch.object(lsw, "bus_has", side_effect=lambda n: n in owned):
+            if note:
+                (Path(d) / "client-machine").write_text(note + "\n")
+            return {n: (lsw.bus_name(n), lsw.connected(n)) for n in ("pc", "work-2")}
+
+    def test_each_has_its_own(self):
+        base = lsw.BUS_NAME
+        self.assertEqual(self.names({f"{base}.m-pc"}), {"pc": (f"{base}.m-pc", True), "work-2": (f"{base}.m-work-2", False)})
+
+    def test_a_client_from_before_the_update(self):
+        base = lsw.BUS_NAME
+        self.assertEqual(self.names({base}, "pc"), {"pc": (base, True), "work-2": (f"{base}.m-work-2", False)})
+        self.assertEqual(self.names(set(), "pc")["pc"], (f"{base}.m-pc", False))  # Closed since.
+
+    def test_disconnect_one_or_all(self):
+        from unittest import mock
+        with mock.patch.object(lsw, "load", return_value={"default": "a", "machines": {"a": {}, "b": {}, "c": {}}}), \
+                mock.patch.object(lsw, "connected", side_effect=lambda n: n != "c"), mock.patch.object(lsw, "gdbus") as bus:
+            lsw.cmd_disconnect(mock.Mock(machine="b"))
+            self.assertEqual(bus.call_args_list, [mock.call("b", "Disconnect")])
+            lsw.cmd_disconnect(mock.Mock(machine=None))
+            self.assertEqual([c.args[0] for c in bus.call_args_list[1:]], ["a", "b"])
+
+    def test_memory_is_mentioned_only_when_short(self):
+        from unittest import mock
+        data = {"default": "a", "machines": {"a": {"kind": "podman"}, "b": {"kind": "docker"}, "pc": {"kind": "remote"}}}
+        with mock.patch.object(lsw, "load", return_value=data), mock.patch.object(lsw, "runtime_state", return_value=("running", "")), mock.patch.object(lsw, "notify") as said:
+            for free, times in ((20.0, 0), (4.5, 1)):
+                with mock.patch.object(lsw, "memory_free", return_value=free):
+                    lsw.warn_memory("a", {"kind": "podman", "resources": {"memory": 4}})
+                self.assertEqual(said.call_count, times)
+            self.assertIn("Shut down b if", said.call_args.args[1])
+
+
 class FirstApp(unittest.TestCase):
     """What the first app of a connection hands to the client."""
 
     def given(self, args, title="App"):
         import tempfile
         from unittest import mock
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "client_running", return_value=False), mock.patch.object(lsw, "make_ready"), \
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "connected", return_value=False), mock.patch.object(lsw, "make_ready"), \
                 mock.patch.object(lsw, "lookup_password", return_value="x"), mock.patch.object(lsw, "desktop_open", return_value=False), \
                 mock.patch.object(lsw, "bridge_setup", return_value=None), mock.patch.object(lsw, "client_binary", return_value="client"), \
                 mock.patch.object(lsw, "STATE", Path(d)), mock.patch.object(lsw.subprocess, "Popen") as popen:
@@ -767,9 +826,9 @@ class StoreApps(unittest.TestCase):
     def test_started_through_explorer(self):
         from unittest import mock
         sent = []
-        with mock.patch.object(lsw, "desktop_open", return_value=False), mock.patch.object(lsw, "client_running", return_value=True), \
-                mock.patch.object(lsw, "connected_machine", return_value="pc"), mock.patch.object(lsw, "note_opened"), \
-                mock.patch.object(lsw, "gdbus", side_effect=lambda *a: sent.append(a) or "(true,)"):
+        with mock.patch.object(lsw, "desktop_open", return_value=False), mock.patch.object(lsw, "connected", return_value=True), \
+                mock.patch.object(lsw, "note_opened"), \
+                mock.patch.object(lsw, "gdbus", side_effect=lambda machine, *a: sent.append(a) or "(true,)"):
             app = {"id": "calculator", "name": "Calculator", "program": self.CALC}
             lsw.run("pc", {}, None, [], app=app)
             self.assertIn("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", sent[0][4])

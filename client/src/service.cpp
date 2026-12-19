@@ -36,7 +36,7 @@ Service::Service(Rail *rail, Client *client, QObject *parent)
     });
 }
 
-bool Service::registerOnBus()
+bool Service::registerOnBus(const QString &machine)
 {
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
@@ -45,9 +45,9 @@ bool Service::registerOnBus()
     if (!bus.registerObject(QStringLiteral("/org/wingos/lsw/Client"), this, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals)) {
         return false;
     }
-    // A second session (Windows' whole desktop, say) leaves the name to the
-    // first; the agent talks to the one that has it.
-    return bus.registerService(QStringLiteral("org.wingos.lsw.Client"));
+    // One client for each machine, each with a name of its own (lsw's bus_name).
+    // Without a machine there is one; a second leaves the name to the first.
+    return bus.registerService(QStringLiteral("org.wingos.lsw.Client") + (machine.isEmpty() ? QString() : QStringLiteral(".m-") + machine));
 }
 
 uint Service::Prepare(const QString &appId, const QString &title, const QString &icon, const QString &program, uint delayMs)

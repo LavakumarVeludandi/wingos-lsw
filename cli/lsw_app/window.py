@@ -117,7 +117,7 @@ class Window(Adw.ApplicationWindow):
 
     def force_quit(self, name, app):
         def work():
-            if lsw.connected_machine() != name or lsw.gdbus("ForceQuit", lsw.gvariant_string(lsw.window_app_id(name, app))) != "(true,)":
+            if not lsw.connected(name) or lsw.gdbus(name, "ForceQuit", lsw.gvariant_string(lsw.window_app_id(name, app))) != "(true,)":
                 raise lsw.Failure(f"{app['name']} isn't open.")
         background(work, lambda _, error: self.toast(error or f"{app['name']} was ended"))
 

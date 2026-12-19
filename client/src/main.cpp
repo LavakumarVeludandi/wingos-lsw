@@ -385,8 +385,8 @@ int main(int argc, char **argv)
         machineMenu.emplace(&client, options.machine, options.lsw);
     }
     // Listing apps opens none: lsw must not send any to it.
-    if (!options.listApps && !service.registerOnBus()) {
-        qInfo("lsw-client: org.wingos.lsw.Client is not available on the session bus");
+    if (!options.listApps && !service.registerOnBus(options.machine)) {
+        qInfo("lsw-client: its name on the session bus is taken");
     }
 
     quint32 coldToken = 0;

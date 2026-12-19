@@ -561,9 +561,6 @@ class MachineView(Adw.NavigationPage):
         installing = bool(setup) and not setup["done"]
         if installing and setup["error"]:
             text = setup["error"]
-        elif not installing and status["other"]:
-            other = self.window.data["machines"].get(status["other"], {})
-            text += f". {lsw.label(status['other'], other)} is connected now; one at a time"
         set_state(self.state_label, text, style)
         if installing and self.steps:
             self.show_steps(setup)
@@ -676,14 +673,14 @@ class MachineView(Adw.NavigationPage):
 
     def on_stop(self, *_):
         def work():
-            if lsw.connected_machine() == self.name:
-                lsw.gdbus("Disconnect")
+            if lsw.connected(self.name):
+                lsw.gdbus(self.name, "Disconnect")
             lsw.stop_machine(self.m)
         ask(self.window, f"Shut Down {lsw.label(self.name, self.m)}?", "Windows shuts down as it would on its own. Unsaved work in its apps may be lost.",
             "Shut Down", lambda: self.act(work, "Shutting Windows down…"))
 
     def on_disconnect(self, *_):
-        self.act(lambda: lsw.gdbus("Disconnect"), "Disconnecting…")
+        self.act(lambda: lsw.gdbus(self.name, "Disconnect"), "Disconnecting…")
 
     def on_default(self, *_):
         def work():

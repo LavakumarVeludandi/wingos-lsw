@@ -97,26 +97,19 @@ def machine_status(name, m, fresh=False):
             setup = {"done": False, "step": "", "percent": None, "error": str(e)}
     state, why = lsw.runtime_state(m)
     answering = lsw.port_open(m, timeout=0.5)
-    connected, shown = False, 0
-    current = lsw.connected_machine()
-    if current == name:
-        r = subprocess.run(["busctl", "--user", "--json=short", "call", lsw.BUS_NAME, lsw.BUS_PATH, lsw.BUS_NAME, "Status"],
-                           text=True, capture_output=True, timeout=5)
-        try:
-            status = json.loads(json.loads(r.stdout)["data"][0])
+    connected, shown = lsw.connected(name), 0
+    if connected:
+        if status := lsw.client_status(name):
             connected = status["connected"]
             shown = sum(1 for w in status["windows"] if w.get("visible"))
-        except (ValueError, KeyError, IndexError):
-            connected = True
         if fresh and connected:
             try:
-                lsw.gdbus("RefreshDetails")  # Shown at the next look, a moment later.
+                lsw.gdbus(name, "RefreshDetails")  # Shown at the next look, a moment later.
             except lsw.Failure:
                 pass  # A client from before the update.
     # Of a machine lsw didn't make, only looked at.
     limits = lsw.limits(m) if fresh and not m.get("resources") else {}
-    return {"details": lsw.details(name), "limits": limits, "state": state, "why": why, "answering": answering, "connected": connected, "shown": shown,
-            "other": current if current != name else None, "setup": setup}
+    return {"details": lsw.details(name), "limits": limits, "state": state, "why": why, "answering": answering, "connected": connected, "shown": shown, "setup": setup}
 
 
 def state_text(m, status):
