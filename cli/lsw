@@ -2087,6 +2087,12 @@ def progress_of(log):
     return "Starting", None
 
 
+def message_percent(text):
+    """How far the download is, from the message the container has for its own web page; 0 when it doesn't say."""
+    found = re.search(r"Download.*?(\d{1,3})(?:\.\d+)?\s*%", text, re.DOTALL)
+    return min(100, int(found[1])) if found else 0
+
+
 def install_progress(name, go_on=True):
     """(done, step, percent). The worker does the work; this looks, and starts it again when it was cut short
     (not with go_on=False: looking at a list of machines must not start one)."""
@@ -2105,7 +2111,12 @@ def install_progress(name, go_on=True):
         start_worker(name)
     if m["kind"] != "libvirt" and status["step"] in ("Starting", "Installing Windows"):
         r = subprocess.run([m["kind"], "logs", m["container"]], text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return False, *progress_of(r.stdout)
+        step, percent = progress_of(r.stdout)
+        if step == "Downloading Windows":
+            # The log has it in one line, which Podman keeps back until it is whole.
+            now = subprocess.run([m["kind"], "exec", m["container"], "cat", "/run/shm/msg.html"], text=True, errors="replace", capture_output=True)
+            percent = max(percent or 0, message_percent(now.stdout))
+        return False, step, percent
     return False, status["step"], status["percent"]
 
 

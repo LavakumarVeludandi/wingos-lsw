@@ -453,6 +453,31 @@ class VmNetwork(unittest.TestCase):
             self.assertEqual(start.call_count, 2)
 
 
+class DownloadProgress(unittest.TestCase):
+    def test_from_the_containers_message(self):
+        self.assertEqual(lsw.message_percent("<p>Downloading Windows 11 (12.7%)...</p>"), 12)
+        self.assertEqual(lsw.message_percent("Downloading Windows 11 100%"), 100)
+        for text in ("", "Downloading Windows 11...", "Creating a 64 GB disk 50%"):
+            self.assertEqual(lsw.message_percent(text), 0)
+
+    def test_only_asked_while_downloading(self):
+        import tempfile
+        from unittest import mock
+        arrow, asked = "\u276f ", []
+
+        def run(cmd, **kw):
+            asked.append(cmd[1])
+            return mock.Mock(stdout=log if cmd[1] == "logs" else "Downloading Windows 11 (41.2%)")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "STATE", Path(d)), mock.patch.object(lsw, "worker_running", return_value=True), \
+                mock.patch.object(lsw.subprocess, "run", side_effect=run), \
+                mock.patch.object(lsw, "load", return_value={"default": "pc", "machines": {"pc": {"kind": "podman", "container": "c", "installing": True}}}):
+            log = f"{arrow}Downloading Windows 11...\n"
+            self.assertEqual(lsw.install_progress("pc"), (False, "Downloading Windows", 41))
+            log += f"100%\n{arrow}Adding drivers to image...\n"
+            self.assertEqual(lsw.install_progress("pc"), (False, "Preparing the installation", None))
+        self.assertEqual(asked, ["logs", "exec", "logs"])
+
+
 class Interrupted(unittest.TestCase):
     def test_started_means_running(self):
         import tempfile

@@ -106,6 +106,18 @@ lsw share office ~/Projects  # show a folder to Windows as \\tsclient\Projects
 Passwords are kept in the keyring and passed to the client on standard input,
 never on a command line.
 
+## Permission prompts
+
+When a program wants to become administrator, Windows normally asks on a dimmed
+screen of its own, which single app windows can't show. In a Windows that lsw
+installs, it asks in an ordinary window instead. Other programs can't press its
+buttons, but one could cover or imitate it, so read what it names before you
+allow it. For the dimmed screen, set `PromptOnSecureDesktop` to 1 under
+`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`; a
+notification on Linux then says when Windows is waiting, and the prompt is
+answered on the whole Windows desktop. A Windows that lsw didn't install is
+left as it is.
+
 ## Credits and licence
 
 `lsw-client` started as a fork of `wildos-rdp` from

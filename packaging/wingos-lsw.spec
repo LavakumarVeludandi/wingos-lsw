@@ -83,6 +83,7 @@ QT_QPA_PLATFORM=offscreen %ctest
 - Elsewhere a notification says when Windows waits for an answer on a screen of its own
 - Links Open in Linux works where the Windows account isn't an administrator all the time
 - The helper's update no longer fails right after Windows starts
+- Containers show how far the download is
 
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-28
 - A new installation no longer says it was interrupted while it runs
