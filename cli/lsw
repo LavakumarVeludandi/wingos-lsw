@@ -1683,7 +1683,7 @@ def cmd_unshare(a):
 
 # dockur/windows downloads Windows from Microsoft and installs it unattended.
 # A fixed version: what it does to Windows has been checked here.
-IMAGE = os.environ.get("LSW_IMAGE", "ghcr.io/dockur/windows:6.06")
+LOCAL_IMAGE = "localhost/lsw-windows"  # Built here from container/Containerfile.
 # For virtual machines: Microsoft's own download, and what it must be.
 ISO_URL = ("https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/"
            "26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENT_CONSUMER_x64FRE_en-us.iso")
@@ -1827,25 +1827,123 @@ def check_windows_account(user, password):
         raise Failure("The Windows password needs 1 to 127 characters, all visible ones.")
 
 
-def container_command(kind, container, m, installing):
-    """The container's 'create' command. Passwords aren't in it: they go through the environment."""
+def write_setup_files(folder):
+    """What Windows' setup runs at its end, for a container's image and a virtual machine's disc."""
+    exe = bridge_exe()
+    if exe is None:
+        raise Failure("lsw-bridge.exe is missing: reinstall lsw.")
+    shutil.copyfile(exe, folder / "lsw-bridge.exe")
+    (folder / "windows-setup.bat").write_bytes(setup_script())
+    (folder / "install.bat").write_bytes(install_bat())
+
+
+def write_recipe(folder):
+    """Everything the container's image is built from: the Containerfile and oem/."""
+    here = Path(os.path.realpath(__file__)).parent.parent
+    recipe = next((c for c in (here / "share" / "lsw" / "Containerfile", here / "container" / "Containerfile") if c.is_file()), None)
+    if recipe is None:
+        raise Failure("The Containerfile is missing: reinstall lsw.")
+    shutil.copyfile(recipe, folder / "Containerfile")
+    (folder / "oem").mkdir()
+    write_setup_files(folder / "oem")
+
+
+def image_there(kind, image):
+    return subprocess.run([kind, "image", "inspect", image], capture_output=True).returncode == 0
+
+
+def windows_image(kind):
+    """The image for a new container, built when this computer doesn't have it; named by what is in it."""
+    base = os.environ.get("LSW_IMAGE", "")
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        write_recipe(folder)
+        content = hashlib.sha256(base.encode())
+        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+            content.update(f"\0{path.relative_to(folder)}\0".encode() + path.read_bytes())
+        image = f"{LOCAL_IMAGE}:{content.hexdigest()[:16]}"
+        if not image_there(kind, image):
+            # Docker's own builder: one in a container would keep the image to itself.
+            run_or_fail([kind, "build", "-t", image, "-f", str(folder / "Containerfile"), *(["--build-arg", f"BASE={base}"] if base else []), str(folder)],
+                        "build the Windows container", env={**os.environ, "BUILDX_BUILDER": "default"})
+            if not image_there(kind, image):
+                raise Failure(f"{kind.capitalize()} built the Windows container but doesn't have it.")
+    return image
+
+
+def container_spec(container, m):
+    """How the container is made, for podman, docker and the compose file alike. No password is in it."""
     resources = m["resources"]
     language, region = windows_locale()
     env = {"VERSION": m["version"], "USERNAME": m["user"], "LANGUAGE": language, "REGION": region,
-           "RAM_SIZE": f"{resources['memory']}G", "CPU_CORES": resources["cpus"], "DISK_SIZE": f"{resources['disk']}G",
+           "RAM_SIZE": f"{resources['memory']}G", "CPU_CORES": str(resources["cpus"]), "DISK_SIZE": f"{resources['disk']}G",
            # lsw shares folders itself, and nobody on the network needs any.
            "SAMBA": "N",
            # The image's web page shows Windows' screen: not published, and locked all the same.
            "PROTECT": "Y"}
-    secret = ["-e", "PASS"] + (["-e", "PASSWORD"] if installing else [])
-    cmd = [kind, "create", "--name", container, "--label", "org.wingos.lsw=1", "--device", "/dev/kvm", "--device", "/dev/net/tun",
-           "--cap-add", "NET_ADMIN", "--stop-timeout", "120", "-v", f"{container}:/storage"] + secret
-    for proto in ("tcp", "udp"):
-        cmd += ["-p", f"127.0.0.1:{m['port']}:3389/{proto}"]
-    for key, value in env.items():
-        if value != "":
-            cmd += ["-e", f"{key}={value}"]
-    return cmd + [IMAGE]
+    return {"env": {k: v for k, v in env.items() if v}, "devices": ["/dev/kvm", "/dev/net/tun"], "caps": ["NET_ADMIN"], "stop": 120,
+            "volume": f"{container}:/storage", "ports": [f"127.0.0.1:{m['port']}:3389/{proto}" for proto in ("tcp", "udp")]}
+
+
+def container_command(kind, container, m, installing):
+    """The container's 'create' command. Passwords aren't in it: they go through the environment."""
+    spec = container_spec(container, m)
+    cmd = [kind, "create", "--name", container, "--label", "org.wingos.lsw=1", "--stop-timeout", str(spec["stop"]), "-v", spec["volume"], "-e", "PASS"]
+    cmd += ["-e", "PASSWORD"] if installing else []
+    for option, values in (("--device", spec["devices"]), ("--cap-add", spec["caps"]), ("-p", spec["ports"]),
+                           ("-e", [f"{k}={v}" for k, v in spec["env"].items()])):
+        for value in values:
+            cmd += [option, value]
+    return cmd + [m["image"]]
+
+
+def compose_file(name, m):
+    """The same container as a compose file, for a server without lsw. JSON's strings are YAML's too."""
+    container = f"lsw-{name}"
+    spec, q = container_spec(container, m), json.dumps
+    env = "".join(f"      {k}: {q(v)}\n" for k, v in spec["env"].items())
+    lists = "".join(f"    {key}:\n" + "".join(f"      - {q(v)}\n" for v in spec[part]) for key, part in (("devices", "devices"), ("cap_add", "caps"), ("ports", "ports")))
+    return f"""# Windows in a container, made by 'lsw compose'. Start it with:
+#
+#     WINDOWS_PASSWORD='choose one' docker compose up -d
+#
+# Windows is downloaded from Microsoft and installs itself, in about 20 minutes.
+# Its password is readable in the container as long as it is set: afterwards,
+# start it again without WINDOWS_PASSWORD. The disk is a volume and stays.
+# Only this computer can connect (127.0.0.1). To use it from others, put a VPN
+# or an SSH tunnel before it rather than opening the port.
+services:
+  {name}:
+    container_name: {q(container)}
+    build:
+      context: .
+      dockerfile: Containerfile
+    environment:
+{env}      PASSWORD: "${{WINDOWS_PASSWORD:-}}"
+      PASS: {q(secrets.token_urlsafe(24))}
+{lists}    volumes:
+      - storage:/storage
+    stop_grace_period: {spec["stop"]}s
+    restart: unless-stopped
+volumes:
+  storage:
+    name: {q(container)}
+"""
+
+
+def cmd_compose(a):
+    check_name(a.name)
+    check_windows_account(a.user, "x")
+    folder = Path(a.folder).expanduser()
+    if folder.exists() and any(folder.iterdir()):
+        raise Failure(f"{folder} has files in it already. Name a new folder.")
+    size = {k: getattr(a, k) or v for k, v in default_resources().items()}
+    m = {"version": a.version, "user": a.user, "resources": size, "port": a.port}
+    folder.mkdir(parents=True, exist_ok=True)
+    write_recipe(folder)
+    (folder / "compose.yaml").touch(mode=0o600)
+    (folder / "compose.yaml").write_text(compose_file(a.name, m))
+    print(f"Written to {folder}. compose.yaml says how to start it.")
 
 
 def install_windows(name, kind, user, password="", version="11", resources=None, say=lambda text: None):
@@ -1868,7 +1966,6 @@ def install_windows(name, kind, user, password="", version="11", resources=None,
         raise Failure(f"'{name}' exists already.")
     if bridge_exe() is None:
         raise Failure("lsw-bridge.exe is missing: reinstall lsw.")
-    script = setup_script()
     if kind == "libvirt":
         return install_vm(name, user, password, resources, data)
     container = f"lsw-{name}"
@@ -1885,23 +1982,12 @@ def install_windows(name, kind, user, password="", version="11", resources=None,
          "container": container, "created": True, "installing": True, "version": version, "resources": resources, "apps": []}
 
     say("Getting the Windows installer…")
-    if subprocess.run([kind, "image", "inspect", IMAGE], capture_output=True).returncode != 0:
-        r = subprocess.run([kind, "pull", IMAGE], text=True, capture_output=True)
-        if r.returncode != 0:
-            raise Failure(f"Could not download the installer: {(r.stderr.strip() or 'no reason given').splitlines()[-1]}")
+    m["image"] = windows_image(kind)
     say("Making the machine…")
     forget_certificate(m)
     store_password(name, password)
     try:
         create_container(m, password)
-        # Copied in, not mounted: nothing on this computer has to stay in place for it.
-        with tempfile.TemporaryDirectory() as tmp:
-            oem = Path(tmp) / "oem"
-            oem.mkdir()
-            shutil.copyfile(bridge_exe(), oem / "lsw-bridge.exe")
-            (oem / "windows-setup.bat").write_bytes(script)
-            (oem / "install.bat").write_bytes(install_bat())
-            run_or_fail([kind, "cp", str(oem), f"{container}:/oem"], "copy lsw's helper in")
         run_or_fail([kind, "start", container], "start the machine")
         data = load()
         data["machines"][name] = m
@@ -1928,6 +2014,8 @@ def check_space(path):
 
 
 def create_container(m, password=None):
+    if not m.get("image") or not image_there(m["kind"], m["image"]):
+        m["image"] = windows_image(m["kind"])  # Cleaned away, or from before lsw built its own.
     # PASS locks the image's own web page, which nobody needs to open.
     env = {**os.environ, "PASS": secrets.token_urlsafe(24), **({"PASSWORD": password} if password else {})}
     run_or_fail(container_command(m["kind"], m["container"], m, bool(password)), "make the container", env=env)
@@ -2074,9 +2162,9 @@ def progress_of(log):
     if booted >= 0:
         return "Installing Windows", None
     lines = [line.strip() for line in re.split(r"[\r\n]+", log) if line.strip()]
-    errors = [line for line in lines if re.match(r"❯ (ERROR|Error):", line)]
-    if errors:
-        return errors[-1].removeprefix("❯ "), None
+    said = [line for line in lines if line.startswith("❯")]
+    if said and re.match(r"❯ (ERROR|Error):", said[-1]):  # An earlier one it got over: it tries other ways by itself.
+        return said[-1].removeprefix("❯ "), None
     start = log.rfind("Downloading Windows")
     if start >= 0:
         rest = log[start:]
@@ -2392,9 +2480,7 @@ def make_vm(name, m):
             files = Path(tmp)
             (files / "lsw").mkdir()
             (files / "autounattend.xml").write_text(answer_file(m["user"], lookup_password(name), windows_locale()[1]))
-            shutil.copyfile(bridge_exe(), files / "lsw" / "lsw-bridge.exe")
-            (files / "lsw" / "windows-setup.bat").write_bytes(setup_script())
-            (files / "lsw" / "install.bat").write_bytes(install_bat())
+            write_setup_files(files / "lsw")
             tool = iso_tool()
             run_or_fail([tool, *(["-as", "mkisofs"] if tool == "xorriso" else []), "-quiet", "-J", "-r", "-V", "LSWSETUP",
                          "-o", str(folder / "setup.iso"), str(files)], "write the setup disc")
@@ -2543,7 +2629,7 @@ def found_windows():
         r = subprocess.run([kind, "ps", "-a", "--format", "{{.Names}}\t{{.Image}}"], text=True, capture_output=True)
         for line in r.stdout.splitlines():
             container, _, image = line.partition("\t")
-            if not re.search(r"dockurr?/windows", image) or any(m["kind"] == kind and m.get("container") == container for m in known):
+            if not re.search(r"dockurr?/windows|/lsw-windows:", image) or any(m["kind"] == kind and m.get("container") == container for m in known):
                 continue
             try:
                 info = json.loads(subprocess.run([kind, "inspect", container], text=True, capture_output=True).stdout)[0]
@@ -2788,6 +2874,15 @@ def main(argv=None):
     s.add_argument("--memory", type=int, help="GB")
     s.add_argument("--cpus", type=int)
     s.set_defaults(func=cmd_limits)
+    s = sub.add_parser("compose", help="write a compose file for Windows on a server without lsw")
+    s.add_argument("folder", help="a new folder for it")
+    s.add_argument("--name", default="windows")
+    s.add_argument("--user", default="lsw")
+    s.add_argument("--version", choices=VERSIONS, default="11")
+    s.add_argument("--port", type=int, default=3389)
+    for option, unit in (("memory", "GB"), ("cpus", None), ("disk", "GB")):
+        s.add_argument(f"--{option}", type=int, help=unit)
+    s.set_defaults(func=cmd_compose)
     s = sub.add_parser("find-apps", help="list the apps in a machine's Windows again")
     s.add_argument("machine", nargs="?")
     s.set_defaults(func=cmd_find_apps)

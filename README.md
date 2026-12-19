@@ -106,6 +106,16 @@ lsw share office ~/Projects  # show a folder to Windows as \\tsclient\Projects
 Passwords are kept in the keyring and passed to the client on standard input,
 never on a command line.
 
+## The container
+
+`container/Containerfile` is the whole recipe: dockur/windows at a fixed
+version, with lsw's setup files in it. `lsw` builds it on your computer in a
+second or two; nothing is published. It holds no Windows: that is downloaded
+from Microsoft, and needs a licence of your own.
+
+For a server without lsw, `lsw compose FOLDER` writes the same container as a
+compose file, with everything it is built from.
+
 ## Permission prompts
 
 When a program wants to become administrator, Windows normally asks on a dimmed

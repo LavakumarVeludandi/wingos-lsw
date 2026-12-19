@@ -153,8 +153,15 @@ class Installing(unittest.TestCase):
         log += f"{arrow}Windows started successfully, visit http://127.0.0.1:8006/\x1b[0m\n"
         self.assertEqual(lsw.progress_of(log), ("Installing Windows", None))
 
+    def test_an_error_it_got_over(self):
+        blocked = "\u276f ERROR: Microsoft blocked the automated download request based on your IP address.\n"
+        log = "\u276f Requesting Windows 11 from the Microsoft servers...\n" + blocked
+        self.assertEqual(lsw.progress_of(log), ("ERROR: Microsoft blocked the automated download request based on your IP address.", None))
+        log += "\u276f Microsoft download request failed, retrying using a different method...\n" + blocked + "\u276f Downloading Windows 11 using a static link...\n"
+        self.assertEqual(lsw.progress_of(log), ("Downloading Windows", 0))
+
     def test_password_stays_off_the_command_line(self):
-        m = {"user": "me", "port": 3390, "version": "11", "resources": {"memory": 4, "cpus": 2, "disk": 64}}
+        m = {"user": "me", "port": 3390, "version": "11", "resources": {"memory": 4, "cpus": 2, "disk": 64}, "image": "localhost/lsw-windows:x"}
         self.assertNotIn("PASSWORD", lsw.container_command("podman", "lsw-x", m, False))
         cmd = lsw.container_command("podman", "lsw-x", m, True)
         self.assertEqual(cmd[cmd.index("PASSWORD") - 1], "-e")
@@ -451,6 +458,55 @@ class VmNetwork(unittest.TestCase):
             with mock.patch.object(lsw.Path, "read_text", side_effect=["123", "passt.avx2\n"]):
                 lsw.keep_vm_network({})
             self.assertEqual(start.call_count, 2)
+
+
+class Image(unittest.TestCase):
+    M = {"user": "me", "port": 3390, "version": "11", "resources": {"memory": 4, "cpus": 2, "disk": 64}, "image": "localhost/lsw-windows:x"}
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.exe = Path(self.dir.name) / "bridge.exe"
+        self.exe.write_bytes(b"one")
+        patch = mock.patch.object(lsw, "bridge_exe", return_value=self.exe)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def image(self, there):
+        from unittest import mock
+        with mock.patch.object(lsw, "image_there", side_effect=there), mock.patch.object(lsw, "run_or_fail") as run:
+            return lsw.windows_image("podman"), run.call_count
+
+    def test_built_once_and_again_when_its_files_change(self):
+        first, built = self.image([False, True])
+        self.assertEqual(built, 1)
+        self.assertEqual(self.image([True]), (first, 0))
+        self.exe.write_bytes(b"two")
+        self.assertNotEqual(self.image([True])[0], first)
+
+    def test_base_is_fixed_by_digest(self):
+        text = (Path(lsw.__file__).resolve().parent.parent / "container" / "Containerfile").read_text()
+        self.assertRegex(text, r"(?m)^ARG BASE=ghcr\.io/dockur/windows@sha256:[0-9a-f]{64}$")
+
+    def test_compose_is_the_same_container(self):
+        text, cmd = lsw.compose_file("windows", self.M), lsw.container_command("podman", "lsw-windows", self.M, False)
+        for i, word in enumerate(cmd):
+            if word == "-e" and "=" in cmd[i + 1]:
+                key, _, value = cmd[i + 1].partition("=")
+                self.assertIn(f'      {key}: "{value}"\n', text)
+            elif word in ("--device", "--cap-add", "-p"):
+                self.assertIn(f'      - "{cmd[i + 1]}"\n', text)
+        self.assertIn('PASSWORD: "${WINDOWS_PASSWORD:-}"', text)  # Asked for, never written.
+
+    def test_compose_never_over_files(self):
+        from unittest import mock
+        (Path(self.dir.name) / "mine").touch()
+        with self.assertRaises(lsw.Failure):
+            args = mock.Mock(folder=self.dir.name, user="me")
+            args.name = "windows"
+            lsw.cmd_compose(args)
 
 
 class DownloadProgress(unittest.TestCase):

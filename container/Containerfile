@@ -1,0 +1,11 @@
+# The container lsw runs Windows in: dockur/windows (MIT, https://github.com/dockur/windows)
+# with lsw's own setup files in it. lsw builds this on each computer; nobody
+# publishes the result. There is no Windows in it: the container downloads that
+# from Microsoft when it first starts.
+#
+# BASE is version 6.06, by its digest: what is built never changes unannounced.
+ARG BASE=ghcr.io/dockur/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
+FROM ${BASE}
+# install.bat, windows-setup.bat and lsw-bridge.exe, which Windows runs once at the end of its setup.
+COPY oem /oem
+LABEL org.wingos.lsw=1
