@@ -32,7 +32,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "32";
+constexpr char version[] = "33";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1615,6 +1615,11 @@ void setTheme(bool dark)
 void useClientTimeZone()
 {
     const DWORD on = 1;
+    DWORD now = 0, size = sizeof(now);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services", L"fEnableTimeZoneRedirection",
+                     RRF_RT_REG_DWORD, nullptr, &now, &size) == ERROR_SUCCESS && now == on) {
+        return;  // lsw's setup did it.
+    }
     const LSTATUS r = RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services",
                                       L"fEnableTimeZoneRedirection", REG_DWORD, &on, sizeof(on));
     if (r != ERROR_SUCCESS) {
@@ -1774,11 +1779,32 @@ std::wstring edgeCopy()
     return folder.empty() ? L"" : folder + L"\\WingOS\\lsw-edge.exe";
 }
 
+// This user's choice, which Edge's starts look at. Windows may be set up for
+// them already (--links-ready, as administrator) where the helper isn't one.
+constexpr wchar_t linksKey[] = L"Software\\WingOS";
+constexpr wchar_t linksValue[] = L"LinksInLinux";
+
+std::wstring edgeCommand()
+{
+    return L"\"" + edgeCopy() + L"\" --edge";
+}
+
+bool linksReady()
+{
+    wchar_t command[MAX_PATH * 2];
+    DWORD size = sizeof(command);
+    return RegGetValueW(HKEY_LOCAL_MACHINE, edgeKey, L"Debugger", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, command, &size) == ERROR_SUCCESS
+        && edgeCommand() == command && GetFileAttributesW(edgeCopy().c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 void sendLinksToLinux(bool on)
 {
     HKEY key = nullptr;
     LSTATUS r;
     const std::wstring copy = edgeCopy();
+    const DWORD chosen = on;
+    RegSetKeyValueW(HKEY_CURRENT_USER, linksKey, linksValue, REG_DWORD, &chosen, sizeof(chosen));
+    const bool ready = linksReady();
     if (on) {
         wchar_t self[MAX_PATH];
         const DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
@@ -1790,7 +1816,7 @@ void sendLinksToLinux(bool on)
         if (r == ERROR_SHARING_VIOLATION && GetFileAttributesW(copy.c_str()) != INVALID_FILE_ATTRIBUTES) {
             r = ERROR_SUCCESS;
         }
-        const std::wstring command = L"\"" + copy + L"\" --edge";
+        const std::wstring command = edgeCommand();
         if (r == ERROR_SUCCESS) {
             r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, edgeKey, 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key, nullptr);
         }
@@ -1812,6 +1838,9 @@ void sendLinksToLinux(bool on)
             DeleteFileW(copy.c_str());
             RemoveDirectoryW(copy.substr(0, copy.rfind(L'\\')).c_str());
         }
+    }
+    if (r != ERROR_SUCCESS && (ready || !on)) {
+        r = ERROR_SUCCESS;  // Set up already, or never: this user's choice is enough.
     }
     const std::string report = r == ERROR_SUCCESS ? (on ? "links: Edge's links open in Linux" : "links: Edge is back")
                                : r == ERROR_ACCESS_DENIED ? "links: Windows needs an administrator for that; nothing changed"
@@ -1866,7 +1895,9 @@ int realEdge(const wchar_t *image)
 // Started by Windows in place of Edge: argv is Edge's own command line.
 int asEdge(int argc, wchar_t **argv)
 {
-    if (!FindWindowExW(HWND_MESSAGE, nullptr, L"lsw-bridge", nullptr)) {
+    DWORD chosen = 1, size = sizeof(chosen);
+    RegGetValueW(HKEY_CURRENT_USER, linksKey, linksValue, RRF_RT_REG_DWORD, nullptr, &chosen, &size);
+    if (!chosen || !FindWindowExW(HWND_MESSAGE, nullptr, L"lsw-bridge", nullptr)) {
         return argc > 2 ? realEdge(argv[2]) : 1;  // No helper of this user here: Edge as usual.
     }
     for (int i = 3; i < argc; ++i) {
@@ -2351,6 +2382,7 @@ int install()
         copied = CopyFileW(self, target.c_str(), FALSE);
         if (!copied) {
             Sleep(250);
+            stopRunning();  // At sign-in Windows may have started the old one just now.
         }
     }
     if (!copied) {
@@ -2398,6 +2430,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv && argc > 1 && wcscmp(argv[1], L"--install") == 0) {
         return install();
+    }
+    if (argv && argc > 1 && wcscmp(argv[1], L"--links-ready") == 0) {
+        InitializeCriticalSection(&channelLock);
+        sendLinksToLinux(true);  // Once, as administrator, by lsw's setup.
+        return linksReady() ? 0 : 1;
     }
     if (argv && argc > 1 && wcscmp(argv[1], L"--uninstall") == 0) {
         return uninstall();

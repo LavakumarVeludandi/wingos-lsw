@@ -449,6 +449,25 @@ int main(int argc, char **argv)
         }
     });
     QObject::connect(&client, &Client::connectionBack, &app, [&] { bridgeAsked = false; });
+    // A permission prompt nobody can see would leave its app waiting: said here.
+    QTimer hidden;
+    hidden.setSingleShot(true);
+    hidden.setInterval(2000);
+    QObject::connect(&client, &Client::desktopHidden, &app, [&] {
+        if (canStart && !options.listApps && !options.prepareSession) {
+            hidden.start();
+        }
+    });
+    QObject::connect(&client, &Client::desktopSynced, &hidden, &QTimer::stop);
+    QObject::connect(&client, &Client::finished, &hidden, &QTimer::stop);
+    QObject::connect(&hidden, &QTimer::timeout, &app, [] {
+        QDBusMessage notify = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
+                                                             QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+        notify << QStringLiteral("Windows Apps") << 0u << QStringLiteral("org.wingos.lsw.App") << QStringLiteral("Windows is waiting for you")
+               << QStringLiteral("It asks for permission on its own screen, which app windows can't show. Answer it on the Windows desktop.") << QStringList()
+               << QVariantMap() << -1;
+        QDBusConnection::sessionBus().asyncCall(notify);
+    });
     int helperRunning = 0;
     std::optional<Disks> disks;
     if (options.disks && !options.listApps && !options.isolated && !options.lsw.isEmpty() && !options.machine.isEmpty()) {

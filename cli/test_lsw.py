@@ -526,6 +526,14 @@ class Disks(unittest.TestCase):
         self.assertTrue(lsw.setting({"kind": "podman"}, "disks"))
         self.assertFalse(lsw.setting({"kind": "remote"}, "disks"))
 
+    def test_windows_asks_where_linux_shows_it(self):
+        text = lsw.install_bat().decode()
+        for value in ("EnableLUA /t REG_DWORD /d 1", "ConsentPromptBehaviorAdmin /t REG_DWORD /d 5", "PromptOnSecureDesktop /t REG_DWORD /d 0"):
+            self.assertIn(value, text)
+        # The links' part needs the helper's program, and must come while this still runs as administrator.
+        self.assertLess(text.index("--install"), text.index("--links-ready"))
+        self.assertLess(text.index("--links-ready"), text.index("windows-setup.bat"))
+
     def test_firewall_comes_before_the_looser_policy(self):
         lines = lsw.install_bat().decode().split("\r\n")
         at = [next(i for i, l in enumerate(lines) if what in l) for what in

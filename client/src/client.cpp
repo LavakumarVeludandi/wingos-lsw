@@ -747,8 +747,10 @@ struct ClientCallbacks {
         return TRUE;
     }
 
-    static BOOL nonMonitoredDesktop(rdpContext *, const WINDOW_ORDER_INFO *)
+    static BOOL nonMonitoredDesktop(rdpContext *context, const WINDOW_ORDER_INFO *)
     {
+        qInfo("lsw-client: Windows shows a screen of its own");
+        Q_EMIT clientOf(context)->desktopHidden();
         return TRUE;
     }
 

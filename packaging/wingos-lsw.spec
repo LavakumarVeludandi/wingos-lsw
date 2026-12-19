@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        28%{?dist}
+Release:        29%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -78,6 +78,12 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-29
+- Windows' "do you want to allow this?" shows up as a window in Windows that lsw installs; containers ask now too, instead of allowing everything
+- Elsewhere a notification says when Windows waits for an answer on a screen of its own
+- Links Open in Linux works where the Windows account isn't an administrator all the time
+- The helper's update no longer fails right after Windows starts
+
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-28
 - A new installation no longer says it was interrupted while it runs
 - The app keeps its pages up to date while another window is in front

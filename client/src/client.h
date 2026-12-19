@@ -158,6 +158,9 @@ Q_SIGNALS:
     // Windows has sent every window already open in the session (the end of
     // its desktop sync); the connection's app is asked for now.
     void desktopSynced();
+    // Windows left its apps for a screen of its own (asking for permission,
+    // the lock screen) that single windows don't carry.
+    void desktopHidden();
     void windowCloaked(quint32 id, bool cloaked);
     // The connection dropped and is being made again, and is back.
     void connectionLost();

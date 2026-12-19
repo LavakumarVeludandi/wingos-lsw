@@ -1698,6 +1698,13 @@ MIN_FREE_GB = 40
 INSTALL_BAT = r"""@echo off
 rem Run once by Windows setup, in the new user's first session.
 "%~dp0lsw-bridge.exe" --install
+rem The part of "links open in Linux" that needs an administrator; its switch then doesn't.
+"%~dp0lsw-bridge.exe" --links-ready
+rem Windows asks before a program becomes administrator, in a window of its
+rem own: the dimmed screen it has for that can't be shown on Linux.
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v EnableLUA /t REG_DWORD /d 1 /f
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v ConsentPromptBehaviorAdmin /t REG_DWORD /d 5 /f
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v PromptOnSecureDesktop /t REG_DWORD /d 0 /f
 rem No session of its own on the console: the only one is Linux's.
 reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /t REG_SZ /d 0 /f
 reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v DefaultPassword /t REG_SZ /d "" /f
