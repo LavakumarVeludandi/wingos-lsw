@@ -18,8 +18,8 @@ The rest can be done from the Linux side over RDP.
 | Windows Start menu from the menu bar icon | Top bar icon listing the apps | Works while connected | |
 | Dock icon bounces when an app wants attention | "Window is ready" / urgent mark | Works: a window Windows flashes is marked in GNOME ("… is ready") | |
 | Force quit a frozen app | From the dash menu | Works: Force Quit in each app's dash menu; a window that closed here but not in Windows has its program ended too | |
-| Move windows between Spaces | Workspaces | Expected to work, not tested | |
-| Full-screen apps go full screen | The same | Not tested | |
+| Move windows between Spaces | Workspaces | Works: the app goes on running, and doesn't pull you back | |
+| Full-screen apps go full screen | The same | Works, on any monitor | |
 
 ## Moving things between the two
 
@@ -35,9 +35,9 @@ The rest can be done from the Linux side over RDP.
 
 | Parallels on a Mac | On GNOME | lsw today | Needs |
 |---|---|---|---|
-| "Open With" a Windows app; make it the default for a type | Files, "Open With" | Built, not tested with a real file | |
+| "Open With" a Windows app; make it the default for a type | Files, "Open With" | Works for every app: the helper says which files each one opens. A file outside the shared folders has its folder lent until Windows next connects, said in a notification. Never takes a type from the app that opens it now. Store apps open without files | |
 | Share chosen folders, read-only if wanted | The same | Works: any folders (`lsw share`, or + in the app); read-only with `--read-only` or the lock button, through a read-only view (fuse-overlayfs). Windows is told a delete worked though nothing changed | |
-| Desktop, Documents, Pictures, Downloads are the same folders on both sides | The same | Built, a switch (Same Folders as Linux, off by default): Windows' Documents, Pictures, Music and Videos point at the Linux ones after their files move over; off points them back. Downloads and Desktop stay Windows' own, so downloads keep Windows' internet mark. Not yet tried live | |
+| Desktop, Documents, Pictures, Downloads are the same folders on both sides | The same | Built, a switch (Same Folders as Linux, off by default): Windows' Documents, Pictures, Music and Videos point at the Linux ones after their files move over; off points them back. Downloads and Desktop stay Windows' own, so downloads keep Windows' internet mark. All of a folder moves or nothing does | |
 | Windows' disks in Finder | In Files' sidebar | Works while connected (Windows' Disks in Files, on by default except for remote PCs): Windows' own file sharing, carried by the helper, so nothing is opened to the network. About 30 MB/s into Windows, 5 MB/s out. Needs an administrator account in Windows, and GNOME's Files (gvfs) | |
 | "Open on Mac" / "Show in Finder" inside Windows | "Open in Linux" / "Show in Files" | Works: Explorer's menu (under "Show more options" on Windows 11); a Windows-only file is copied over first. Programs and scripts are never opened | |
 | Mac apps listed in Windows' Start menu and "Open With" | Linux apps there | Works: a "Linux" folder in the Start menu, and each Linux app under "Open with" for its file types (Linux Apps in Windows, on by default); only apps Linux lists start, and files as Open in Linux takes them | |

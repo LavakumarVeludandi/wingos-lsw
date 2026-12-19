@@ -106,6 +106,15 @@ lsw share office ~/Projects  # show a folder to Windows as \\tsclient\Projects
 Passwords are kept in the keyring and passed to the client on standard input,
 never on a command line.
 
+## Opening files with Windows apps
+
+Windows apps are in Files' "Open With" for the types they know. They never
+replace the app that opens a type now. A file in a shared folder opens from
+there. For any other, Windows gets the file's folder until it next connects,
+since programs save by putting a new file in the old one's place; a
+notification says so. lsw doesn't lend your home folder itself, hidden folders,
+or folders with links that lead further.
+
 ## The container
 
 `container/Containerfile` is the whole recipe: dockur/windows at a fixed

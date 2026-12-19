@@ -340,12 +340,12 @@ def run(name, m, program, args, title=None, app=None):
 
     setup = bridge_setup(name, m)  # First: it starts with an empty folder for what is lent.
     cmdline = windows_args([windows_file(x, name, m) for x in args])
-    app = f"/app:program:{exe},name:{title}"
+    # The option is split at commas and the list at line ends: none of either in it.
+    lines = connection_lines(m) + [f"/app:program:{exe},name:{title.replace(',', ' ')}"]
     if cmdline:
-        if "," in cmdline:
-            raise Failure("Arguments with commas cannot go to the first app yet: open any app first, then run this again.")
-        app += f",cmd:{cmdline}"
-    lines = connection_lines(m) + [app]
+        if "\n" in cmdline or "\r" in cmdline:
+            raise Failure("Windows can't open a file with a line break in its name.")
+        lines.append(f"/lsw-cmd:{cmdline}")
     if setup:
         lines += setup[1]
     lines.append(f"/p:{password}")  # Last, and only ever on stdin.
@@ -1260,6 +1260,31 @@ def types_of_extensions(exts, by_type):
     return sorted(t for t, has in by_type.items() if wanted & set(has) and re.fullmatch(r"[\w.+-]+/[\w.+-]+", t))[:80]
 
 
+LENT_AT_MOST = 200_000  # Files and folders looked through before a folder is lent.
+
+
+def link_to_more(folder, m):
+    """A link in the folder through which Windows would reach more than it: another folder, whatever it holds,
+    or a file that is hidden in the home folder or shared read-only."""
+    home, read_only = Path.home().resolve(), [Path(f["path"]).resolve() for f in m.get("folders", []) if f.get("read_only")]
+    seen = 0
+    for base, dirs, files in os.walk(folder):
+        seen += len(dirs) + len(files)
+        if seen > LENT_AT_MOST:
+            raise Failure(f"{folder} holds too many files to check. Share it with 'lsw share', or put the file in a folder of its own.")
+        for n in dirs + files:
+            p = Path(base, n)
+            if not p.is_symlink():
+                continue
+            to = p.resolve()
+            if to.is_relative_to(folder):
+                continue
+            if to.is_dir() or any(to.is_relative_to(r) for r in read_only) or (
+                    to.is_relative_to(home) and any(part.startswith(".") for part in to.relative_to(home).parts)):
+                return p
+    return None
+
+
 def lend_folder(name, m, file):
     """A file outside every shared folder, opened with a Windows app: its folder is lent until Windows next
     connects. The folder, not the file alone: programs save by putting a new file in the old one's place,
@@ -1279,17 +1304,23 @@ def lend_folder(name, m, file):
         why = "its folder belongs to the whole computer"
     elif any(Path(f["path"]).resolve().is_relative_to(folder) for f in m.get("folders", []) if f.get("read_only")):
         why = "its folder holds one that is shared read-only"
+    elif link := link_to_more(folder, m):
+        why = f"its folder has a link that leads out of it ({link.name})"
     if why:
         raise Failure(f"{path.name} can't be opened in Windows from where it is: {why}. Put it in a folder of its own, or share its folder.")
     link = drop_dir(name) / ("open-" + hashlib.sha256(str(folder).encode()).hexdigest()[:12])
     link.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not link.is_symlink():
         link.symlink_to(folder)
+        notify(f"Windows can use “{folder.name}” now", f"To open {path.name}, it sees this folder, and can change what is in it, until it next connects.")
     return "\\".join(("\\\\tsclient\\lsw-drop", link.name, *([path.name] if folder != path else [])))
 
 
 def windows_file(arg, name, m):
     """to_windows_path(), lending the folder of a file that isn't in a shared one."""
+    if arg.startswith("/") and os.path.exists(arg) and re.search(r"[\\\x00-\x1f]", str(Path(arg).resolve())):
+        # A backslash would read as another folder there.
+        raise Failure("Windows can't open a file with a backslash or a line break in its name or folder.")
     try:
         return to_windows_path(arg, m)
     except Failure:
@@ -1308,7 +1339,31 @@ def shortcut_path(machine_name, app):
     return APPLICATIONS / f"{window_app_id(machine_name, app)}.desktop"
 
 
+def mime_defaults(types):
+    """MIME type -> the app that opens it now (its desktop file's name), or None. In a process of its own: one that has asked before remembers."""
+    code = ("import json,sys\nfrom gi.repository import Gio\nout={}\nfor t in json.load(sys.stdin):\n"
+            " a=Gio.AppInfo.get_default_for_type(t,False); out[t]=a.get_id() if a else None\nprint(json.dumps(out))")
+    r = subprocess.run(["/usr/bin/python3", "-c", code], input=json.dumps(sorted(types)), text=True, capture_output=True)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return {}
+
+
+def keeping_defaults(types, work):
+    """Runs work(), which gives Windows apps file types. Linux takes the newest app for a type nobody chose one
+    for: what opened a type before goes on doing so. Types nothing opened may go to the Windows app."""
+    before = mime_defaults(types) if types else {}
+    work()
+    for t, now in (mime_defaults(types) if any(before.values()) else {}).items():
+        if before.get(t) and not before[t].startswith("lsw-") and (now or "").startswith("lsw-"):
+            subprocess.run(["gio", "mime", t, before[t]], capture_output=True)
+
+
 def add_shortcut(machine_name, m, app, refresh=True):
+    if refresh:
+        keeping_defaults(app.get("mime") or [], lambda: (add_shortcut(machine_name, m, app, refresh=False), refresh_applications()))
+        return
     APPLICATIONS.mkdir(parents=True, exist_ok=True)
     lsw = os.path.realpath(__file__)
     exec_line = " ".join(desktop_quote(x) for x in (lsw, "run", "-m", machine_name, "--app", app["id"])) + (" %F" if app.get("mime") else "")
@@ -1324,8 +1379,6 @@ def add_shortcut(machine_name, m, app, refresh=True):
     lines += ["Actions=force-quit;", "", "[Desktop Action force-quit]", "Name=Force Quit",
               "Exec=" + " ".join(desktop_quote(x) for x in (lsw, "force-quit", "-m", machine_name, "--app", app["id"]))]
     shortcut_path(machine_name, app).write_text("\n".join(lines) + "\n")
-    if refresh:
-        refresh_applications()
 
 
 def remove_shortcut(machine_name, app, refresh=True):
@@ -1427,8 +1480,8 @@ def cmd_sync_apps(a):
     retyped = [a for a in m["apps"] if a["id"] in before and a.get("mime") != before[a["id"]] and has_shortcut(name, a)]
     m["apps_synced"] = True
     save(data)
-    for app in added + retyped:
-        add_shortcut(name, m, app, refresh=False)
+    keeping_defaults({t for app in added + retyped for t in app.get("mime") or []},
+                     lambda: ([add_shortcut(name, m, app, refresh=False) for app in added + retyped], refresh_applications()))
     # Entries from before Force Quit get it.
     for app in m.get("apps", []):
         path = shortcut_path(name, app)

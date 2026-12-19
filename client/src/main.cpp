@@ -801,6 +801,9 @@ int main(int argc, char **argv)
         QCoreApplication::exit(listed >= 0 ? listed : options.listApps && !authFailed ? 1 : error.isEmpty() ? 0 : authFailed ? 2 : 1);
     });
 
+    // The first app's arguments, as they are: FreeRDP's /app option splits
+    // at commas, which file names may have.
+    QByteArray appCommand;
     auto begin = [&](const QList<QByteArray> &args) {
         QString error;
         if (!client.configure(args, &error)) {
@@ -808,6 +811,9 @@ int main(int argc, char **argv)
             rail.closeAll();
             QCoreApplication::exit(1);
             return;
+        }
+        if (!appCommand.isEmpty()) {
+            (void)freerdp_settings_set_string(client.context()->settings, FreeRDP_RemoteApplicationCmdLine, appCommand.constData());
         }
         // Without --program the app is the one /app names.
         if (coldToken && options.program.isEmpty()) {
@@ -894,7 +900,9 @@ int main(int argc, char **argv)
             QList<QByteArray> args = options.freerdp;
             for (const QByteArray &line : input.split('\n')) {
                 const QByteArray arg = line.trimmed();
-                if (!arg.isEmpty()) {
+                if (arg.startsWith("/lsw-cmd:")) {
+                    appCommand = arg.mid(9);
+                } else if (!arg.isEmpty()) {
                     args.append(arg);
                 }
             }

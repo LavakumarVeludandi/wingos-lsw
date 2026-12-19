@@ -518,7 +518,8 @@ class OpenWith(unittest.TestCase):
         self.home = Path(self.dir.name) / "home"
         for d in ("Work", ".secret", "Shared/ro"):
             (self.home / d).mkdir(parents=True)
-        for patch in (mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.dir.name + "/run"}), mock.patch.object(lsw.Path, "home", return_value=self.home)):
+        for patch in (mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.dir.name + "/run"}), mock.patch.object(lsw.Path, "home", return_value=self.home),
+                      mock.patch.object(lsw, "notify")):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -554,6 +555,33 @@ class OpenWith(unittest.TestCase):
         with self.assertRaises(lsw.Failure):
             lsw.lend_folder("pc", plain, "/etc/hostname")
 
+    def test_links_that_lead_to_more(self):
+        (self.home / ".secret" / "key").write_text("x")
+        (self.home / "Other").mkdir()
+        (self.home / "Other" / "o.txt").write_text("x")
+        (self.home / "Shared" / "ro" / "r.txt").write_text("x")
+        ro = {"kind": "podman", "folders": [{"name": "ro", "path": str(self.home / "Shared" / "ro"), "read_only": True}]}
+        path, link = self.file("Work/a.txt"), self.home / "Work" / "link"
+        for to, m, lent in ((".secret/key", {"kind": "podman"}, False), ("Other", {"kind": "podman"}, False), ("Shared/ro/r.txt", ro, False),
+                            ("Other/o.txt", ro, True), ("Work", ro, True)):
+            link.unlink(missing_ok=True)
+            link.symlink_to(self.home / to)
+            if lent:
+                lsw.windows_file(path, "pc", m)
+            else:
+                with self.assertRaises(lsw.Failure, msg=to):
+                    lsw.windows_file(path, "pc", m)
+
+    def test_said_once_per_folder(self):
+        for name in ("Work/a.txt", "Work/b.txt"):
+            lsw.windows_file(self.file(name), "pc", {"kind": "podman"})
+        lsw.notify.assert_called_once()
+
+    def test_names_windows_reads_as_folders(self):
+        for name in ("Work/..\\..\\x.txt", "Work/a\nb.txt"):
+            with self.assertRaises(lsw.Failure):
+                lsw.windows_file(self.file(name), "pc", {"kind": "podman"})
+
     def test_arguments_that_are_no_files_stay(self):
         self.assertEqual(lsw.windows_file("/nowhere/x", "pc", {"kind": "podman"}), "/nowhere/x")
         self.assertEqual(lsw.windows_file("--flag", "pc", {"kind": "podman"}), "--flag")
@@ -569,6 +597,30 @@ class OpenWith(unittest.TestCase):
         with mock.patch.object(lsw, "ICONS", self.home / "icons"), mock.patch.object(lsw, "extensions_by_type", return_value={"text/plain": ["txt"]}):
             lsw.sync_apps("pc", m, [{"name": n, "program": f"C:\\{n}.exe", "exts": "txt"} for n in "wsn"])
         self.assertEqual({a["id"]: a["mime"] for a in m["apps"]}, {"w": ["a/b"], "s": ["text/plain"], "n": ["text/plain"]})
+
+
+class FirstApp(unittest.TestCase):
+    """What the first app of a connection hands to the client."""
+
+    def given(self, args, title="App"):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "client_running", return_value=False), mock.patch.object(lsw, "make_ready"), \
+                mock.patch.object(lsw, "lookup_password", return_value="x"), mock.patch.object(lsw, "desktop_open", return_value=False), \
+                mock.patch.object(lsw, "bridge_setup", return_value=None), mock.patch.object(lsw, "client_binary", return_value="client"), \
+                mock.patch.object(lsw, "STATE", Path(d)), mock.patch.object(lsw.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            lsw.run("pc", {"kind": "remote", "host": "h", "port": 1, "user": "u"}, r"C:\\a.exe", args, title)
+            return popen.return_value.stdin.write.call_args.args[0].decode().splitlines()
+
+    def test_commas(self):
+        lines = self.given(["a, b.txt"], "Word, the app")
+        self.assertIn(r"/app:program:C:\\a.exe,name:Word  the app", lines)
+        self.assertIn('/lsw-cmd:"a, b.txt"', lines)
+
+    def test_a_line_break_adds_no_option(self):
+        with self.assertRaises(lsw.Failure):
+            self.given(["a\n/drive:all,/"])
 
 
 class DownloadProgress(unittest.TestCase):
