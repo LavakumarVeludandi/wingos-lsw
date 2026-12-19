@@ -138,6 +138,83 @@ class ImportWinApps(unittest.TestCase):
             self.assertEqual(lsw.import_winapps_apps("pc", m), 0)
 
 
+class Installing(unittest.TestCase):
+    def test_progress_from_the_container(self):
+        arrow = "\x1b[1;34m\u276f \x1b[1;36m"
+        log = f"{arrow}Requesting Windows 11 from the Microsoft servers...\x1b[0m\n"
+        self.assertEqual(lsw.progress_of(log), ("Starting", None))
+        log += f"{arrow}Downloading Windows 11...\x1b[0m\n"
+        self.assertEqual(lsw.progress_of(log), ("Downloading Windows", 0))
+        log += "10% \u2192 20% \u2192 30%"
+        self.assertEqual(lsw.progress_of(log), ("Downloading Windows", 30))
+        log += f" \u2192 100%\n{arrow}Adding drivers to image...\x1b[0m\n"
+        self.assertEqual(lsw.progress_of(log), ("Preparing the installation", None))
+        log += f"{arrow}Windows started successfully, visit http://127.0.0.1:8006/\x1b[0m\n"
+        self.assertEqual(lsw.progress_of(log), ("Installing Windows", None))
+
+    def test_password_stays_off_the_command_line(self):
+        m = {"user": "me", "port": 3390}
+        cmd = lsw.container_command("podman", "lsw-x", m, "11", {"memory": 4, "cpus": 2, "disk": 64})
+        self.assertEqual(cmd[cmd.index("PASSWORD") - 1], "-e")
+        self.assertFalse(any(c.startswith("PASSWORD=") for c in cmd))
+        # Only this computer reaches it, and Windows' screen isn't published.
+        ports = [cmd[i + 1] for i, c in enumerate(cmd) if c == "-p"]
+        self.assertEqual(ports, ["127.0.0.1:3390:3389/tcp", "127.0.0.1:3390:3389/udp"])
+
+    def test_accounts(self):
+        lsw.check_windows_account("Jane Doe", "p")
+        for user in ("", "a/b", "x" * 21, "Administrator", "a&b", "dot."):
+            with self.assertRaises(lsw.Failure):
+                lsw.check_windows_account(user, "p")
+        for password in ("", "a\nb", "x" * 128):
+            with self.assertRaises(lsw.Failure):
+                lsw.check_windows_account("me", password)
+
+    def test_answer_file(self):
+        import base64
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(lsw.answer_file("Jane Doe", 'p&<"w', "de-DE"))
+        ns = {"u": "urn:schemas-microsoft-com:unattend"}
+        self.assertEqual(root.find(".//u:LocalAccount/u:Name", ns).text, "Jane Doe")
+        secret = root.find(".//u:LocalAccount/u:Password/u:Value", ns).text
+        self.assertEqual(base64.b64decode(secret).decode("utf-16-le"), 'p&<"wPassword')
+        self.assertIn(r"C:\lsw-setup\install.bat", root.find(".//u:CommandLine", ns).text)
+
+    def test_windows_scripts_end_with_the_ready_sign(self):
+        script = lsw.setup_script().decode()
+        self.assertNotIn("\n", script.replace("\r\n", ""))
+        self.assertGreater(script.index("UserAuthentication"), script.index("fAllowUnlistedRemotePrograms"))
+        install = lsw.INSTALL_BAT
+        self.assertGreater(install.index("windows-setup.bat"), install.index("AutoAdminLogon"))
+
+    def test_rdp_answers(self):
+        import socket, threading
+        nla, tls = "030000130ed000001234000300080005000000", "030000130ed000001234000200080001000000"
+        for reply, expected in ((nla, "nla"), (tls, "open"), ("", None), ("485454502f312e31", None)):
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                def answer():
+                    c, _ = server.accept()
+                    with c:
+                        c.recv(64)
+                        c.sendall(bytes.fromhex(reply))
+                t = threading.Thread(target=answer)
+                t.start()
+                self.assertEqual(lsw.rdp_security({"host": "127.0.0.1", "port": server.getsockname()[1]}), expected)
+                t.join()
+
+    def test_deletes_only_what_lsw_installed(self):
+        from unittest import mock
+        with mock.patch.object(lsw, "load", lambda: {"default": "w", "machines": {"w": {"kind": "docker", "container": "WinApps"}}}), \
+                mock.patch.object(lsw.subprocess, "run", side_effect=AssertionError("ran something")):
+            with self.assertRaises(lsw.Failure):
+                lsw.delete_windows("w")
+
+    def test_locale(self):
+        self.assertEqual(lsw.windows_locale("de_DE.UTF-8"), ("de", "de-DE"))
+        self.assertEqual(lsw.windows_locale("en_GB.UTF-8"), ("en-GB", "en-GB"))
+        self.assertEqual(lsw.windows_locale("C.UTF-8"), ("en", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
 

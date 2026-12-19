@@ -16,6 +16,7 @@ endif()
 
 install(PROGRAMS cli/lsw cli/lsw-app DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/org.wingos.lsw.App.desktop data/lsw.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES bridge/windows-setup.bat DESTINATION ${CMAKE_INSTALL_DATADIR}/lsw)
 install(FILES data/org.wingos.lsw.App.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 
 # lsw-bridge.exe, the helper lsw puts into Windows, needs MinGW-w64

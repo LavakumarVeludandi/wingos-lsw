@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        22%{?dist}
+Release:        23%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -33,8 +33,15 @@ Requires:       systemd
 Requires:       iproute
 # Read-only shared folders.
 Recommends:     fuse-overlayfs
-Recommends:     libsecret
-Suggests:       podman
+# Windows passwords are kept in the keyring.
+Requires:       libsecret
+# Running Windows here: a container, or a virtual machine.
+Recommends:     podman
+Suggests:       libvirt-daemon-driver-qemu
+Suggests:       libvirt-client
+Suggests:       swtpm
+Suggests:       passt
+Suggests:       xorriso
 
 %description
 WingOS – Linux Subsystem for Windows runs Windows apps as ordinary windows on
@@ -70,6 +77,11 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-23
+- Installs Windows by itself: a virtual machine, or a Podman or Docker container, with lsw's helper already in it
+- The first start asks how to run Windows: here, on another PC, or one you have
+- Waits until Windows itself answers, not just its container's port
+
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-22
 - Cameras in Windows: a Cameras switch, with FreeRDP's camera channel built in
 * Fri Dec 18 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-21

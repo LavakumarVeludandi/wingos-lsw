@@ -80,6 +80,8 @@ can't be paused.
 3. `lsw-bridge` in Windows: app list kept current, attention and notifications,
    "Open in Linux", links, shared Desktop and Documents, true drag and drop,
    dark mode.
-4. Several machines at once, and copying between them.
+4. (Done: installing Windows by itself, in a virtual machine, Podman or
+   Docker, from a first-start screen that also takes remote PCs.)
+5. Several machines at once, and copying between them.
 
 Source: https://docs.parallels.com/landing/pdfm-ug/parallels-desktop-for-mac-27-users-guide

@@ -8,17 +8,24 @@ Windows apps as windows on this desktop, through lsw-client.
 
 import argparse
 import base64
+import errno
 import fcntl
 import getpass
+import hashlib
+import html
+import http.client
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 KINDS = ("docker", "podman", "libvirt", "remote")
@@ -70,7 +77,7 @@ def save(data):
 def machine(data, name):
     name = name or data["default"]
     if not name:
-        raise Failure("No machines yet. Run 'lsw adopt-winapps' or 'lsw add'.")
+        raise Failure("No Windows yet. Open Windows Apps to set one up, or run 'lsw install' (or 'lsw add' for one you have).")
     if name not in data["machines"]:
         raise Failure(f"No machine named '{name}'. 'lsw machines' lists them.")
     return name, data["machines"][name]
@@ -100,6 +107,10 @@ def store_password(name, password):
                        input=password, text=True, capture_output=True)
     if r.returncode != 0:
         raise Failure(f"The keyring would not store the password: {r.stderr.strip()}")
+
+
+def forget_password(name):
+    subprocess.run(["secret-tool", "clear", "application", "lsw", "machine", name], capture_output=True)
 
 
 def lookup_password(name):
@@ -184,12 +195,25 @@ def stop_machine(m):
         raise Failure(f"Could not stop the machine: {r.stderr.strip()}")
 
 
-def port_open(m, timeout=1.0):
+def rdp_security(m, timeout=1.0):
+    """How the machine's Remote Desktop answers: 'nla' (signs people in first), 'open', or None when it doesn't.
+
+    A connection alone proves nothing: a container's port is open before Windows is up."""
     try:
-        with socket.create_connection((m["host"], int(m["port"])), timeout=timeout):
-            return True
+        with socket.create_connection((m["host"], int(m["port"])), timeout=timeout) as s:
+            # An RDP connection request offering TLS only.
+            s.sendall(bytes.fromhex("030000130ee000000000000100080001000000"))
+            reply = s.recv(64)
     except OSError:
-        return False
+        return None
+    if len(reply) < 11 or reply[0] != 3 or reply[5] != 0xD0:
+        return None
+    # Refused with HYBRID_REQUIRED_BY_SERVER: it wants NLA.
+    return "nla" if len(reply) >= 19 and reply[11] == 3 and int.from_bytes(reply[15:19], "little") == 5 else "open"
+
+
+def port_open(m, timeout=1.0):
+    return rdp_security(m, timeout) is not None
 
 
 def wait_for_rdp(m):
@@ -333,6 +357,10 @@ def run(name, m, program, args, title=None, app=None):
 
 def make_ready(name, m):
     """Starts or wakes the machine, and waits until Windows answers."""
+    if m.get("installing"):
+        done, step, percent = install_progress(name)
+        if not done:
+            raise Failure(f"Windows is still being set up ({step}{f', {percent}%' if percent is not None else ''}). Try again when it is ready.")
     state, why = runtime_state(m)
     if state in ("stopped", "paused"):
         print(f"{'Starting' if state == 'stopped' else 'Waking'} {name}…", file=sys.stderr)
@@ -1213,7 +1241,7 @@ def remove_machine(name):
     for app in m.get("apps", []):
         shortcut_path(name, app).unlink(missing_ok=True)
     refresh_applications()
-    subprocess.run(["secret-tool", "clear", "application", "lsw", "machine", name], capture_output=True)
+    forget_password(name)
     shutil.rmtree(ICONS / name, ignore_errors=True)
     del data["machines"][name]
     if data["default"] == name:
@@ -1263,7 +1291,7 @@ def cmd_install_desktop(a):
 def cmd_machines(a):
     data = load()
     if not data["machines"]:
-        print("No machines yet. Run 'lsw adopt-winapps' or 'lsw add'.")
+        print("No Windows yet. Open Windows Apps to set one up, or run 'lsw install' (or 'lsw add' for one you have).")
         return
     for name, m in data["machines"].items():
         target = m.get("container") or m.get("domain") or ""
@@ -1425,10 +1453,660 @@ def cmd_unshare(a):
     changed_note(name)
 
 
+# ---------------------------------------------------------------- installing Windows
+
+# dockur/windows downloads Windows from Microsoft and installs it unattended.
+# A fixed version: what it does to Windows has been checked here.
+IMAGE = os.environ.get("LSW_IMAGE", "ghcr.io/dockur/windows:6.06")
+# For virtual machines: Microsoft's own download, and what it must be.
+ISO_URL = ("https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/"
+           "26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENT_CONSUMER_x64FRE_en-us.iso")
+ISO_SHA256 = "d141f6030fed50f75e2b03e1eb2e53646c4b21e5386047cb860af5223f102a32"
+ISO_SIZE = 7736125440
+VM_URI = "qemu:///session"  # The user's own libvirt: no root, no groups.
+VMS = DATA / "lsw" / "vm"
+VERSIONS = {"11": "Windows 11 Pro", "11e": "Windows 11 Enterprise (90-day trial)", "10": "Windows 10 Pro"}
+# Languages the image knows Windows in.
+LANGUAGES = set("ar bg cs da de el en es et fi fr he hr hu it ja ko lt lv nb nl pl pt ro ru sk sl sr sv th tr uk zh".split())
+MIN_FREE_GB = 40
+INSTALL_BAT = r"""@echo off
+rem Run once by Windows setup, in the new user's first session.
+"%~dp0lsw-bridge.exe" --install
+rem No session of its own on the console: the only one is Linux's.
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /t REG_SZ /d 0 /f
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v DefaultPassword /t REG_SZ /d "" /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowOff" /f
+rem It sleeps and wakes with lsw, not by itself; its password doesn't run out.
+powercfg /hibernate off
+powercfg /change standby-timeout-ac 0
+powercfg /change monitor-timeout-ac 0
+net accounts /maxpwage:unlimited
+call "%~dp0windows-setup.bat" /quiet
+shutdown /l
+"""
+
+
+def setup_script():
+    """What a Windows needs before lsw can use it, as a .bat file's bytes."""
+    here = Path(os.path.realpath(__file__)).parent
+    for c in (here.parent / "share" / "lsw" / "windows-setup.bat", here.parent / "bridge" / "windows-setup.bat"):
+        if c.is_file():
+            return c.read_text().replace("\n", "\r\n").encode("ascii")
+    raise Failure("windows-setup.bat is missing: reinstall lsw.")
+
+
+def install_bat():
+    return INSTALL_BAT.replace("\n", "\r\n").encode("ascii")
+
+
+def local_way(kind):
+    """Why Windows can't be installed here with docker, podman or libvirt; '' when it can."""
+    if not os.path.exists("/dev/kvm"):
+        return "This computer's virtualisation (KVM) is off: turn on VT-x or AMD-V in its firmware settings."
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        return "You may not use /dev/kvm: add yourself to the kvm group, then log in again."
+    if kind == "libvirt":
+        missing = [t for t in ("virsh", "qemu-img", "swtpm", "passt") if not shutil.which(t)]
+        if not iso_tool():
+            missing.append("xorriso")
+        if missing:
+            return f"Virtual machines need software that is not installed ({', '.join(missing)})."
+        r = subprocess.run(["virsh", "-c", VM_URI, "domcapabilities", "--machine", "q35"], text=True, capture_output=True)
+        if r.returncode != 0:
+            return "libvirt doesn't answer: " + (r.stderr.strip() or "no reason given").splitlines()[-1]
+        if "secureBoot" not in r.stdout:
+            return "Virtual machines need UEFI firmware (edk2-ovmf) that is not installed."
+        return ""
+    if not shutil.which(kind):
+        return f"{kind.capitalize()} is not installed."
+    if subprocess.run([kind, "info"], capture_output=True).returncode != 0:
+        return (f"{kind.capitalize()} is installed but doesn't answer you." +
+                (" Its service may be stopped, or you are not in the docker group." if kind == "docker" else ""))
+    return ""
+
+
+# What each way needs, by package manager.
+PACKAGES = {
+    "dnf": (["install", "-y"], {"podman": ["podman"], "libvirt": ["libvirt-daemon-driver-qemu", "libvirt-client", "qemu-kvm", "qemu-img", "edk2-ovmf", "swtpm", "passt", "xorriso"]}),
+    "apt-get": (["install", "-y"], {"podman": ["podman"], "libvirt": ["libvirt-daemon-system", "libvirt-clients", "qemu-system-x86", "qemu-utils", "ovmf", "swtpm-tools", "passt", "xorriso"]}),
+    "zypper": (["--non-interactive", "install"], {"podman": ["podman"], "libvirt": ["libvirt-daemon-qemu", "libvirt-client", "qemu-x86", "qemu-tools", "qemu-ovmf-x86_64", "swtpm", "passt", "xorriso"]}),
+    "pacman": (["-S", "--noconfirm", "--needed"], {"podman": ["podman"], "libvirt": ["libvirt", "qemu-desktop", "edk2-ovmf", "swtpm", "passt", "libisoburn"]}),
+}
+
+
+def install_packages(kind):
+    """Installs what a way needs with the system's package manager; the desktop asks for the administrator's password."""
+    for tool, (args, packages) in PACKAGES.items():
+        path = shutil.which(tool)
+        if path and kind in packages:
+            run_or_fail(["pkexec", path, *args, *packages[kind]], "install it")
+            return
+    raise Failure("Install it with your system's package manager, then come back.")
+
+
+def default_resources():
+    """Memory (GB), processors and disk (GB) for a new Windows on this computer."""
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    return {"memory": min(8, max(4, int(memory / 2))), "cpus": min(8, max(2, (os.cpu_count() or 2) // 2)), "disk": 128}
+
+
+def free_port(data, start=3389):
+    """A port on this computer that no machine here has and nothing listens on."""
+    taken = {int(m["port"]) for m in data["machines"].values() if m.get("kind") != "remote"}
+    for port in range(start, start + 200):
+        if port in taken:
+            continue
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    raise Failure("No free port for Windows on this computer.")
+
+
+def windows_locale(lang=None):
+    """(LANGUAGE, REGION) for the new Windows, from this desktop's language."""
+    lang = (lang if lang is not None else os.environ.get("LC_ALL") or os.environ.get("LANG", "")).split(".")[0].split("@")[0]
+    code, _, country = lang.partition("_")
+    if code not in LANGUAGES:
+        return "en", ""
+    return (f"{code}-{country}" if code in ("en", "es", "pt", "zh") and country else code), (f"{code}-{country}" if country else "")
+
+
+def check_windows_account(user, password):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,18}[A-Za-z0-9_-]|[A-Za-z0-9]", user):
+        raise Failure("The Windows user name may have up to 20 letters, digits, spaces, dots, - and _.")
+    if user.lower() in ("administrator", "guest", "none", "system", "defaultaccount", "wdagutilityaccount"):
+        raise Failure(f"Windows keeps the name '{user}' for itself.")
+    if not password or len(password) > 127 or not password.isprintable():
+        raise Failure("The Windows password needs 1 to 127 characters, all visible ones.")
+
+
+def container_command(kind, container, m, version, resources):
+    """The container's 'create' command. The password isn't in it: it goes through the environment."""
+    language, region = windows_locale()
+    env = {"VERSION": version, "USERNAME": m["user"], "LANGUAGE": language, "REGION": region,
+           "RAM_SIZE": f"{resources['memory']}G", "CPU_CORES": resources["cpus"], "DISK_SIZE": f"{resources['disk']}G",
+           # lsw shares folders itself, and nobody on the network needs any.
+           "SAMBA": "N",
+           # The image's web page shows Windows' screen: not published, and locked all the same.
+           "PROTECT": "Y"}
+    cmd = [kind, "create", "--name", container, "--label", "org.wingos.lsw=1", "--device", "/dev/kvm", "--device", "/dev/net/tun",
+           "--cap-add", "NET_ADMIN", "--stop-timeout", "120", "-v", f"{container}:/storage", "-e", "PASSWORD"]
+    for proto in ("tcp", "udp"):
+        cmd += ["-p", f"127.0.0.1:{m['port']}:3389/{proto}"]
+    for key, value in env.items():
+        if value != "":
+            cmd += ["-e", f"{key}={value}"]
+    return cmd + [IMAGE]
+
+
+def install_windows(name, kind, user, password="", version="11", resources=None, say=lambda text: None):
+    """Makes a container that installs Windows, starts it and saves it as a machine. Windows then
+    takes 15 minutes or more; install_progress() follows it. The machine is usable when that says so."""
+    check_name(name)
+    resources = resources or default_resources()
+    password = password or secrets.token_urlsafe(15)
+    check_windows_account(user, password)
+    if version not in VERSIONS:
+        raise Failure(f"Unknown Windows version '{version}'.")
+    if kind not in ("docker", "podman", "libvirt"):
+        raise Failure("Windows is installed with docker, podman or libvirt.")
+    if kind == "libvirt" and version != "11":
+        raise Failure("A virtual machine gets Windows 11 Pro; the other versions come with Docker or Podman.")
+    if why := local_way(kind):
+        raise Failure(why)
+    data = load()
+    if name in data["machines"]:
+        raise Failure(f"'{name}' exists already.")
+    if bridge_exe() is None:
+        raise Failure("lsw-bridge.exe is missing: reinstall lsw.")
+    script = setup_script()
+    if kind == "libvirt":
+        return install_vm(name, user, password, resources, data)
+    container = f"lsw-{name}"
+    if subprocess.run([kind, "container", "inspect", container], capture_output=True).returncode == 0 or \
+            subprocess.run([kind, "volume", "inspect", container], capture_output=True).returncode == 0:
+        # Never over a Windows that may have someone's files in it.
+        raise Failure(f"{kind.capitalize()} already has a container or volume named '{container}'. Choose another name.")
+    root = subprocess.run([kind, "info", "-f", "{{.DockerRootDir}}" if kind == "docker" else "{{.Store.GraphRoot}}"],
+                          text=True, capture_output=True).stdout.strip()
+    while root and not os.path.exists(root):
+        root = os.path.dirname(root)
+    check_space(root or "/")
+    m = {"kind": kind, "host": "127.0.0.1", "port": free_port(data), "user": user, "domain": "", "share_home": False,
+         "container": container, "created": True, "installing": True, "apps": []}
+
+    say("Getting the Windows installer…")
+    if subprocess.run([kind, "image", "inspect", IMAGE], capture_output=True).returncode != 0:
+        r = subprocess.run([kind, "pull", IMAGE], text=True, capture_output=True)
+        if r.returncode != 0:
+            raise Failure(f"Could not download the installer: {(r.stderr.strip() or 'no reason given').splitlines()[-1]}")
+    say("Making the machine…")
+    store_password(name, password)
+    try:
+        run_or_fail(container_command(kind, container, m, version, resources), "make the container", env={**os.environ, "PASSWORD": password})
+        # Copied in, not mounted: nothing on this computer has to stay in place for it.
+        with tempfile.TemporaryDirectory() as tmp:
+            oem = Path(tmp) / "oem"
+            oem.mkdir()
+            shutil.copyfile(bridge_exe(), oem / "lsw-bridge.exe")
+            (oem / "windows-setup.bat").write_bytes(script)
+            (oem / "install.bat").write_bytes(install_bat())
+            run_or_fail([kind, "cp", str(oem), f"{container}:/oem"], "copy lsw's helper in")
+        run_or_fail([kind, "start", container], "start the machine")
+        data = load()
+        data["machines"][name] = m
+        data["default"] = data["default"] or name
+        save(data)
+    except BaseException:
+        # Ctrl+C too. Only what was just made here: neither existed before.
+        subprocess.run([kind, "rm", "-f", container], capture_output=True)
+        subprocess.run([kind, "volume", "rm", container], capture_output=True)
+        forget_password(name)
+        raise
+    return m
+
+
+def check_space(path):
+    try:
+        free = shutil.disk_usage(path).free / 2**30
+    except OSError:
+        return  # Docker's own folder may be closed to us.
+    if free < MIN_FREE_GB:
+        raise Failure(f"Windows needs {MIN_FREE_GB} GB of free disk space; {int(free)} GB are free.")
+
+
+def run_or_fail(cmd, what, env=None):
+    r = subprocess.run(cmd, text=True, capture_output=True, env=env)
+    if r.returncode != 0:
+        raise Failure(f"Could not {what}: {(r.stderr.strip() or 'no reason given').splitlines()[-1]}")
+
+
+def progress_of(log):
+    """(step, percent or None) from what the container has printed."""
+    log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    booted = log.rfind("Windows started successfully")
+    if booted >= 0:
+        return "Installing Windows", None
+    lines = [line.strip() for line in re.split(r"[\r\n]+", log) if line.strip()]
+    errors = [line for line in lines if re.match(r"❯ (ERROR|Error):", line)]
+    if errors:
+        return errors[-1].removeprefix("❯ "), None
+    start = log.rfind("Downloading Windows")
+    if start >= 0:
+        rest = log[start:]
+        if not re.search(r"❯ (?!Downloading)", rest):
+            percents = re.findall(r"(\d{1,3})(?:\.\d+)?%", rest)
+            return "Downloading Windows", int(percents[-1]) if percents else 0
+        return "Preparing the installation", None
+    return "Starting", None
+
+
+def install_progress(name):
+    """(done, step, percent). Remembers in the machine's settings when Windows is ready."""
+    name, m = machine(load(), name)
+    if not m.get("installing"):
+        return True, "Ready", 100
+    if rdp_security(m) == "nla":
+        # windows-setup.bat turns this on as its last step.
+        if m["kind"] == "libvirt":
+            clean_vm_install(name, m)
+        data = load()
+        if name in data["machines"]:
+            data["machines"][name].pop("installing", None)
+            save(data)
+        return True, "Ready", 100
+    if m["kind"] == "libvirt":
+        return vm_progress(name, m)
+    state, why = runtime_state(m)
+    r = subprocess.run([m["kind"], "logs", m["container"]], text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    step, percent = progress_of(r.stdout)
+    if state != "running":
+        raise Failure(f"The installation of {name} stopped ({step}). 'lsw start {name}' goes on with it.")
+    return False, step, percent
+
+
+def wait_for_install(name, say):
+    last = None
+    while True:
+        done, step, percent = install_progress(name)
+        text = step + (f" {percent}%" if percent is not None and not done else "")
+        if text != last:
+            say(text)
+            last = text
+        if done:
+            return
+        time.sleep(5)
+
+
+def resume_install(name, m):
+    """Goes on with an installation that stopped (a restart, no network)."""
+    if m["kind"] == "libvirt":
+        status_file(name).unlink(missing_ok=True)
+        start_vm_worker(name)
+    elif runtime_state(m)[0] != "running":
+        start_machine(m)
+
+
+# A virtual machine: lsw downloads Windows itself, so a process of its own
+# (lsw install-vm) goes on when the app is closed, and is started again when
+# it was cut short.
+
+def iso_tool():
+    return next((t for t in ("xorriso", "genisoimage", "mkisofs") if shutil.which(t)), None)
+
+
+def status_file(name):
+    return STATE / f"install-{name}.json"
+
+
+def set_status(name, step, percent=None, error=""):
+    STATE.mkdir(parents=True, exist_ok=True)
+    tmp = status_file(name).with_suffix(".tmp")
+    tmp.write_text(json.dumps({"step": step, "percent": percent, "error": error}))
+    os.replace(tmp, status_file(name))
+
+
+def install_vm(name, user, password, resources, data):
+    vm = f"lsw-{name}"
+    folder = VMS / name
+    if folder.exists() or subprocess.run(["virsh", "-c", VM_URI, "dominfo", vm], capture_output=True).returncode == 0:
+        raise Failure(f"There is a virtual machine '{vm}' already. Choose another name.")
+    DATA.mkdir(parents=True, exist_ok=True)
+    check_space(DATA)
+    m = {"kind": "libvirt", "host": "127.0.0.1", "port": free_port(data), "user": user, "domain": vm, "uri": VM_URI, "share_home": False,
+         "created": True, "installing": True, "resources": resources, "apps": []}
+    store_password(name, password)
+    folder.mkdir(parents=True, mode=0o700)
+    data["machines"][name] = m
+    data["default"] = data["default"] or name
+    save(data)
+    status_file(name).unlink(missing_ok=True)
+    start_vm_worker(name)
+    return m
+
+
+def start_vm_worker(name):
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / f"install-{name}.log", "ab") as log:
+        subprocess.Popen([sys.executable, os.path.realpath(__file__), "install-vm", name], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         start_new_session=True)
+
+
+def worker_lock(name):
+    """The lock its worker holds, or None while one runs."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    f = open(STATE / f"install-{name}.lock", "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def vm_progress(name, m):
+    try:
+        status = json.loads(status_file(name).read_text())
+    except (OSError, ValueError):
+        status = {"step": "Starting", "percent": None, "error": ""}
+    if status["error"]:
+        raise Failure(f"{status['error']} 'lsw start {name}' tries again.")
+    state, _ = runtime_state(m)
+    if state == "running":
+        return False, "Installing Windows", None
+    lock = worker_lock(name)
+    if lock is not None:
+        lock.close()
+        start_vm_worker(name)  # Cut short: on from where it was.
+    return False, status["step"], status["percent"]
+
+
+def download_iso(name):
+    """Microsoft's Windows 11 ISO, in lsw's folder; goes on with a half-done download."""
+    iso = DATA / "lsw" / "iso" / "windows11.iso"
+    if iso.exists():
+        return iso  # Checked before it got this name.
+    iso.parent.mkdir(parents=True, exist_ok=True)
+    part = iso.with_suffix(".part")
+    with open(part, "ab") as out:
+        # One download for all machines being made.
+        fcntl.flock(out, fcntl.LOCK_EX)
+        if iso.exists():
+            return iso
+        for attempt in range(20):
+            have = out.seek(0, os.SEEK_END)
+            if have >= ISO_SIZE:
+                break
+            request = urllib.request.Request(ISO_URL, headers={"Range": f"bytes={have}-", "User-Agent": "Mozilla/5.0"})
+            try:
+                with urllib.request.urlopen(request, timeout=60) as r:
+                    if r.status != 206:
+                        out.truncate(0)
+                        have = 0
+                    shown = -1
+                    while chunk := r.read(1 << 20):
+                        out.write(chunk)
+                        have += len(chunk)
+                        percent = min(100, have * 100 // ISO_SIZE)
+                        if percent != shown:
+                            shown = percent
+                            set_status(name, "Downloading Windows", percent)
+            except (OSError, http.client.HTTPException) as e:
+                out.flush()
+                if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+                    raise Failure("The disk is full.")
+                if attempt == 19:
+                    raise Failure(f"Windows could not be downloaded from Microsoft: {e}.")
+                time.sleep(min(60, 2 ** attempt))
+        out.flush()
+        set_status(name, "Checking the download")
+        with open(part, "rb") as f:
+            right = hashlib.file_digest(f, "sha256").hexdigest() == ISO_SHA256
+        if not right:
+            out.truncate(0)
+            raise Failure("The Windows download was damaged.")
+        os.replace(part, iso)
+    return iso
+
+
+def answer_file(user, password, region=""):
+    """Windows Setup's answers: no questions, one administrator, and lsw's own script at first sign-in."""
+    def secret(value, what):
+        return base64.b64encode((value + what).encode("utf-16-le")).decode()
+    component = ('<component name="{}" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">')
+    checks = "".join(f'<RunSynchronousCommand wcm:action="add"><Order>{i}</Order><Path>reg add HKLM\\SYSTEM\\Setup\\LabConfig /v {v} /t REG_DWORD /d 1 /f</Path>'
+                     '</RunSynchronousCommand>' for i, v in enumerate(("BypassCPUCheck", "BypassRAMCheck", "BypassStorageCheck"), 1))
+    region = html.escape(region or "en-US")
+    script = 'cmd.exe /c for %d in (D E F G H) do @if exist %d:\\lsw\\install.bat (xcopy /e /i /y %d:\\lsw C:\\lsw-setup &amp; call C:\\lsw-setup\\install.bat)'
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+<settings pass="windowsPE">
+{component.format("Microsoft-Windows-International-Core-WinPE")}
+<SetupUILanguage><UILanguage>en-US</UILanguage></SetupUILanguage><InputLocale>{region}</InputLocale><SystemLocale>en-US</SystemLocale><UILanguage>en-US</UILanguage><UserLocale>{region}</UserLocale>
+</component>
+{component.format("Microsoft-Windows-Setup")}
+<RunSynchronous>{checks}</RunSynchronous>
+<DiskConfiguration><Disk wcm:action="add"><DiskID>0</DiskID><WillWipeDisk>true</WillWipeDisk>
+<CreatePartitions>
+<CreatePartition wcm:action="add"><Order>1</Order><Type>EFI</Type><Size>300</Size></CreatePartition>
+<CreatePartition wcm:action="add"><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
+<CreatePartition wcm:action="add"><Order>3</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
+</CreatePartitions>
+<ModifyPartitions>
+<ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Format>FAT32</Format><Label>System</Label></ModifyPartition>
+<ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>3</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>
+</ModifyPartitions></Disk></DiskConfiguration>
+<ImageInstall><OSImage><InstallFrom><MetaData wcm:action="add"><Key>/IMAGE/NAME</Key><Value>Windows 11 Pro</Value></MetaData></InstallFrom>
+<InstallTo><DiskID>0</DiskID><PartitionID>3</PartitionID></InstallTo></OSImage></ImageInstall>
+<UserData><AcceptEula>true</AcceptEula><ProductKey><Key>VK7JG-NPHTM-C97JM-9MPGT-3V66T</Key><WillShowUI>OnError</WillShowUI></ProductKey></UserData>
+</component>
+</settings>
+<settings pass="specialize">
+{component.format("Microsoft-Windows-Shell-Setup")}<ComputerName>*</ComputerName></component>
+{component.format("Microsoft-Windows-TerminalServices-LocalSessionManager")}<fDenyTSConnections>false</fDenyTSConnections></component>
+{component.format("Microsoft-Windows-TerminalServices-RDP-WinStationExtensions")}<UserAuthentication>0</UserAuthentication></component>
+</settings>
+<settings pass="oobeSystem">
+{component.format("Microsoft-Windows-International-Core")}<InputLocale>{region}</InputLocale><SystemLocale>en-US</SystemLocale><UILanguage>en-US</UILanguage><UserLocale>{region}</UserLocale></component>
+{component.format("Microsoft-Windows-Shell-Setup")}
+<UserAccounts><LocalAccounts><LocalAccount wcm:action="add"><Name>{html.escape(user)}</Name><Group>Administrators</Group>
+<Password><Value>{secret(password, "Password")}</Value><PlainText>false</PlainText></Password></LocalAccount></LocalAccounts></UserAccounts>
+<AutoLogon><Enabled>true</Enabled><LogonCount>1</LogonCount><Username>{html.escape(user)}</Username>
+<Password><Value>{secret(password, "Password")}</Value><PlainText>false</PlainText></Password></AutoLogon>
+<OOBE><HideEULAPage>true</HideEULAPage><HideLocalAccountScreen>true</HideLocalAccountScreen><HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+<HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>3</ProtectYourPC></OOBE>
+<FirstLogonCommands><SynchronousCommand wcm:action="add"><Order>1</Order><CommandLine>{script}</CommandLine></SynchronousCommand></FirstLogonCommands>
+</component>
+</settings>
+</unattend>
+"""
+
+
+def vm_xml(m, folder, iso):
+    resources = m["resources"]
+    q = lambda value: html.escape(str(value), quote=True)  # noqa: E731
+    ports = "".join(f"<portForward proto='{p}' address='127.0.0.1'><range start='{int(m['port'])}' to='3389'/></portForward>" for p in ("tcp", "udp"))
+    # shortcut: SATA disk and an Intel network card, which Windows knows
+    # without drivers; virtio is faster but needs its driver disc.
+    return f"""<domain type='kvm'>
+<name>{q(m['domain'])}</name><title>Windows (lsw)</title>
+<memory unit='GiB'>{int(resources['memory'])}</memory><vcpu>{int(resources['cpus'])}</vcpu>
+<os firmware='efi'><type arch='x86_64' machine='q35'>hvm</type>
+<firmware><feature enabled='yes' name='secure-boot'/><feature enabled='yes' name='enrolled-keys'/></firmware></os>
+<features><acpi/><apic/><smm state='on'/><hyperv mode='passthrough'/></features>
+<cpu mode='host-passthrough'><topology sockets='1' cores='{int(resources['cpus'])}' threads='1'/></cpu>
+<clock offset='localtime'><timer name='hypervclock' present='yes'/><timer name='hpet' present='no'/></clock>
+<on_reboot>restart</on_reboot><on_crash>destroy</on_crash>
+<devices>
+<disk type='file' device='disk'><driver name='qemu' type='qcow2' discard='unmap'/><source file='{q(folder / "disk.qcow2")}'/><target dev='sda' bus='sata'/><boot order='1'/></disk>
+<disk type='file' device='cdrom'><source file='{q(iso)}'/><target dev='sdb' bus='sata'/><readonly/><boot order='2'/></disk>
+<disk type='file' device='cdrom'><source file='{q(folder / "setup.iso")}'/><target dev='sdc' bus='sata'/><readonly/></disk>
+<interface type='user'><backend type='passt'/><model type='e1000e'/>{ports}</interface>
+<tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>
+<input type='tablet' bus='usb'/><video><model type='vga'/></video>
+<graphics type='vnc'><listen type='socket'/></graphics>
+</devices></domain>
+"""
+
+
+def make_vm(name, m):
+    folder = VMS / name
+    vm = m["domain"]
+    iso = download_iso(name)
+    set_status(name, "Making the virtual machine")
+    old_mask = os.umask(0o077)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            files = Path(tmp)
+            (files / "lsw").mkdir()
+            (files / "autounattend.xml").write_text(answer_file(m["user"], lookup_password(name), windows_locale()[1]))
+            shutil.copyfile(bridge_exe(), files / "lsw" / "lsw-bridge.exe")
+            (files / "lsw" / "windows-setup.bat").write_bytes(setup_script())
+            (files / "lsw" / "install.bat").write_bytes(install_bat())
+            tool = iso_tool()
+            run_or_fail([tool, *(["-as", "mkisofs"] if tool == "xorriso" else []), "-quiet", "-J", "-r", "-V", "LSWSETUP",
+                         "-o", str(folder / "setup.iso"), str(files)], "write the setup disc")
+        run_or_fail(["qemu-img", "create", "-q", "-f", "qcow2", str(folder / "disk.qcow2"), f"{int(m['resources']['disk'])}G"], "make the disk")
+        (folder / "vm.xml").write_text(vm_xml(m, folder, iso))
+    finally:
+        os.umask(old_mask)
+    run_or_fail(["virsh", "-c", VM_URI, "define", str(folder / "vm.xml")], "make the virtual machine")
+
+
+def clean_vm_install(name, m):
+    """Takes the two discs out and deletes them: the setup disc holds the password."""
+    for target in ("sdb", "sdc"):
+        subprocess.run(["virsh", "-c", VM_URI, "change-media", m["domain"], target, "--eject", "--live", "--config", "--force"], capture_output=True)
+    (VMS / name / "setup.iso").unlink(missing_ok=True)
+    status_file(name).unlink(missing_ok=True)
+    others = load()["machines"]
+    if not any(o.get("installing") and o["kind"] == "libvirt" for n, o in others.items() if n != name):
+        shutil.rmtree(DATA / "lsw" / "iso", ignore_errors=True)
+
+
+def cmd_install_vm(a):
+    name, m = machine(load(), a.machine)
+    lock = worker_lock(name)
+    if lock is None or not m.get("installing") or m["kind"] != "libvirt":
+        return
+    try:
+        if runtime_state(m)[0] == "unknown":
+            make_vm(name, m)
+        if runtime_state(m)[0] == "stopped":
+            start_machine(m)
+            # "Press any key to boot from CD": asked only while the disk is empty.
+            for _ in range(20):
+                subprocess.run(["virsh", "-c", VM_URI, "send-key", m["domain"], "KEY_ENTER"], capture_output=True)
+                time.sleep(1)
+        set_status(name, "Installing Windows")
+    except Failure as e:
+        set_status(name, "Stopped", error=str(e))
+        raise
+
+
+def delete_windows(name):
+    """Deletes a Windows that lsw installed, its disk included, and forgets it."""
+    name, m = machine(load(), name)
+    if not m.get("created"):
+        raise Failure(f"lsw did not install {name}, so it won't delete it. 'lsw remove {name}' forgets it.")
+    if connected_machine() == name:
+        gdbus("Disconnect")
+    if m["kind"] == "libvirt":
+        lock = worker_lock(name)
+        if lock is None:
+            raise Failure("Windows is still being downloaded. Wait until it installs, then delete it.")
+        state = runtime_state(m)[0]
+        if state in ("running", "paused"):
+            run_or_fail(["virsh", "-c", VM_URI, "destroy", m["domain"]], "stop the virtual machine")
+        if state != "unknown":
+            run_or_fail(["virsh", "-c", VM_URI, "undefine", m["domain"], "--nvram", "--tpm"], "delete the virtual machine")
+        shutil.rmtree(VMS / name)
+        status_file(name).unlink(missing_ok=True)
+        remove_machine(name)
+        return
+    if runtime_state(m)[0] != "unknown":
+        run_or_fail([m["kind"], "rm", "-f", m["container"]], "delete the container")
+    if subprocess.run([m["kind"], "volume", "inspect", m["container"]], capture_output=True).returncode == 0:
+        run_or_fail([m["kind"], "volume", "rm", m["container"]], "delete Windows' disk")
+    remove_machine(name)
+
+
+def found_windows():
+    """Windows machines already on this computer that lsw doesn't have yet, as add_machine() arguments."""
+    known = load()["machines"].values()
+    out = []
+    for kind in ("docker", "podman"):
+        if not shutil.which(kind):
+            continue
+        r = subprocess.run([kind, "ps", "-a", "--format", "{{.Names}}\t{{.Image}}"], text=True, capture_output=True)
+        for line in r.stdout.splitlines():
+            container, _, image = line.partition("\t")
+            if not re.search(r"dockurr?/windows", image) or any(m["kind"] == kind and m.get("container") == container for m in known):
+                continue
+            try:
+                info = json.loads(subprocess.run([kind, "inspect", container], text=True, capture_output=True).stdout)[0]
+                env = dict(e.partition("=")[::2] for e in info["Config"].get("Env") or [])
+                ports = (info["HostConfig"].get("PortBindings") or {}).get("3389/tcp") or [{}]
+            except (ValueError, KeyError, IndexError):
+                continue
+            out.append({"kind": kind, "container": container, "host": "127.0.0.1", "port": int(port) if (port := ports[0].get("HostPort") or "").isdigit() else 3389,
+                        "user": env.get("USERNAME") or "Docker"})
+    if shutil.which("virsh"):
+        for uri in ("qemu:///system", "qemu:///session"):
+            r = subprocess.run(["virsh", "-c", uri, "list", "--all", "--name"], text=True, capture_output=True)
+            for vm in filter(None, map(str.strip, r.stdout.splitlines())):
+                if any(m["kind"] == "libvirt" and m.get("domain") == vm and m.get("uri", "qemu:///system") == uri for m in known):
+                    continue
+                addresses = subprocess.run(["virsh", "-c", uri, "domifaddr", vm], text=True, capture_output=True).stdout
+                found = re.search(r"ipv4\s+([\d.]+)", addresses)
+                out.append({"kind": "libvirt", "vm": vm, "uri": uri, "host": found.group(1) if found else "", "port": 3389, "user": ""})
+    return out
+
+
+def cmd_install(a):
+    kind = a.using
+    if not kind:
+        kind = next((k for k in ("podman", "docker", "libvirt") if not local_way(k)), None)
+        if not kind:
+            raise Failure(f"Windows can't be installed here yet. Podman: {local_way('podman')} Docker: {local_way('docker')} Virtual machine: {local_way('libvirt')}")
+    defaults = default_resources()
+    password = ""
+    if a.ask_password:
+        password = getpass.getpass(f"Windows password for {a.user}: ")
+    install_windows(a.name, kind, a.user, password, a.version,
+                    {"memory": a.memory or defaults["memory"], "cpus": a.cpus or defaults["cpus"], "disk": a.disk or defaults["disk"]}, print)
+    print(f"Windows is being installed as '{a.name}' with {kind}. It goes on if you stop waiting (Ctrl+C); 'lsw status {a.name}' shows it.")
+    try:
+        wait_for_install(a.name, lambda text: print(f"  {text}", flush=True))
+    except KeyboardInterrupt:
+        print()
+        return
+    print(f"Ready. Try 'lsw run -m {a.name} notepad'.")
+
+
+def cmd_delete(a):
+    name, m = machine(load(), a.machine)
+    if not a.yes:
+        if input(f"This deletes the Windows '{name}' and every file in it, for good. Type its name to go on: ").strip() != name:
+            raise Failure("Nothing was deleted.")
+    delete_windows(name)
+    print(f"Deleted '{name}'.")
+
+
+def cmd_setup_script(a):
+    sys.stdout.buffer.write(setup_script())
+
+
 def cmd_status(a):
     name, m = machine(load(), a.machine)
     state, why = runtime_state(m)
     print(f"{name}: {state}{' (' + why + ')' if why else ''}")
+    if m.get("installing"):
+        done, step, percent = install_progress(name)
+        print(f"  setting up: {step}{f' {percent}%' if percent is not None else ''}")
     print(f"  Windows answering on {m['host']}:{m['port']}: {'yes' if port_open(m) else 'no'}")
     if not client_running():
         print("  not connected")
@@ -1447,6 +2125,10 @@ def cmd_status(a):
 
 def cmd_start(a):
     name, m = machine(load(), a.machine)
+    if m.get("installing"):
+        resume_install(name, m)
+        wait_for_install(name, lambda text: print(f"  {text}", flush=True))
+        return
     start_machine(m)
     wait_for_rdp(m)
     print(f"{name} is up.")
@@ -1547,6 +2229,24 @@ def main(argv=None):
     s.add_argument("--force", action="store_true")
     s.set_defaults(func=cmd_add)
 
+    s = sub.add_parser("install", help="download Windows and set it up on this computer, all by itself")
+    s.add_argument("name", nargs="?", default="windows")
+    s.add_argument("--using", choices=("podman", "docker", "libvirt"), help="where it runs: a container, or a virtual machine (default: what this computer has)")
+    s.add_argument("--version", choices=VERSIONS, default="11", help=", ".join(f"{k}: {v}" for k, v in VERSIONS.items()))
+    s.add_argument("--user", default="lsw", help="the Windows user to make")
+    s.add_argument("--ask-password", action="store_true", help="choose its password (default: a random one, kept in the keyring)")
+    s.add_argument("--memory", type=int, help="GB")
+    s.add_argument("--cpus", type=int)
+    s.add_argument("--disk", type=int, help="GB; it takes only what Windows uses")
+    s.set_defaults(func=cmd_install)
+    s = sub.add_parser("install-vm")  # started by install; not for people
+    s.add_argument("machine")
+    s.set_defaults(func=cmd_install_vm)
+    s = sub.add_parser("delete", help="delete a Windows that lsw installed, with every file in it")
+    s.add_argument("machine")
+    s.add_argument("--yes", action="store_true", help="don't ask")
+    s.set_defaults(func=cmd_delete)
+    sub.add_parser("setup-script", help="print the .bat that readies another Windows PC").set_defaults(func=cmd_setup_script)
     sub.add_parser("machines", help="list machines (* is the default)").set_defaults(func=cmd_machines)
     s = sub.add_parser("remove", help="forget a machine (the machine itself is not touched)")
     s.add_argument("machine")
@@ -1560,7 +2260,7 @@ def main(argv=None):
         s.set_defaults(func=f)
     s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
     s.add_argument("machine", nargs="?")
-    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login", "same-folders", "links-in-linux", "follow-theme", "isolated", "linux-apps"):
+    for opt in ("sound", "microphone", "printers", "share-home", "pause-idle", "bridge", "start-at-login", "same-folders", "links-in-linux", "follow-theme", "isolated", "linux-apps", "camera"):
         s.add_argument(f"--{opt}", choices=("on", "off"))
     s.set_defaults(func=cmd_set)
     s = sub.add_parser("share", help="show a folder to a machine as \\\\tsclient\\NAME")

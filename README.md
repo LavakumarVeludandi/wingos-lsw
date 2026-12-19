@@ -60,13 +60,31 @@ ctest --test-dir build
 sudo cmake --install build
 ```
 
-Windows Apps then appears in the app grid. `lsw` installs its helper,
+Windows Apps then appears in the app grid. The first time, it asks how you
+want to run Windows and sets that up:
+
+- **On this computer:** a virtual machine (libvirt, as in virt-manager), a
+  Podman container or a Docker container. Windows is downloaded from
+  Microsoft, installed and configured with no questions asked. It needs a
+  processor with virtualisation turned on and 40 GB of free disk space, and
+  takes 15 minutes or more after the download.
+- **On another PC or server:** its address and account. The app saves a small
+  setup file to run there once, which allows Remote Desktop and single apps.
+- **A container or virtual machine you already have**, WinApps' included.
+
+Windows needs a licence of your own; enter it in Windows' Settings.
+
+`lsw` installs its helper,
 `lsw-bridge`, into Windows by itself on the first connection
 (`lsw set --bridge off` to not).
 
 ## Using it
 
 ```sh
+lsw install                  # download and set up Windows here, all by itself
+lsw install work --using libvirt   # or podman, docker; --memory, --cpus, --disk
+lsw delete work              # delete a Windows lsw installed, files and all
+lsw setup-script > windows-setup.bat   # readies another Windows PC; run it there
 lsw adopt-winapps            # use an existing WinApps setup, or:
 lsw add office --kind docker --container WinApps --user me
 lsw apps --import-winapps    # the apps WinApps knows about
