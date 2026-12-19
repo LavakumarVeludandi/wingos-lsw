@@ -2092,9 +2092,7 @@ def install_progress(name, go_on=True):
         status = {"step": "Starting", "percent": None, "error": ""}
     if status["error"]:
         raise Failure(f"{status['error']} 'lsw start {name}' tries again.")
-    lock = worker_lock(name)
-    if lock is not None:
-        lock.close()
+    if not worker_running(name):
         if not go_on:
             raise Failure("The installation was interrupted.")
         start_worker(name)
@@ -2169,6 +2167,18 @@ def start_worker(name):
     with open(STATE / f"install-{name}.log", "ab") as log:
         subprocess.Popen([sys.executable, os.path.realpath(__file__), "finish-install", name], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          start_new_session=True)
+    # Until it has begun, whoever looks would take the installation for interrupted.
+    for _ in range(50):
+        if worker_running(name):
+            return
+        time.sleep(0.1)
+
+
+def worker_running(name):
+    lock = worker_lock(name)
+    if lock:
+        lock.close()
+    return lock is None
 
 
 def worker_lock(name):
@@ -2387,7 +2397,10 @@ def finish_vm(name, m):
 
 def cmd_finish_install(a):
     name, m = machine(load(), a.machine)
-    lock = worker_lock(name)
+    for _ in range(20):  # Someone who only looks whether a worker runs has the lock for a moment.
+        if lock := worker_lock(name):
+            break
+        time.sleep(0.1)
     if lock is None or not m.get("installing"):
         return
     lock.truncate(0)

@@ -454,6 +454,20 @@ class VmNetwork(unittest.TestCase):
 
 
 class Interrupted(unittest.TestCase):
+    def test_started_means_running(self):
+        import tempfile
+        from unittest import mock
+        # A worker that takes its time to begin, started the way the real one is.
+        code = ("import fcntl,sys,time; time.sleep(0.5); f=open(sys.argv[1],'a'); fcntl.flock(f,fcntl.LOCK_EX); time.sleep(2)")
+        started, real = [], lsw.subprocess.Popen
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "STATE", Path(d)), mock.patch.object(lsw.subprocess, "Popen", side_effect=lambda *a, **k: started.append(
+                real([lsw.sys.executable, "-c", code, str(Path(d) / "install-pc.lock")]))):
+            lsw.start_worker("pc")
+            self.assertTrue(lsw.worker_running("pc"))
+            started[0].terminate()
+            started[0].wait()
+            self.assertFalse(lsw.worker_running("pc"))
+
     def test_looking_starts_nothing(self):
         import tempfile
         from unittest import mock

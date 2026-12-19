@@ -77,7 +77,7 @@ class Window(Adw.ApplicationWindow):
         self.home.fill()
 
     def tick(self):
-        if self.is_visible() and self.is_active():
+        if self.is_visible() and not self.is_suspended():  # Also while another window is in front.
             (self.machine_page() or self.home).refresh()
         return True
 
