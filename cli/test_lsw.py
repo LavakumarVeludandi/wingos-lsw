@@ -3,6 +3,7 @@
 
 import importlib.machinery
 import importlib.util
+import os
 import unittest
 from pathlib import Path
 
@@ -282,6 +283,22 @@ class AppWindow(unittest.TestCase):
     def test_isolate_overrules_all_but_these(self):
         self.assertEqual(set(lsw.SWITCHES) - self.core["OVERRULED"],
                          {"sound", "start_at_login", "pause_idle", "bridge", "isolated", "share_home"})
+
+
+class VmNetwork(unittest.TestCase):
+    def test_started_again_only_when_gone(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "network_socket", return_value=Path(d) / "x.net"), \
+                mock.patch.object(lsw, "start_vm_network") as start:
+            lsw.keep_vm_network({})  # No process noted at all.
+            self.assertEqual(start.call_count, 1)
+            (Path(d) / "x.pid").write_text(str(os.getpid()))  # Alive, but not passt: the number was used again.
+            lsw.keep_vm_network({})
+            self.assertEqual(start.call_count, 2)
+            with mock.patch.object(lsw.Path, "read_text", side_effect=["123", "passt.avx2\n"]):
+                lsw.keep_vm_network({})
+            self.assertEqual(start.call_count, 2)
 
 
 class Interrupted(unittest.TestCase):

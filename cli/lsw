@@ -484,6 +484,8 @@ def make_ready(name, m):
         start_machine(m)
     elif state == "unknown" and m["kind"] != "remote":
         raise Failure(f"Could not tell whether {name} is running: {why}")
+    elif state == "running" and m["kind"] == "libvirt" and m.get("created"):
+        keep_vm_network(m)
     wait_for_rdp(m)
 
 
@@ -2141,7 +2143,7 @@ def vm_xml(m, folder, iso):
 <graphics type='vnc'><listen type='socket'/></graphics>
 </devices>
 <qemu:commandline>
-<qemu:arg value='-netdev'/><qemu:arg value='stream,id=lsw0,server=off,addr.type=unix,addr.path={q(network_socket(m))}'/>
+<qemu:arg value='-netdev'/><qemu:arg value='stream,id=lsw0,server=off,addr.type=unix,addr.path={q(network_socket(m))},reconnect-ms=1000'/>
 <qemu:arg value='-device'/><qemu:arg value='e1000e,netdev=lsw0,bus=pcie.0,addr=0x1c'/>
 </qemu:commandline></domain>
 """
@@ -2165,6 +2167,17 @@ def start_vm_network(m):
     run_or_fail(["passt", "--quiet", "--one-off", "--socket", str(path), "--pid", str(pid), "--no-map-gw", "--dns", "192.0.2.53",
                  "--dns-forward", "192.0.2.53", "-t", port, "-u", port], "start the network")
     return int(pid.read_text())
+
+
+def keep_vm_network(m):
+    """Starts a running virtual machine's network again if it ended; the machine connects to it by itself."""
+    try:
+        pid = int(network_socket(m).with_suffix(".pid").read_text())
+        if Path(f"/proc/{pid}/comm").read_text().startswith("passt"):
+            return
+    except (OSError, ValueError):
+        pass
+    start_vm_network(m)
 
 
 def make_vm(name, m):
@@ -2226,6 +2239,8 @@ def cmd_finish_install(a):
         while rdp_security(m) != "nla":  # lsw's script in Windows ends with that.
             if runtime_state(m)[0] != "running":
                 raise Failure("The installation of Windows stopped.")
+            if m["kind"] == "libvirt":
+                keep_vm_network(m)
             time.sleep(5)
         set_status(name, "Finishing")
         time.sleep(20)  # Its last lines: the firewall, and signing out.

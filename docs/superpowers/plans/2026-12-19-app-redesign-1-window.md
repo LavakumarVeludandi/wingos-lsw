@@ -40,4 +40,4 @@
 - [x] Commit.
 
 ### Task 3: Release
-- [ ] Package, check it starts from the installed layout, parity table, push.
+- [x] Package, check it starts from the installed layout, parity table, push.

@@ -82,6 +82,7 @@ QT_QPA_PLATFORM=offscreen %ctest
 - The app is new: a start page with the apps used last, a search and every machine, and pages for each machine as in Windows' Settings
 - Apps can be pinned, and machines given a name of your own
 - An installation cut short before Windows' first screen goes on by itself
+- A virtual machine whose network ended gets it back by itself
 
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-25
 - Windows' disks in Files, through the connection itself
