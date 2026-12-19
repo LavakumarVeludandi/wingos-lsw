@@ -285,6 +285,27 @@ class AppWindow(unittest.TestCase):
                          {"sound", "start_at_login", "pause_idle", "bridge", "isolated", "share_home"})
 
 
+class Certificates(unittest.TestCase):
+    def test_deleting_forgets_only_that_machines(self):
+        import tempfile
+        from unittest import mock
+        machines = {"default": "a", "machines": {"a": {"kind": "podman", "container": "a", "created": True, "host": "127.0.0.1", "port": 3391},
+                                                 "b": {"kind": "docker", "container": "b", "host": "127.0.0.1", "port": 3389}}}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG_HOME", Path(d)), mock.patch.object(lsw, "STATE", Path(d)), \
+                mock.patch.object(lsw, "load", return_value=machines), mock.patch.object(lsw, "connected_machine", return_value=None), \
+                mock.patch.object(lsw, "runtime_state", return_value=("stopped", "")), mock.patch.object(lsw, "run_or_fail"), \
+                mock.patch.object(lsw.subprocess, "run", return_value=mock.Mock(returncode=0)), mock.patch.object(lsw, "remove_machine"):
+            kept = Path(d) / "freerdp" / "server"
+            kept.mkdir(parents=True)
+            for name in ("127.0.0.1_3391.pem", "127.0.0.1_3389.pem"):
+                (kept / name).touch()
+            lsw.delete_windows("a")
+            self.assertEqual([f.name for f in kept.iterdir()], ["127.0.0.1_3389.pem"])
+            with self.assertRaises(lsw.Failure):  # Not made by lsw: nothing of it is touched.
+                lsw.delete_windows("b")
+            self.assertEqual([f.name for f in kept.iterdir()], ["127.0.0.1_3389.pem"])
+
+
 class Limits(unittest.TestCase):
     POD = {"kind": "podman", "container": "c", "created": True, "resources": {"memory": 6, "cpus": 4, "disk": 64}}
 

@@ -1883,6 +1883,7 @@ def install_windows(name, kind, user, password="", version="11", resources=None,
         if r.returncode != 0:
             raise Failure(f"Could not download the installer: {(r.stderr.strip() or 'no reason given').splitlines()[-1]}")
     say("Making the machine…")
+    forget_certificate(m)
     store_password(name, password)
     try:
         create_container(m, password)
@@ -2152,6 +2153,7 @@ def install_vm(name, user, password, resources, data):
     check_space(DATA)
     m = {"kind": "libvirt", "host": "127.0.0.1", "port": free_port(data), "user": user, "domain": vm, "uri": VM_URI, "share_home": False,
          "created": True, "installing": True, "resources": resources, "apps": []}
+    forget_certificate(m)
     store_password(name, password)
     folder.mkdir(parents=True, mode=0o700)
     data["machines"][name] = m
@@ -2464,6 +2466,12 @@ def forget_iso(name):
         shutil.rmtree(DATA / "lsw" / "iso", ignore_errors=True)
 
 
+def forget_certificate(m):
+    """The certificate FreeRDP remembers for a Windows lsw makes or deletes: the next one on that port has its own.
+    For any other machine a changed certificate stays refused."""
+    (CONFIG_HOME / "freerdp" / "server" / f"{m['host']}_{int(m['port'])}.pem").unlink(missing_ok=True)
+
+
 def delete_windows(name):
     """Deletes a Windows that lsw installed, its disk included, and forgets it."""
     name, m = machine(load(), name)
@@ -2482,6 +2490,7 @@ def delete_windows(name):
             run_or_fail(["virsh", "-c", VM_URI, "undefine", m["domain"], "--nvram", "--tpm"], "delete the virtual machine")
         shutil.rmtree(VMS / name)
         status_file(name).unlink(missing_ok=True)
+        forget_certificate(m)
         remove_machine(name)
         return
     status_file(name).unlink(missing_ok=True)
@@ -2489,6 +2498,7 @@ def delete_windows(name):
         run_or_fail([m["kind"], "rm", "-f", m["container"]], "delete the container")
     if subprocess.run([m["kind"], "volume", "inspect", m["container"]], capture_output=True).returncode == 0:
         run_or_fail([m["kind"], "volume", "rm", m["container"]], "delete Windows' disk")
+    forget_certificate(m)
     remove_machine(name)
 
 

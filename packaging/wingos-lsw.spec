@@ -82,6 +82,7 @@ QT_QPA_PLATFORM=offscreen %ctest
 - Setting up Windows is new: where, how and how large, one question at a time, with the progress step by step
 - An installation can be cancelled; what it left behind is deleted
 - A warning before giving Windows more memory than is free
+- A new Windows can be connected to where a deleted one used to be
 - Resources: what Windows uses right now, and its memory and cores to change
 - About shows Windows' real version and whether it is activated; Overview lists what needs attention
 
