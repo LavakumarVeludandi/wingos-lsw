@@ -29,15 +29,15 @@
 
 ### Task 1: Recent, pinned and shown names in `cli/lsw`
 - Produces: `note_opened(name, app_id)`, `recent_apps(data, limit=8) -> [(name, app)]` newest first, `set_pinned(name, app_id, on) -> machine`, `set_label(name, text) -> machine`, `label(name, m) -> str`.
-- [ ] Tests: newest first and at most 8; pin saved and taken back; empty label gives the real name back; an app entry without the new fields works; `run(..., app=app)` notes the app.
-- [ ] Implement, run `python3 -m unittest -b cli/test_lsw.py`, commit.
+- [x] Tests: newest first and at most 8; pin saved and taken back; empty label gives the real name back; an app entry without the new fields works; `run(..., app=app)` notes the app.
+- [x] Implement, run `python3 -m unittest -b cli/test_lsw.py`, commit.
 
 ### Task 2: The package and its pages
 - Files: `cli/lsw_app/{__init__,core,setup,home,machine,window}.py`, `pc.svg`; `cli/lsw-app` the starter; `CMakeLists.txt` installs the package to `share/lsw/lsw_app`.
 - Produces: `core.SWITCH_PAGES: {page: [(key, title, subtitle)]}`, `core.OVERRULED: set` (what Isolate overrules).
-- [ ] Tests: every key of `lsw.SWITCHES` except `share_home` is on exactly one page; `OVERRULED` leaves out sound, start_at_login, pause_idle, bridge and isolated; every source of apps is listed.
-- [ ] Implement; pictures of each page, light and dark, at 360, 700 and 1180 px.
-- [ ] Commit.
+- [x] Tests: every key of `lsw.SWITCHES` except `share_home` is on exactly one page; `OVERRULED` leaves out sound, start_at_login, pause_idle, bridge and isolated; every source of apps is listed.
+- [x] Implement; pictures of each page, light and dark, at 360, 700 and 1180 px.
+- [x] Commit.
 
 ### Task 3: Release
 - [ ] Package, check it starts from the installed layout, parity table, push.

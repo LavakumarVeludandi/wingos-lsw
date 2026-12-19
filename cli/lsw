@@ -1915,8 +1915,9 @@ def progress_of(log):
     return "Starting", None
 
 
-def install_progress(name):
-    """(done, step, percent). The worker does the work; this only looks, and starts it again when it was cut short."""
+def install_progress(name, go_on=True):
+    """(done, step, percent). The worker does the work; this looks, and starts it again when it was cut short
+    (not with go_on=False: looking at a list of machines must not start one)."""
     name, m = machine(load(), name)
     if not m.get("installing"):
         return True, "Ready", 100
@@ -1929,6 +1930,8 @@ def install_progress(name):
     lock = worker_lock(name)
     if lock is not None:
         lock.close()
+        if not go_on:
+            raise Failure("The installation was interrupted.")
         start_worker(name)
     if m["kind"] != "libvirt" and status["step"] in ("Starting", "Installing Windows"):
         r = subprocess.run([m["kind"], "logs", m["container"]], text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -2207,9 +2210,15 @@ def cmd_finish_install(a):
         if m["kind"] == "libvirt":
             if runtime_state(m)[0] == "unknown":
                 make_vm(name, m)
-            if runtime_state(m)[0] == "stopped":
+            state = runtime_state(m)[0]
+            # "Press any key to boot from CD": asked only while the disk is empty. Cut short
+            # before that, the machine waits there for good: it is started again.
+            untouched = (VMS / name / "disk.qcow2").stat().st_blocks * 512 < 64 * 2**20
+            if state == "stopped":
                 start_machine(m)
-                # "Press any key to boot from CD": asked only while the disk is empty.
+            elif state == "running" and untouched:
+                run_or_fail(["virsh", "-c", VM_URI, "reset", m["domain"]], "go on with the installation")
+            if untouched:
                 for _ in range(20):
                     subprocess.run(["virsh", "-c", VM_URI, "send-key", m["domain"], "KEY_ENTER"], capture_output=True)
                     time.sleep(1)

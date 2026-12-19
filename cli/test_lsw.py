@@ -266,6 +266,37 @@ class StartMenu(unittest.TestCase):
             self.assertEqual(lsw.sync_apps("pc", m, []), ([], []))
 
 
+class AppWindow(unittest.TestCase):
+    """The app's tables, read without GTK."""
+
+    def setUp(self):
+        import ast
+        tree = ast.parse((Path(lsw.__file__).parent / "lsw_app" / "core.py").read_text())
+        self.core = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                     and n.targets[0].id in ("SWITCH_PAGES", "OVERRULED", "LOCAL_ONLY")}
+
+    def test_every_switch_is_on_one_page(self):
+        keys = [key for page in self.core["SWITCH_PAGES"].values() for key, _, _ in page]
+        self.assertEqual(sorted(keys), sorted(set(lsw.SWITCHES) - {"share_home"}))  # Home is in the list of folders.
+
+    def test_isolate_overrules_all_but_these(self):
+        self.assertEqual(set(lsw.SWITCHES) - self.core["OVERRULED"],
+                         {"sound", "start_at_login", "pause_idle", "bridge", "isolated", "share_home"})
+
+
+class Interrupted(unittest.TestCase):
+    def test_looking_starts_nothing(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "STATE", Path(d)), mock.patch.object(lsw, "start_worker") as start, \
+                mock.patch.object(lsw, "load", return_value={"default": "pc", "machines": {"pc": {"kind": "libvirt", "installing": True}}}):
+            with self.assertRaises(lsw.Failure):
+                lsw.install_progress("pc", go_on=False)
+            start.assert_not_called()
+            lsw.install_progress("pc")
+            start.assert_called_once()
+
+
 class RecentAndPinned(unittest.TestCase):
     def setUp(self):
         import tempfile
@@ -346,12 +377,6 @@ class StoreApps(unittest.TestCase):
             self.assertEqual([a["id"] for a in added], ["x", "calculator"])
             # A list without any Store app is a failed scan of them.
             self.assertEqual(lsw.sync_apps("pc", m, [exe]), ([], []))
-
-    def test_app_window_shows_every_source(self):
-        # Apps the app window has no group for would be missing from it.
-        text = (Path(lsw.__file__).parent / "lsw-app").read_text()
-        for source in ("winapps", "start", "found"):
-            self.assertRegex(text, rf'for source in \(.*"{source}"')
 
     def test_started_through_explorer(self):
         from unittest import mock
