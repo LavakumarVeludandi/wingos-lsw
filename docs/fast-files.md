@@ -36,3 +36,6 @@ of Windows, 30 MB/s in. Measured on a Podman Windows, 1 GB each, memory to memor
 - 256 MB as Files copies it, encrypted: 84-85 MB/s in, 90-96 out.
 - When Windows can't reach the lane, the same copy goes through the Remote
   Desktop connection, encrypted too: 28 in, 3 out. Tested by breaking the lane.
+- Docker, on its default bridge, encrypted, 256 MB as Files copies it: 48-75 MB/s
+  in, 51-125 out. 300 files of 10 KB: 4.8 s in, 1.4 s out. Not tried yet: a
+  container on a network of its own (compose).
