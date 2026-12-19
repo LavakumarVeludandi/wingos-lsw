@@ -1908,8 +1908,12 @@ def compose_file(name, m):
 #     WINDOWS_PASSWORD='choose one' docker compose up -d
 #
 # Windows is downloaded from Microsoft and installs itself, in about 20 minutes.
-# Its password is readable in the container as long as it is set: afterwards,
-# start it again without WINDOWS_PASSWORD. The disk is a volume and stays.
+# Without a password nothing starts. It is readable in the container as long as
+# it is set, so once Windows is installed, start it again with an empty one:
+#
+#     WINDOWS_PASSWORD= docker compose up -d
+#
+# Windows keeps its password, and the disk is a volume and stays.
 # Only this computer can connect (127.0.0.1). To use it from others, put a VPN
 # or an SSH tunnel before it rather than opening the port.
 services:
@@ -1919,7 +1923,7 @@ services:
       context: .
       dockerfile: Containerfile
     environment:
-{env}      PASSWORD: "${{WINDOWS_PASSWORD:-}}"
+{env}      PASSWORD: "${{WINDOWS_PASSWORD?choose the password Windows gets}}"
       PASS: {q(secrets.token_urlsafe(24))}
 {lists}    volumes:
       - storage:/storage

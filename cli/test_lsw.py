@@ -498,7 +498,7 @@ class Image(unittest.TestCase):
                 self.assertIn(f'      {key}: "{value}"\n', text)
             elif word in ("--device", "--cap-add", "-p"):
                 self.assertIn(f'      - "{cmd[i + 1]}"\n', text)
-        self.assertIn('PASSWORD: "${WINDOWS_PASSWORD:-}"', text)  # Asked for, never written.
+        self.assertIn('PASSWORD: "${WINDOWS_PASSWORD?', text)  # Asked for, never written; unset, nothing starts.
 
     def test_compose_never_over_files(self):
         from unittest import mock
