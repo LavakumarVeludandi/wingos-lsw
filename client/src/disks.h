@@ -30,6 +30,7 @@ private:
         QTcpSocket *socket = nullptr;
         qint64 unacked = 0;  // Sent to Windows, not yet taken there.
     };
+    bool listen();
     void accept(QTcpServer *server);
     void pump(quint32 id);
     void drop(quint32 id, bool tell);

@@ -6,7 +6,9 @@
 #include <QFile>
 #include <QProcess>
 #include <QTcpSocket>
+#include <QtEndian>
 
+#include <cstring>
 #include <unistd.h>
 
 namespace
@@ -15,22 +17,43 @@ constexpr qint64 window = 1024 * 1024;  // Bytes on their way at most, each way.
 constexpr qint64 piece = 60000;
 constexpr qsizetype maxTunnels = 16;
 
-// Whether the program at the other end of a connection from this computer is this account's.
+// An address and port as /proc/net/tcp and tcp6 write them: the address as
+// 32-bit words in this machine's byte order, all in capital hex.
+QByteArray procAddress(const QHostAddress &address, quint16 port)
+{
+    quint32 words[4];
+    int count = 4;
+    if (address.protocol() == QAbstractSocket::IPv4Protocol) {
+        words[0] = qToBigEndian(address.toIPv4Address());
+        count = 1;
+    } else {
+        const Q_IPV6ADDR v6 = address.toIPv6Address();
+        std::memcpy(words, &v6, sizeof(words));
+    }
+    QByteArray out;
+    for (int i = 0; i < count; ++i) {
+        out += QByteArray::number(words[i], 16).rightJustified(8, '0');
+    }
+    return (out + ':' + QByteArray::number(port, 16).rightJustified(4, '0')).toUpper();
+}
+
+// Whether the program at the other end of a connection from this computer is
+// this account's. Both addresses count: another account can use the same
+// port number on another loopback address.
 bool mine(const QTcpSocket *socket)
 {
-    for (const char *table : {"/proc/net/tcp", "/proc/net/tcp6"}) {
-        QFile file(QString::fromLatin1(table));
-        if (!file.open(QIODevice::ReadOnly)) {
-            continue;
-        }
-        const QList<QByteArray> lines = file.readAll().split('\n');
-        for (const QByteArray &line : lines) {
-            // sl local:port remote:port st tx:rx tr:when retrnsmt uid …, ports in hex.
-            const QList<QByteArray> f = line.simplified().split(' ');
-            if (f.size() > 7 && f[1].mid(f[1].lastIndexOf(':') + 1).toUInt(nullptr, 16) == socket->peerPort()
-                && f[2].mid(f[2].lastIndexOf(':') + 1).toUInt(nullptr, 16) == socket->localPort()) {
-                return f[7].toUInt() == getuid();
-            }
+    QFile file(socket->peerAddress().protocol() == QAbstractSocket::IPv4Protocol ? QStringLiteral("/proc/net/tcp") : QStringLiteral("/proc/net/tcp6"));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray there = procAddress(socket->peerAddress(), socket->peerPort());
+    const QByteArray here = procAddress(socket->localAddress(), socket->localPort());
+    const QList<QByteArray> lines = file.readAll().split('\n');
+    for (const QByteArray &line : lines) {
+        // sl local:port remote:port st tx:rx tr:when retrnsmt uid …
+        const QList<QByteArray> f = line.simplified().split(' ');
+        if (f.size() > 7 && f[1] == there && f[2] == here) {
+            return f[7].toUInt() == getuid();
         }
     }
     return false;
@@ -63,12 +86,9 @@ void Disks::message(quint8 type, const QByteArray &payload)
         if (payload.isEmpty() || payload.size() > 26) {
             return;
         }
-        if (!m_server4.isListening()) {
-            if (!m_server4.listen(QHostAddress::LocalHost)) {
-                qWarning("lsw-client: Windows' disks: no port: %s", qPrintable(m_server4.errorString()));
-                return;
-            }
-            (void)m_server6.listen(QHostAddress::LocalHostIPv6, m_server4.serverPort());
+        if (!m_server4.isListening() && !listen()) {
+            qWarning("lsw-client: Windows' disks: no port for them: %s", qPrintable(m_server4.errorString()));
+            return;
         }
         m_mounted = true;
         run({QStringLiteral("mount-disks"), m_machine, QString::number(m_server4.serverPort()), QString::fromLatin1(payload)}, false);
@@ -91,6 +111,21 @@ void Disks::message(quint8 type, const QByteArray &payload)
     } else if (type == bridgeproto::TunnelClose) {
         drop(id, false);
     }
+}
+
+// The same port on both loopback addresses: were one left to another
+// account's program, Files could end up signing in there.
+bool Disks::listen()
+{
+    for (int i = 0; i < 20 && m_server4.listen(QHostAddress::LocalHost); ++i) {
+        if (m_server6.listen(QHostAddress::LocalHostIPv6, m_server4.serverPort())
+            || m_server6.serverError() == QAbstractSocket::SocketAddressNotAvailableError
+            || m_server6.serverError() == QAbstractSocket::UnsupportedSocketOperationError) {  // No IPv6 here: nobody can have it.
+            return true;
+        }
+        m_server4.close();
+    }
+    return false;
 }
 
 void Disks::accept(QTcpServer *server)
