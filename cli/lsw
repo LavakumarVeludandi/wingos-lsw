@@ -42,7 +42,7 @@ ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
 AUTOSTART = CONFIG_HOME / "autostart" / "org.wingos.lsw.autostart.desktop"
 APP_FOLDER = "lsw-windows"
-SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps", "camera")
+SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps", "camera", "disks")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 # Pause when idle: the client disconnects after this long with no window on
@@ -401,6 +401,76 @@ def cmd_find_apps(a):
     print(f"{name}: {find_apps(name, m)} apps.")
 
 
+def disk_mounts(name):
+    """Windows' disks of this machine that Files shows: (mount, port)."""
+    from gi.repository import Gio
+    out = []
+    for mount in Gio.VolumeMonitor.get().get_mounts():
+        found = re.match(rf"smb://(?:[^/@]*@)?{re.escape(name)}\.localhost:(\d+)/", mount.get_root().get_uri() or "", re.IGNORECASE)
+        if found:
+            out.append((mount, int(found[1])))
+    return out
+
+
+def gio_wait(start, seconds=60):
+    """Runs one of Gio's asynchronous calls to its end: start(callback). Returns its error, or None."""
+    from gi.repository import GLib
+    loop, result = GLib.MainLoop(), ["Files did not answer"]
+
+    def done(source, res, finish):
+        try:
+            getattr(source, finish)(res)
+            result[0] = None
+        except GLib.Error as e:
+            result[0] = e.message
+        loop.quit()
+    start(done)
+    GLib.timeout_add_seconds(seconds, loop.quit)
+    loop.run()
+    return result[0]
+
+
+def unmount_disks(name, keep_port=None):
+    from gi.repository import Gio
+    for mount, port in disk_mounts(name):
+        if port != keep_port:
+            gio_wait(lambda done, mount=mount: mount.unmount_with_operation(Gio.MountUnmountFlags.FORCE, None, None, done, "unmount_with_operation_finish"), 15)
+
+
+def cmd_unmount_disks(a):
+    unmount_disks(a.machine)
+
+
+def cmd_mount_disks(a):
+    """Windows' disks in Files, through the port lsw-client holds open for them."""
+    from gi.repository import Gio
+    name, m = machine(load(), a.machine)
+    if setting(m, "isolated") or not setting(m, "disks"):
+        return
+    unmount_disks(name, keep_port=a.port)
+    password = lookup_password(name)
+    for letter in a.letters:
+        if not re.fullmatch(r"[A-Z]", letter):
+            continue
+        asked = []
+
+        def answer(op, *_):
+            if asked:  # Refused once: asking again could lock the account.
+                op.reply(Gio.MountOperationResult.ABORTED)
+                return
+            asked.append(True)
+            op.set_username(m["user"])
+            op.set_domain(m.get("domain") if m.get("domain") and m["kind"] == "remote" else "WORKGROUP")
+            op.set_password(password)
+            op.set_password_save(Gio.PasswordSave.NEVER)
+            op.reply(Gio.MountOperationResult.HANDLED)
+        op = Gio.MountOperation()
+        op.connect("ask-password", answer)
+        disk = Gio.File.new_for_uri(f"smb://{name}.localhost:{a.port}/{letter}$/")
+        error = gio_wait(lambda done: disk.mount_enclosing_volume(Gio.MountMountFlags.NONE, op, None, done, "mount_enclosing_volume_finish"))
+        print(f"lsw: Windows' disk {letter}: {error or 'in Files'}", file=sys.stderr)
+
+
 def make_ready(name, m):
     """Starts or wakes the machine, and waits until Windows answers."""
     if m.get("installing"):
@@ -419,7 +489,7 @@ def make_ready(name, m):
 def connection_lines(m):
     """The client's FreeRDP options for a machine, without the password."""
     lines = [f"/v:{m['host']}:{m['port']}", f"/u:{m['user']}"]
-    if m.get("domain"):
+    if m.get("domain") and m["kind"] != "libvirt":  # There it is the virtual machine's name.
         lines.append(f"/d:{m['domain']}")
     return lines + ["/cert:tofu", "/sec:nla", "/auth-pkg-list:!kerberos", "/log-level:WARN"] + device_args(m)
 
@@ -611,7 +681,7 @@ def setting(m, key):
     # remote PC gets them only when asked.
     return {"sound": True, "printers": m.get("kind") != "remote", "bridge": m.get("kind") != "remote",
             "links_in_linux": m.get("kind") != "remote", "follow_theme": m.get("kind") != "remote",
-            "linux_apps": m.get("kind") != "remote"}.get(key, False)
+            "linux_apps": m.get("kind") != "remote", "disks": m.get("kind") != "remote"}.get(key, False)
 
 
 def shared_folders(m):
@@ -904,6 +974,8 @@ def bridge_setup(name, m):
     if setting(m, "linux_apps"):
         (folder / "linux-apps").mkdir(mode=0o700)
         apps = ["--linux-apps-dir", str(folder / "linux-apps")]
+    if setting(m, "disks"):
+        apps.append("--disks")
     # Dropped files from read-only folders go through the read-only view.
     views = []
     for f in m.get("folders", []):
@@ -1533,6 +1605,9 @@ powercfg /hibernate off
 powercfg /change standby-timeout-ac 0
 powercfg /change monitor-timeout-ac 0
 net accounts /maxpwage:unlimited
+rem Its disks in Linux's Files: the administrator may open C$. Nothing but
+rem lsw's own tunnel reaches this Windows' file sharing.
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f
 call "%~dp0windows-setup.bat" /quiet
 shutdown /l
 """
@@ -2380,6 +2455,14 @@ def main(argv=None):
     s = sub.add_parser("sync-apps")  # lsw-client, with the helper's list on stdin
     s.add_argument("machine")
     s.set_defaults(func=cmd_sync_apps)
+    s = sub.add_parser("mount-disks")  # lsw-client, once the helper answers
+    s.add_argument("machine")
+    s.add_argument("port", type=int)
+    s.add_argument("letters")
+    s.set_defaults(func=cmd_mount_disks)
+    s = sub.add_parser("unmount-disks")  # lsw-client, as it ends
+    s.add_argument("machine")
+    s.set_defaults(func=cmd_unmount_disks)
     s = sub.add_parser("find-apps", help="list the apps in a machine's Windows again")
     s.add_argument("machine", nargs="?")
     s.set_defaults(func=cmd_find_apps)

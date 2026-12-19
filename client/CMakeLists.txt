@@ -44,6 +44,7 @@ qt_add_executable(lsw-client
     src/selftest.cpp src/selftest.h
     src/wayland.cpp src/wayland.h
     src/screens.cpp src/screens.h
+    src/disks.cpp src/disks.h
     ${PROTOCOL_SOURCES}
 )
 target_include_directories(lsw-client PRIVATE ${CMAKE_CURRENT_BINARY_DIR})

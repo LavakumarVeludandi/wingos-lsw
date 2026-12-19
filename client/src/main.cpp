@@ -14,6 +14,7 @@
 // Settings' "Open Windows desktop"; the arguments arrive the same way.
 
 #include "client.h"
+#include "disks.h"
 #include "clipboard.h"
 #include "desktopwindow.h"
 #include "rail.h"
@@ -114,6 +115,8 @@ struct Options {
     bool prepareSession = false;
     // Waits for the helper's app list, has lsw save it, and disconnects.
     bool listApps = false;
+    // Windows' disks in Files (disks.h).
+    bool disks = false;
     // The whole desktop in one window (desktopwindow.h).
     bool desktop = false;
     QList<QByteArray> freerdp;
@@ -154,6 +157,8 @@ Options parse(int argc, char **argv)
             o.prepareSession = true;
         } else if (a == "--list-apps") {
             o.listApps = true;
+        } else if (a == "--disks") {
+            o.disks = true;
         } else if (a == "--desktop") {
             o.desktop = true;
         } else if (a.startsWith("--")) {
@@ -391,8 +396,16 @@ int main(int argc, char **argv)
     QTimer bridgeWait;
     bridgeWait.setSingleShot(true);
     bool bridgeAsked = false;
+    // Windows starts nothing before its windows are in: an old helper can
+    // say hello sooner, and its upgrade waits until then.
+    bool canStart = false;
+    bool bridgeWanted = false;
     auto installBridge = [&] {
         if (bridgeAsked || options.bridgeSetup.isEmpty()) {
+            return;
+        }
+        if (!canStart) {
+            bridgeWanted = true;
             return;
         }
         bridgeAsked = true;
@@ -402,12 +415,21 @@ int main(int argc, char **argv)
     };
     QObject::connect(&bridgeWait, &QTimer::timeout, &app, installBridge);
     QObject::connect(&client, &Client::desktopSynced, &app, [&] {
+        canStart = true;
+        if (bridgeWanted) {
+            bridgeWanted = false;
+            installBridge();
+        }
         if (!options.bridgeSetup.isEmpty() && !bridgeAsked) {
             bridgeWait.start(options.bridgeSetup == QLatin1String("remove") ? 0 : 8000);
         }
     });
     QObject::connect(&client, &Client::connectionBack, &app, [&] { bridgeAsked = false; });
     int helperRunning = 0;
+    std::optional<Disks> disks;
+    if (options.disks && !options.listApps && !options.isolated && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
+        disks.emplace(&client, options.lsw, options.machine);
+    }
     int listed = -1;  // --list-apps: how saving the list went.
     struct {
         QPointer<RailWindow> window;
@@ -494,6 +516,9 @@ int main(int argc, char **argv)
                 if (version >= 15 && (options.links == "on" || options.links == "off")) {
                     client.bridge().send(bridgeproto::Links, options.links.toUtf8());
                 }
+                if (version >= 31 && disks) {
+                    disks->ask();
+                }
                 if (version >= 13 && !options.sameFolders.isEmpty()) {
                     client.bridge().send(bridgeproto::Folders, options.sameFolders.toUtf8());
                 }
@@ -563,6 +588,8 @@ int main(int argc, char **argv)
                 w->alert(0);  // GNOME: "… is ready".
                 rail.noticeActivation(bridgeproto::u32At(payload, 0), true);
             }
+        } else if (disks && type >= bridgeproto::Disks && type <= bridgeproto::TunnelClose) {
+            disks->message(type, payload);
         } else if (type == bridgeproto::FoldersDone) {
             qInfo("lsw-client: lsw-bridge: %s", payload.left(500).constData());
         } else if (type == bridgeproto::DragCopied && payload.size() == 5) {
@@ -672,7 +699,7 @@ int main(int argc, char **argv)
                 RailWindow *w = rail.window(id);
                 return w && w->isVisible();
             });
-            if (shown || !client.running()) {
+            if (shown || !client.running() || (disks && disks->busy())) {
                 lastSeen.restart();
             } else if (lastSeen.elapsed() >= limit) {
                 qInfo("lsw-client: no window for %lld minutes; disconnecting", limit / 60000);

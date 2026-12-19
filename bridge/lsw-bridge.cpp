@@ -5,6 +5,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <winsock2.h>
 #include <windows.h>
 #include <appmodel.h>
 #include <knownfolders.h>
@@ -20,6 +21,8 @@
 #include <cstring>
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <deque>
 #include <vector>
 #include <string>
 
@@ -28,14 +31,15 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "30";
+constexpr char version[] = "31";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
-                   Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20 };
+                   Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
+                   Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -100,10 +104,16 @@ bool sendFrame(HANDLE channel, uint8_t type, const std::string &payload)
     }
     out.push_back(char(type));
     out += payload;
+    static const HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);  // Writes are one at a time (channelLock).
     size_t at = 0;
     while (at < out.size()) {
-        ULONG written = 0;
-        if (!WTSVirtualChannelWrite(channel, const_cast<char *>(out.data() + at), ULONG(out.size() - at), &written) || written == 0) {
+        DWORD written = 0;
+        OVERLAPPED io{};
+        io.hEvent = done;
+        if (!WriteFile(channel, out.data() + at, DWORD(std::min<size_t>(out.size() - at, 64 * 1024)), nullptr, &io) && GetLastError() != ERROR_IO_PENDING) {
+            return false;
+        }
+        if (!GetOverlappedResult(channel, &io, &written, TRUE) || written == 0) {
             return false;
         }
         at += written;
@@ -126,6 +136,9 @@ void sendLinksToLinux(bool on);
 void forceQuit(uint32_t pid, const std::string &storeApp);
 DWORD WINAPI linuxAppsThread(void *arg);
 void setTheme(bool dark);
+void sendDisks();
+void tunnel(uint8_t type, const std::string &payload);
+void closeTunnels();
 // The drag-out thread and what it is told (see "drags out").
 DWORD dragOutThread = 0;
 constexpr UINT probeMessage = WM_APP + 2;
@@ -137,8 +150,7 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
         CloseHandle(CreateThread(nullptr, 0, dropThread, new std::string(payload), 0, nullptr));
         return;
     }
-    // The list itself is in \\tsclient\lsw-setup\linux-apps: a long
-    // message from Linux stalls the channel.
+    // The list itself is in \\tsclient\lsw-setup\linux-apps.
     if (type == LinuxApps && payload == "ready") {
         CloseHandle(CreateThread(nullptr, 0, linuxAppsThread, nullptr, 0, nullptr));
         return;
@@ -151,6 +163,14 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     }
     if (type == Theme && (payload == "dark" || payload == "light")) {
         setTheme(payload == "dark");
+        return;
+    }
+    if (type == Disks) {
+        sendDisks();
+        return;
+    }
+    if (type >= TunnelOpen && type <= TunnelClose && payload.size() >= 4) {
+        tunnel(type, payload);
         return;
     }
     if (type == Links && (payload == "on" || payload == "off")) {
@@ -338,6 +358,25 @@ LRESULT CALLBACK listen(HWND window, UINT message, WPARAM w, LPARAM l)
 
 void serve(HANDLE channel);
 
+// The channel as a file, to read and write at the same time:
+// WTSVirtualChannelRead loses what it was about to receive when another
+// thread writes meanwhile.
+HANDLE channelFile(HANDLE channel)
+{
+    void *data = nullptr;
+    DWORD size = 0;
+    HANDLE file = nullptr;
+    if (WTSVirtualChannelQuery(channel, WTSVirtualFileHandle, &data, &size) && data && size >= sizeof(HANDLE)) {
+        if (!DuplicateHandle(GetCurrentProcess(), *static_cast<HANDLE *>(data), GetCurrentProcess(), &file, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+            file = nullptr;
+        }
+    }
+    if (data) {
+        WTSFreeMemory(data);
+    }
+    return file;
+}
+
 DWORD WINAPI channelThread(void *)
 {
     for (;;) {
@@ -352,10 +391,19 @@ DWORD WINAPI channelThread(void *)
             Sleep(3000);
             continue;
         }
-        say("connected");
-        serve(channel);
+        HANDLE file = channelFile(channel);
+        if (file) {
+            say("connected");
+            serve(file);
+            closeTunnels();
+        } else {
+            say("the channel can't be read, error ", std::to_string(GetLastError()).c_str());
+        }
         EnterCriticalSection(&channelLock);
         current = nullptr;
+        if (file) {
+            CloseHandle(file);
+        }
         WTSVirtualChannelClose(channel);
         LeaveCriticalSection(&channelLock);
         say("connection ended");
@@ -377,13 +425,13 @@ void serve(HANDLE channel)
     SetEvent(connectedEvent);
     std::string buffer;
     std::string chunk(64 * 1024, '\0');
+    static const HANDLE arrived = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     for (;;) {
-        ULONG got = 0;
-        if (!WTSVirtualChannelRead(channel, INFINITE, chunk.data(), ULONG(chunk.size()), &got)) {
-            // A write from the clipboard's thread cuts a waiting read short.
-            if (GetLastError() == ERROR_IO_INCOMPLETE) {
-                continue;
-            }
+        DWORD got = 0;
+        OVERLAPPED io{};
+        io.hEvent = arrived;
+        if ((!ReadFile(channel, chunk.data(), DWORD(chunk.size()), nullptr, &io) && GetLastError() != ERROR_IO_PENDING)
+            || !GetOverlappedResult(channel, &io, &got, TRUE)) {
             say("read ended, error ", std::to_string(GetLastError()).c_str());
             return;  // The connection ended.
         }
@@ -403,6 +451,227 @@ void serve(HANDLE channel)
             at += 4 + n;
         }
         buffer.erase(0, at);
+    }
+}
+
+// ---------------------------------------------------------------- disks
+
+// Windows' disks for Linux: its own file sharing, reached from here and
+// carried to lsw-client. Only that: the address is fixed.
+
+struct Tunnel {
+    uint32_t id = 0;
+    SOCKET socket = INVALID_SOCKET;
+    CRITICAL_SECTION lock;
+    CONDITION_VARIABLE wake;
+    std::deque<std::string> out;  // From Linux, for Windows.
+    size_t waiting = 0;           // Bytes in out.
+    uint32_t unacked = 0;         // Sent to Linux, not yet taken there.
+    bool closed = false;
+
+    Tunnel()
+    {
+        InitializeCriticalSection(&lock);
+        InitializeConditionVariable(&wake);
+    }
+    ~Tunnel()
+    {
+        if (socket != INVALID_SOCKET) {
+            closesocket(socket);
+        }
+        DeleteCriticalSection(&lock);
+    }
+};
+using TunnelRef = std::shared_ptr<Tunnel>;
+constexpr uint32_t tunnelWindow = 1024 * 1024;
+CRITICAL_SECTION tunnelsLock;
+std::map<uint32_t, TunnelRef> tunnels;
+
+void number32(std::string &out, uint32_t n)
+{
+    for (int i = 0; i < 4; ++i) {
+        out.push_back(char((n >> (8 * i)) & 0xff));
+    }
+}
+
+uint32_t numberAt(const std::string &in, size_t at)
+{
+    uint32_t n = 0;
+    for (int i = 0; i < 4; ++i) {
+        n |= uint32_t((unsigned char)in[at + size_t(i)]) << (8 * i);
+    }
+    return n;
+}
+
+void sendDisks()
+{
+    std::string letters;
+    const DWORD drives = GetLogicalDrives();
+    for (int i = 0; i < 26; ++i) {
+        const wchar_t root[] = {wchar_t(L'A' + i), L':', L'\\', 0};
+        const UINT type = drives & (1u << i) ? GetDriveTypeW(root) : DRIVE_NO_ROOT_DIR;
+        if ((type == DRIVE_FIXED || type == DRIVE_REMOVABLE) && GetDiskFreeSpaceExW(root, nullptr, nullptr, nullptr)) {
+            letters.push_back(char('A' + i));
+        }
+    }
+    say(sendNow(Disks, letters) ? "disks: " : "disks, not sent: ", letters.c_str());
+}
+
+void endTunnel(const TunnelRef &t, bool tell)
+{
+    EnterCriticalSection(&tunnelsLock);
+    tunnels.erase(t->id);
+    LeaveCriticalSection(&tunnelsLock);
+    EnterCriticalSection(&t->lock);
+    const bool first = !t->closed;
+    t->closed = true;
+    if (t->socket != INVALID_SOCKET) {
+        shutdown(t->socket, SD_BOTH);
+    }
+    LeaveCriticalSection(&t->lock);
+    WakeAllConditionVariable(&t->wake);
+    if (first && tell) {
+        std::string id;
+        number32(id, t->id);
+        sendNow(TunnelClose, id);
+    }
+}
+
+// Windows' answers to Linux.
+DWORD WINAPI tunnelReadThread(void *arg)
+{
+    const TunnelRef t = *static_cast<TunnelRef *>(arg);
+    delete static_cast<TunnelRef *>(arg);
+    std::string buffer(32 * 1024, '\0');
+    for (;;) {
+        EnterCriticalSection(&t->lock);
+        while (!t->closed && t->unacked >= tunnelWindow) {
+            SleepConditionVariableCS(&t->wake, &t->lock, INFINITE);
+        }
+        const bool closed = t->closed;
+        LeaveCriticalSection(&t->lock);
+        const int n = closed ? 0 : recv(t->socket, buffer.data(), int(buffer.size()), 0);
+        if (n <= 0) {
+            break;
+        }
+        EnterCriticalSection(&t->lock);
+        t->unacked += uint32_t(n);
+        LeaveCriticalSection(&t->lock);
+        std::string message;
+        number32(message, t->id);
+        message.append(buffer, 0, size_t(n));
+        if (!sendNow(TunnelData, message)) {
+            break;
+        }
+    }
+    endTunnel(t, true);
+    return 0;
+}
+
+// Connects, then passes Linux's requests on.
+DWORD WINAPI tunnelWriteThread(void *arg)
+{
+    const TunnelRef t = *static_cast<TunnelRef *>(arg);
+    delete static_cast<TunnelRef *>(arg);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(445);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(t->socket, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) {
+        say("disks: Windows' file sharing doesn't answer, error ", std::to_string(WSAGetLastError()).c_str());
+        endTunnel(t, true);
+        return 0;
+    }
+    const BOOL now = TRUE;
+    setsockopt(t->socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&now), sizeof(now));
+    CloseHandle(CreateThread(nullptr, 0, tunnelReadThread, new TunnelRef(t), 0, nullptr));
+    for (;;) {
+        std::string bytes;
+        EnterCriticalSection(&t->lock);
+        while (!t->closed && t->out.empty()) {
+            SleepConditionVariableCS(&t->wake, &t->lock, INFINITE);
+        }
+        const bool closed = t->closed;
+        if (!closed) {
+            // All that waits, in one go.
+            for (const std::string &s : t->out) {
+                bytes += s;
+            }
+            t->out.clear();
+            t->waiting = 0;
+        }
+        LeaveCriticalSection(&t->lock);
+        if (closed) {
+            return 0;
+        }
+        for (size_t at = 0; at < bytes.size();) {
+            const int n = send(t->socket, bytes.data() + at, int(bytes.size() - at), 0);
+            if (n <= 0) {
+                endTunnel(t, true);
+                return 0;
+            }
+            at += size_t(n);
+        }
+        std::string ack;
+        number32(ack, t->id);
+        number32(ack, uint32_t(bytes.size()));
+        sendNow(TunnelAck, ack);
+    }
+}
+
+void tunnel(uint8_t type, const std::string &payload)
+{
+    const uint32_t id = numberAt(payload, 0);
+    EnterCriticalSection(&tunnelsLock);
+    const auto it = tunnels.find(id);
+    TunnelRef t = it == tunnels.end() ? nullptr : it->second;
+    const size_t open = tunnels.size();
+    LeaveCriticalSection(&tunnelsLock);
+    if (type == TunnelOpen) {
+        if (t || open >= 32) {
+            return;
+        }
+        t = std::make_shared<Tunnel>();
+        t->id = id;
+        t->socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        EnterCriticalSection(&tunnelsLock);
+        tunnels[id] = t;
+        LeaveCriticalSection(&tunnelsLock);
+        CloseHandle(CreateThread(nullptr, 0, tunnelWriteThread, new TunnelRef(t), 0, nullptr));
+        return;
+    }
+    if (!t) {
+        return;
+    }
+    if (type == TunnelClose) {
+        endTunnel(t, false);
+        return;
+    }
+    bool tooMuch = false;
+    EnterCriticalSection(&t->lock);
+    if (type == TunnelData) {
+        t->waiting += payload.size() - 4;
+        tooMuch = t->waiting > 4 * tunnelWindow;  // lsw-client never sends that far ahead.
+        if (!tooMuch) {
+            t->out.push_back(payload.substr(4));
+        }
+    } else if (type == TunnelAck && payload.size() == 8) {
+        t->unacked -= std::min(t->unacked, numberAt(payload, 4));
+    }
+    LeaveCriticalSection(&t->lock);
+    WakeAllConditionVariable(&t->wake);
+    if (tooMuch) {
+        endTunnel(t, true);
+    }
+}
+
+void closeTunnels()
+{
+    EnterCriticalSection(&tunnelsLock);
+    const std::map<uint32_t, TunnelRef> all = tunnels;
+    LeaveCriticalSection(&tunnelsLock);
+    for (const auto &[id, t] : all) {
+        endTunnel(t, false);
     }
 }
 
@@ -2012,6 +2281,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     say("started, version ", version);
     InitializeCriticalSection(&channelLock);
     InitializeCriticalSection(&pendingLock);
+    InitializeCriticalSection(&tunnelsLock);
+    WSADATA sockets;
+    WSAStartup(MAKEWORD(2, 2), &sockets);
     htmlFormat = RegisterClipboardFormatW(L"HTML Format");
     WNDCLASSW kind{};
     kind.lpfnWndProc = listen;

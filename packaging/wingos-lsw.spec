@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        24%{?dist}
+Release:        25%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -37,6 +37,7 @@ Recommends:     fuse-overlayfs
 Requires:       libsecret
 # Running Windows here: a container, or a virtual machine.
 Recommends:     podman
+Recommends:     gvfs-smb
 Suggests:       libvirt-daemon-driver-qemu
 Suggests:       libvirt-client
 Suggests:       swtpm
@@ -77,6 +78,10 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-25
+- Windows' disks in Files, through the connection itself
+- The helper no longer loses messages from Linux that arrive while it sends, and is always brought up to date
+
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-24
 - A new Windows has its apps listed as soon as it is installed; "Find Apps in Windows" lists them for any machine
 - The app window shows every app of the Start menu, not only those from WinApps

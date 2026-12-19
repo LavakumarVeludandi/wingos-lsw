@@ -266,6 +266,22 @@ class StartMenu(unittest.TestCase):
             self.assertEqual(lsw.sync_apps("pc", m, []), ([], []))
 
 
+class Disks(unittest.TestCase):
+    def test_switch(self):
+        self.assertTrue(lsw.setting({"kind": "podman"}, "disks"))
+        self.assertFalse(lsw.setting({"kind": "remote"}, "disks"))
+
+    def test_not_mounted_when_isolated_or_off(self):
+        from unittest import mock
+        for m in ({"kind": "podman", "isolated": True}, {"kind": "podman", "disks": False}):
+            with mock.patch.object(lsw, "load"), mock.patch.object(lsw, "machine", return_value=("pc", m)), \
+                    mock.patch.object(lsw, "unmount_disks") as touched, mock.patch.object(lsw, "lookup_password") as password, \
+                    mock.patch.dict("sys.modules", {"gi": mock.MagicMock(), "gi.repository": mock.MagicMock()}):
+                lsw.cmd_mount_disks(mock.Mock(machine="pc", port=1, letters="C"))
+                touched.assert_not_called()
+                password.assert_not_called()
+
+
 class StoreApps(unittest.TestCase):
     CALC = "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
 
