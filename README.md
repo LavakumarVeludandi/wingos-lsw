@@ -24,7 +24,11 @@ It is part of WingOS and also works on its own on any Wayland desktop.
   menu there to open apps or disconnect
 - Per machine: sound, microphone, printers and which folders Windows sees;
   pausing Windows when it isn't used
-- Several saved machines; a GTK app (Windows Apps) to manage them and their apps
+- Windows Apps, a GTK app: recently used and pinned apps, a search over every
+  machine, and pages for each one, as in Windows' Settings: what it is, what it
+  uses, what it shares, and what needs attention
+- Windows installed by itself, in a container or a virtual machine
+- Windows' disks in Files, and Store apps next to the others
 
 What is missing, and what Parallels does that lsw doesn't yet:
 [docs/parallels-parity.md](docs/parallels-parity.md). Desktop support:
@@ -36,7 +40,7 @@ What is missing, and what Parallels does that lsw doesn't yet:
 |---|---|
 | `client/` | `lsw-client`, the RDP client (C++, Qt 6, FreeRDP 3) |
 | `cli/lsw` | The `lsw` command: machines, apps, starting and connecting (Python, standard library only) |
-| `cli/lsw-app` | Windows Apps, the GTK 4 / libadwaita app |
+| `cli/lsw-app`, `cli/lsw_app/` | Windows Apps, the GTK 4 / libadwaita app |
 
 ## Installing
 
@@ -83,6 +87,8 @@ Windows needs a licence of your own; enter it in Windows' Settings.
 ```sh
 lsw install                  # download and set up Windows here, all by itself
 lsw install work --using libvirt   # or podman, docker; --memory, --cpus, --disk
+lsw limits work --memory 8 --cpus 4   # how much it may use, from its next start
+lsw find-apps work           # list its apps again
 lsw delete work              # delete a Windows lsw installed, files and all
 lsw setup-script > windows-setup.bat   # readies another Windows PC; run it there
 lsw adopt-winapps            # use an existing WinApps setup, or:
