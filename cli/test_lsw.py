@@ -153,8 +153,9 @@ class Installing(unittest.TestCase):
         self.assertEqual(lsw.progress_of(log), ("Installing Windows", None))
 
     def test_password_stays_off_the_command_line(self):
-        m = {"user": "me", "port": 3390}
-        cmd = lsw.container_command("podman", "lsw-x", m, "11", {"memory": 4, "cpus": 2, "disk": 64})
+        m = {"user": "me", "port": 3390, "version": "11", "resources": {"memory": 4, "cpus": 2, "disk": 64}}
+        self.assertNotIn("PASSWORD", lsw.container_command("podman", "lsw-x", m, False))
+        cmd = lsw.container_command("podman", "lsw-x", m, True)
         self.assertEqual(cmd[cmd.index("PASSWORD") - 1], "-e")
         self.assertFalse(any(c.startswith("PASSWORD=") for c in cmd))
         # Only this computer reaches it, and Windows' screen isn't published.
@@ -183,7 +184,9 @@ class Installing(unittest.TestCase):
     def test_windows_scripts_end_with_the_ready_sign(self):
         script = lsw.setup_script().decode()
         self.assertNotIn("\n", script.replace("\r\n", ""))
-        self.assertGreater(script.index("UserAuthentication"), script.index("fAllowUnlistedRemotePrograms"))
+        self.assertGreater(script.index("UserAuthentication /t"), script.index("fAllowUnlistedRemotePrograms"))
+        # Nobody gets in before signing in is required.
+        self.assertGreater(script.index("fDenyTSConnections"), script.index("UserAuthentication /t"))
         install = lsw.INSTALL_BAT
         self.assertGreater(install.index("windows-setup.bat"), install.index("AutoAdminLogon"))
 
@@ -208,6 +211,27 @@ class Installing(unittest.TestCase):
                 mock.patch.object(lsw.subprocess, "run", side_effect=AssertionError("ran something")):
             with self.assertRaises(lsw.Failure):
                 lsw.delete_windows("w")
+
+    def test_every_switch_can_be_set(self):
+        from unittest import mock
+        for switch in lsw.SWITCHES:
+            with mock.patch.object(lsw, "load", lambda: {"default": "w", "machines": {"w": {"kind": "docker"}}}), \
+                    mock.patch.object(lsw, "set_switches", return_value={"kind": "docker"}) as put, mock.patch.object(lsw, "changed_note"), \
+                    mock.patch("builtins.print"):
+                self.assertEqual(lsw.main(["set", "w", "--" + switch.replace("_", "-"), "off"]), 0)
+            put.assert_called_once_with("w", {switch: False})
+
+    def test_vm_cannot_reach_localhost(self):
+        from unittest import mock
+        m = {"domain": "lsw-x", "port": 3390, "resources": {"memory": 4, "cpus": 2, "disk": 64}}
+        self.assertNotIn("<interface", lsw.vm_xml(m, Path("/a"), Path("/b")))
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(lsw.os.environ, {"XDG_RUNTIME_DIR": tmp}), \
+                mock.patch.object(lsw, "run_or_fail") as ran:
+            (Path(tmp) / "lsw").mkdir()
+            (Path(tmp) / "lsw" / "lsw-x.pid").write_text("12")
+            self.assertEqual(lsw.start_vm_network(m), 12)
+        self.assertIn("--no-map-gw", ran.call_args.args[0])
 
     def test_locale(self):
         self.assertEqual(lsw.windows_locale("de_DE.UTF-8"), ("de", "de-DE"))

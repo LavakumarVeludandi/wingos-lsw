@@ -576,7 +576,6 @@ class MachinePage(Adw.NavigationPage):
         installing = bool(setup) and not setup["done"]
         if setup and setup["done"]:
             # Windows is ready: the page shows its settings as they are now.
-            lsw.notify(f"{self.name} is ready", "Windows is installed. Open its apps from Windows Apps.")
             self.window.reload(select=self.name)
             return
         self.progress.set_visible(installing and not setup["error"])

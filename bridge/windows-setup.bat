@@ -23,14 +23,17 @@ reg add "%policy%" /v fEnableTimeZoneRedirection /t REG_DWORD /d 1 /f >nul || se
 rem Windows 11's snap bar has no place in single windows.
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v EnableSnapBar /t REG_DWORD /d 0 /f >nul
 
+rem Sign in before a session starts (NLA). Before Remote Desktop is turned on,
+rem and without it, it isn't. In a Windows lsw installs, Remote Desktop is on
+rem already and lsw takes this as the sign that setup is done.
+if %ok%==1 reg add "%ts%\WinStations\RDP-Tcp" /v UserAuthentication /t REG_DWORD /d 1 /f >nul || set ok=0
+
 rem Remote Desktop on, through the firewall (the group's name is the same in
 rem every language).
-reg add "%ts%" /v fDenyTSConnections /t REG_DWORD /d 0 /f >nul || set ok=0
-netsh advfirewall firewall set rule group="@FirewallAPI.dll,-28752" new enable=Yes >nul || set ok=0
-
-rem Sign in before a session starts (NLA). Last: lsw takes this as the sign
-rem that setup is done.
-if %ok%==1 reg add "%ts%\WinStations\RDP-Tcp" /v UserAuthentication /t REG_DWORD /d 1 /f >nul || set ok=0
+if %ok%==1 (
+    reg add "%ts%" /v fDenyTSConnections /t REG_DWORD /d 0 /f >nul || set ok=0
+    netsh advfirewall firewall set rule group="@FirewallAPI.dll,-28752" new enable=Yes >nul || set ok=0
+)
 
 if /i "%~1"=="/quiet" exit /b
 echo.
