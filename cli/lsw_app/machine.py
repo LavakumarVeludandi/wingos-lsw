@@ -62,11 +62,16 @@ class MachineView(Adw.NavigationPage):
         self.page = None
         self.list.connect("row-selected", lambda _, row: row and self.show(row.key))
         # On a narrow window a chosen page comes forward; tapping it again does too.
-        self.list.connect("row-activated", lambda *_: self.split.set_show_content(True))
+        self.list.connect("row-activated", lambda *_: self.content_in_front())
+        self.split.connect("notify::collapsed", lambda *_: self.content_in_front())
         keys = [k for k, _, _ in PAGES]
         self.list.select_row(self.list.get_row_at_index(keys.index(page) if page in keys else 0))
-        self.split.set_show_content(True)
+        self.content_in_front()
         self.refresh()
+
+    def content_in_front(self):
+        """Only where there is no room for both: beside the list it would take a press of Back to undo, with nothing to see."""
+        self.split.set_show_content(self.split.get_collapsed())
 
     # ---- pages
 

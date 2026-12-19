@@ -79,6 +79,41 @@ class AppTest(unittest.TestCase):
         self.settle()
         self.assertIsNone(self.window.machine_page())
 
+    def press_back(self, page):
+        """Presses the Back button that is on that page, as a person does."""
+        def find(widget):
+            if isinstance(widget, Gtk.Button) and widget.has_css_class("back") and widget.get_mapped():
+                return widget
+            child = widget.get_first_child()
+            while child:
+                if found := find(child):
+                    return found
+                child = child.get_next_sibling()
+        find(page).emit("clicked")
+        self.settle(0.8)
+
+    def test_one_back_leads_home(self):
+        for way in (lambda page: None, lambda page: page.go("apps"), lambda page: page.list.emit("row-activated", page.list.get_row_at_index(2))):
+            self.window.show_machine("pc")
+            self.settle(0.8)
+            page = self.window.machine_page()
+            way(page)
+            self.settle()
+            self.press_back(page.split.get_sidebar())
+            self.assertIsNone(self.window.machine_page())
+
+    def test_back_on_a_narrow_window_shows_the_list_first(self):
+        self.window.show_machine("pc")
+        page = self.window.machine_page()
+        page.split.set_collapsed(True)
+        self.settle(0.8)
+        self.assertTrue(page.split.get_show_content())
+        self.press_back(page.split.get_content())
+        self.assertIs(self.window.machine_page(), page)
+        self.assertFalse(page.split.get_show_content())
+        self.press_back(page.split.get_sidebar())
+        self.assertIsNone(self.window.machine_page())
+
     def test_pin_shows_and_is_saved(self):
         self.window.show_machine("pc", "apps")
         self.window.pin_app("pc", self.saved()["pc"]["apps"][1], True)
