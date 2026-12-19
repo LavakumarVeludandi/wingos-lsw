@@ -6,7 +6,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#include <iphlpapi.h>
+#include <bcrypt.h>
 #include <appmodel.h>
 #include <knownfolders.h>
 #include <ole2.h>
@@ -34,7 +37,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "34";
+constexpr char version[] = "35";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -42,7 +45,8 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
-                   Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27 };
+                   Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27,
+                   Lane = 28, LaneOpen = 29, LaneFailed = 30 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -142,6 +146,8 @@ void setTheme(bool dark);
 void sendDisks();
 void tunnel(uint8_t type, const std::string &payload);
 void closeTunnels();
+void setLane(const std::string &payload);
+DWORD WINAPI laneThread(void *arg);
 DWORD WINAPI detailsThread(void *arg);
 std::string utf8(const std::wstring &w);
 std::wstring lower(std::wstring s);
@@ -174,6 +180,14 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     }
     if (type == Details && (payload == "facts" || payload == "usage")) {
         CloseHandle(CreateThread(nullptr, 0, detailsThread, new std::string(payload), 0, nullptr));
+        return;
+    }
+    if (type == Lane && payload.size() >= 36 && payload.size() < 100) {
+        setLane(payload);
+        return;
+    }
+    if (type == LaneOpen && payload.size() == 4) {
+        CloseHandle(CreateThread(nullptr, 0, laneThread, new std::string(payload), 0, nullptr));
         return;
     }
     if (type == Disks) {
@@ -815,6 +829,204 @@ void tunnel(uint8_t type, const std::string &payload)
     if (tooMuch) {
         endTunnel(t, true);
     }
+}
+
+// The fast lane (client/src/lane.h): a connection of our own to lsw-client
+// where both are on one computer, joined to Windows' file sharing.
+
+CRITICAL_SECTION laneLock;
+std::string laneSecret, laneAddress;
+uint32_t lanePort = 0;
+
+void setLane(const std::string &payload)
+{
+    EnterCriticalSection(&laneLock);
+    lanePort = numberAt(payload, 0);
+    laneSecret = payload.substr(4, 32);
+    laneAddress = payload.substr(36);
+    LeaveCriticalSection(&laneLock);
+}
+
+// Where Windows sends what isn't in its own network: the computer it runs on.
+std::string gateway()
+{
+    std::vector<char> buffer(16 * 1024);
+    ULONG size = ULONG(buffer.size());
+    auto *list = reinterpret_cast<IP_ADAPTER_INFO *>(buffer.data());
+    if (GetAdaptersInfo(list, &size) != ERROR_SUCCESS) {
+        return {};
+    }
+    for (; list; list = list->Next) {
+        const std::string address = list->GatewayList.IpAddress.String;
+        if (!address.empty() && address != "0.0.0.0") {
+            return address;
+        }
+    }
+    return {};
+}
+
+std::string hmac(const std::string &key, const std::string &text)
+{
+    std::string out(32, '\0');
+    const auto *k = reinterpret_cast<const UCHAR *>(key.data());
+    const auto *t = reinterpret_cast<const UCHAR *>(text.data());
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    const bool ok = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG) >= 0
+        && BCryptCreateHash(algorithm, &hash, nullptr, 0, const_cast<UCHAR *>(k), ULONG(key.size()), 0) >= 0
+        && BCryptHashData(hash, const_cast<UCHAR *>(t), ULONG(text.size()), 0) >= 0
+        && BCryptFinishHash(hash, reinterpret_cast<UCHAR *>(out.data()), 32, 0) >= 0;
+    if (hash) {
+        BCryptDestroyHash(hash);
+    }
+    if (algorithm) {
+        BCryptCloseAlgorithmProvider(algorithm, 0);
+    }
+    return ok ? out : std::string();
+}
+
+bool sendAll(SOCKET s, const char *from, size_t size)
+{
+    while (size > 0) {
+        const int n = send(s, from, int(std::min<size_t>(size, 1 << 20)), 0);
+        if (n <= 0) {
+            return false;
+        }
+        from += n;
+        size -= size_t(n);
+    }
+    return true;
+}
+
+std::string receive(SOCKET s, size_t size)
+{
+    std::string out(size, '\0');
+    for (size_t at = 0; at < size;) {
+        const int n = recv(s, out.data() + at, int(size - at), 0);
+        if (n <= 0) {
+            return {};
+        }
+        at += size_t(n);
+    }
+    return out;
+}
+
+SOCKET connectTo(const std::string &address, uint32_t port, DWORD waitMs)
+{
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(u_short(port));
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET || InetPtonA(AF_INET, address.c_str(), &to.sin_addr) != 1) {
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    // Room for many of the large packets at once, and each confirmed at once:
+    // with Windows' defaults one is sent, then 40 ms waited for its answer.
+    const int room = 4 << 20;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char *>(&room), sizeof(room));
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char *>(&room), sizeof(room));
+    DWORD every = 1, got = 0;
+    WSAIoctl(s, _WSAIOW(IOC_VENDOR, 23), &every, sizeof(every), nullptr, 0, &got, nullptr, nullptr);  // SIO_TCP_SET_ACK_FREQUENCY
+    u_long later = 1;
+    ioctlsocket(s, FIONBIO, &later);
+    connect(s, reinterpret_cast<sockaddr *>(&to), sizeof(to));
+    fd_set done, wrong;
+    FD_ZERO(&done);
+    FD_ZERO(&wrong);
+    FD_SET(s, &done);
+    FD_SET(s, &wrong);
+    const timeval limit{long(waitMs / 1000), long(waitMs % 1000) * 1000};
+    if (select(0, nullptr, &done, &wrong, &limit) != 1 || !FD_ISSET(s, &done)) {
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    later = 0;
+    ioctlsocket(s, FIONBIO, &later);
+    const BOOL now = TRUE;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&now), sizeof(now));
+    return s;
+}
+
+// Says which connection this is for, checks lsw-client and proves itself.
+bool greet(SOCKET s, const std::string &id, const std::string &secret)
+{
+    const DWORD limit = 5000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&limit), sizeof(limit));
+    std::string mine(32, '\0');
+    if (BCryptGenRandom(nullptr, reinterpret_cast<UCHAR *>(mine.data()), 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+        return false;
+    }
+    const std::string first = id + mine;
+    if (!sendAll(s, first.data(), first.size())) {
+        return false;
+    }
+    const std::string answer = receive(s, 64);
+    if (answer.size() != 64) {
+        return false;
+    }
+    const std::string theirs = answer.substr(0, 32), expected = hmac(secret, "linux" + mine + theirs + id);
+    unsigned char differs = expected.size() == 32 ? 0 : 1;
+    for (size_t i = 0; i < expected.size(); ++i) {
+        differs |= (unsigned char)(expected[i] ^ answer[32 + i]);
+    }
+    if (differs) {
+        return false;
+    }
+    const std::string proof = hmac(secret, "windows" + theirs + mine + id);
+    const DWORD none = 0;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&none), sizeof(none));
+    return proof.size() == 32 && sendAll(s, proof.data(), proof.size());
+}
+
+struct Pair {
+    SOCKET from, to;
+};
+
+DWORD WINAPI copyThread(void *arg)
+{
+    const auto *pair = static_cast<Pair *>(arg);
+    std::vector<char> buffer(1 << 20);
+    for (;;) {
+        const int n = recv(pair->from, buffer.data(), int(buffer.size()), 0);
+        if (n <= 0 || !sendAll(pair->to, buffer.data(), size_t(n))) {
+            break;
+        }
+    }
+    shutdown(pair->from, SD_RECEIVE);
+    shutdown(pair->to, SD_SEND);
+    return 0;
+}
+
+DWORD WINAPI laneThread(void *arg)
+{
+    const std::unique_ptr<std::string> id(static_cast<std::string *>(arg));
+    EnterCriticalSection(&laneLock);
+    const std::string secret = laneSecret, address = laneAddress;
+    const uint32_t port = lanePort;
+    LeaveCriticalSection(&laneLock);
+    SOCKET files = INVALID_SOCKET, lane = INVALID_SOCKET;
+    const char *wrong = nullptr;
+    if (secret.empty() || (lane = connectTo(address.empty() ? gateway() : address, port, 2000)) == INVALID_SOCKET) {
+        wrong = "fast lane: can't connect";
+    } else if ((files = connectTo("127.0.0.1", 445, 2000)) == INVALID_SOCKET) {
+        wrong = "fast lane: Windows' file sharing doesn't answer";
+    } else if (!greet(lane, *id, secret)) {
+        wrong = "fast lane: not lsw-client at the other end";
+    }
+    if (wrong) {
+        say(wrong);
+        sendNow(LaneFailed, *id);
+    } else {
+        Pair out{files, lane}, in{lane, files};
+        HANDLE other = CreateThread(nullptr, 0, copyThread, &in, 0, nullptr);
+        copyThread(&out);
+        WaitForSingleObject(other, INFINITE);
+        CloseHandle(other);
+    }
+    closesocket(lane);
+    closesocket(files);
+    return 0;
 }
 
 void closeTunnels()
@@ -2622,6 +2834,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     InitializeCriticalSection(&channelLock);
     InitializeCriticalSection(&pendingLock);
     InitializeCriticalSection(&tunnelsLock);
+    InitializeCriticalSection(&laneLock);
     WSADATA sockets;
     WSAStartup(MAKEWORD(2, 2), &sockets);
     htmlFormat = RegisterClipboardFormatW(L"HTML Format");

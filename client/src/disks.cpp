@@ -1,6 +1,7 @@
 #include "disks.h"
 #include "bridgeproto.h"
 #include "client.h"
+#include "lane.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -9,6 +10,8 @@
 #include <QtEndian>
 
 #include <cstring>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 namespace
@@ -40,14 +43,22 @@ QByteArray procAddress(const QHostAddress &address, quint16 port)
 // Whether the program at the other end of a connection from this computer is
 // this account's. Both addresses count: another account can use the same
 // port number on another loopback address.
-bool mine(const QTcpSocket *socket)
+bool mine(int socket)
 {
-    QFile file(socket->peerAddress().protocol() == QAbstractSocket::IPv4Protocol ? QStringLiteral("/proc/net/tcp") : QStringLiteral("/proc/net/tcp6"));
+    sockaddr_storage ends[2]{};
+    socklen_t sizes[2] = {sizeof(ends[0]), sizeof(ends[1])};
+    if (getpeername(socket, reinterpret_cast<sockaddr *>(&ends[0]), &sizes[0]) != 0 || getsockname(socket, reinterpret_cast<sockaddr *>(&ends[1]), &sizes[1]) != 0) {
+        return false;
+    }
+    const auto address = [&](int i) { return QHostAddress(reinterpret_cast<const sockaddr *>(&ends[i])); };
+    // The port is at the same place in both kinds of address.
+    const auto port = [&](int i) { return qFromBigEndian(reinterpret_cast<const sockaddr_in *>(&ends[i])->sin_port); };
+    QFile file(address(0).protocol() == QAbstractSocket::IPv4Protocol ? QStringLiteral("/proc/net/tcp") : QStringLiteral("/proc/net/tcp6"));
     if (!file.open(QIODevice::ReadOnly)) {
         return false;
     }
-    const QByteArray there = procAddress(socket->peerAddress(), socket->peerPort());
-    const QByteArray here = procAddress(socket->localAddress(), socket->localPort());
+    const QByteArray there = procAddress(address(0), port(0));
+    const QByteArray here = procAddress(address(1), port(1));
     const QList<QByteArray> lines = file.readAll().split('\n');
     for (const QByteArray &line : lines) {
         // sl local:port remote:port st tx:rx tr:when retrnsmt uid …
@@ -60,10 +71,10 @@ bool mine(const QTcpSocket *socket)
 }
 }
 
-Disks::Disks(Client *client, const QString &lsw, const QString &machine) : m_client(client), m_lsw(lsw), m_machine(machine)
+Disks::Disks(Client *client, Lane *lane, const QString &lsw, const QString &machine) : m_client(client), m_lane(lane), m_lsw(lsw), m_machine(machine)
 {
-    for (QTcpServer *server : {&m_server4, &m_server6}) {
-        connect(server, &QTcpServer::newConnection, this, [this, server] { accept(server); });
+    for (RawServer *server : {&m_server4, &m_server6}) {
+        connect(server, &RawServer::arrived, this, &Disks::accept);
     }
 }
 
@@ -128,25 +139,37 @@ bool Disks::listen()
     return false;
 }
 
-void Disks::accept(QTcpServer *server)
+void Disks::accept(qintptr socket)
 {
-    while (QTcpSocket *socket = server->nextPendingConnection()) {
-        if (!m_client->bridge().open() || m_tunnels.size() >= maxTunnels || !mine(socket)) {
-            socket->abort();
-            socket->deleteLater();
-            continue;
-        }
-        const quint32 id = m_next++;
-        socket->setReadBufferSize(window);
-        m_tunnels.insert(id, {socket, 0});
-        connect(socket, &QTcpSocket::readyRead, this, [this, id] { pump(id); });
-        connect(socket, &QTcpSocket::bytesWritten, this, [this, id](qint64 n) {
-            m_client->bridge().send(bridgeproto::TunnelAck, bridgeproto::u32(id) + bridgeproto::u32(quint32(n)));
-        });
-        connect(socket, &QTcpSocket::disconnected, this, [this, id] { drop(id, true); });
-        m_client->bridge().send(bridgeproto::TunnelOpen, bridgeproto::u32(id));
-        pump(id);
+    const int fd = int(socket);
+    if (!m_client->bridge().open() || !mine(fd)) {
+        ::close(fd);
+    } else if (m_lane && m_lane->ready()) {
+        m_lane->carry(m_next++, fd, [this](int back) { tunnel(back); });
+    } else {
+        tunnel(fd);
     }
+}
+
+// Through the Remote Desktop connection.
+void Disks::tunnel(int fd)
+{
+    auto *socket = new QTcpSocket(this);
+    if (m_tunnels.size() >= maxTunnels || !socket->setSocketDescriptor(fd)) {
+        ::close(fd);
+        delete socket;
+        return;
+    }
+    const quint32 id = m_next++;
+    socket->setReadBufferSize(window);
+    m_tunnels.insert(id, {socket, 0});
+    connect(socket, &QTcpSocket::readyRead, this, [this, id] { pump(id); });
+    connect(socket, &QTcpSocket::bytesWritten, this, [this, id](qint64 n) {
+        m_client->bridge().send(bridgeproto::TunnelAck, bridgeproto::u32(id) + bridgeproto::u32(quint32(n)));
+    });
+    connect(socket, &QTcpSocket::disconnected, this, [this, id] { drop(id, true); });
+    m_client->bridge().send(bridgeproto::TunnelOpen, bridgeproto::u32(id));
+    pump(id);
 }
 
 void Disks::pump(quint32 id)
@@ -190,7 +213,7 @@ void Disks::closeAll()
 
 bool Disks::busy() const
 {
-    return QDateTime::currentMSecsSinceEpoch() - m_lastTraffic < 60000;
+    return QDateTime::currentMSecsSinceEpoch() - std::max(m_lastTraffic, m_lane ? m_lane->lastTraffic() : 0) < 60000;
 }
 
 void Disks::run(const QStringList &arguments, bool detached)

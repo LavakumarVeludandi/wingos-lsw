@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 34;
+inline constexpr int helperVersion = 35;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -108,6 +108,14 @@ enum Type : quint8 {
     // Helper to client, before an AppList: which files programs open, a line
     // each: the program's path in lower case, a tab, its extensions (txt;csv).
     AppTypes = 27,
+    // The fast lane (lane.h). Client to helper: a u32 port, a 32-byte secret
+    // and the address, or nothing for Windows' gateway.
+    Lane = 28,
+    // Client to helper: connect over the lane for this u32 number, and join
+    // it to Windows' file sharing.
+    LaneOpen = 29,
+    // Helper to client: that didn't work, for the u32 number.
+    LaneFailed = 30,
 };
 
 // A readable name from Windows' notification app id: "Outlook" from

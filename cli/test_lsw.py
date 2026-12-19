@@ -316,7 +316,7 @@ class Certificates(unittest.TestCase):
 class Limits(unittest.TestCase):
     POD = {"kind": "podman", "container": "c", "created": True, "resources": {"memory": 6, "cpus": 4, "disk": 64}}
 
-    def apply(self, now, fail=None, there=()):
+    def apply(self, now, fail=None, there=(), mtu=lsw.PACKETS):
         """Runs apply_limits with the container as it is now; returns what was done to it."""
         from unittest import mock
         done, there = [], set(there) | {"c"}
@@ -331,6 +331,7 @@ class Limits(unittest.TestCase):
             elif cmd[1] == "rm":
                 there.discard(cmd[-1])
         with mock.patch.object(lsw, "limits", return_value=now), mock.patch.object(lsw, "run_or_fail", side_effect=run), \
+                mock.patch.object(lsw, "container_env", return_value={"MTU": mtu} if mtu else {}), \
                 mock.patch.object(lsw, "container_there", side_effect=lambda kind, name: name in there), \
                 mock.patch.object(lsw, "create_container", side_effect=lambda m: there.add("c")):
             try:
@@ -344,6 +345,9 @@ class Limits(unittest.TestCase):
 
     def test_changed_is_made_again(self):
         self.assertEqual(self.apply({"memory": 4, "cpus": 4}), (True, ["rename", "start", "rm"], {"c"}))
+
+    def test_small_packets_are_changed_too(self):
+        self.assertEqual(self.apply({"memory": 6, "cpus": 4}, mtu="")[:2], (True, ["rename", "start", "rm"]))
 
     def test_one_that_does_not_start_comes_back(self):
         self.assertEqual(self.apply({"memory": 4, "cpus": 4}, fail="start"), ("failed", ["rename", "start", "rm", "rename"], {"c"}))

@@ -372,11 +372,14 @@ def run(name, m, program, args, title=None, app=None):
     STATE.mkdir(parents=True, exist_ok=True)
     log = open(STATE / f"client-{name}.log", "ab")
     env = dict(os.environ, QT_QPA_PLATFORM="wayland")
+    lane = open_lane(m) if setup and setting(m, "bridge") and not setting(m, "isolated") else None
     proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--icon", icon, "--program", image,
                              "--machine", name, "--lsw", str(Path(__file__).resolve()),
                              *(["--idle-minutes", str(IDLE_MINUTES)] if setting(m, "pause_idle") else []),
-                             *(setup[0] if setup else []), "/args-from:stdin"],
-                            stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True)
+                             *(setup[0] if setup else []), *(["--lane", str(lane[0].fileno()), lane[1]] if lane else []), "/args-from:stdin"],
+                            stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True, pass_fds=[lane[0].fileno()] if lane else [])
+    if lane:
+        lane[0].close()  # The client's now.
     proc.stdin.write(("\n".join(lines) + "\n").encode())
     proc.stdin.close()
     try:
@@ -2009,6 +2012,44 @@ def windows_image(kind):
     return image
 
 
+PACKETS = "65520"  # Podman's network carries these whole; with the usual 1500 bytes it is ten times slower.
+
+
+def open_lane(m):
+    """A socket Windows can connect to without any port being opened: (socket, address for Windows), or None.
+    Podman's containers are this user's: it listens in the container's own network, where Windows' gateway leads.
+    Docker's are root's: it listens on the bridge between them and this computer."""
+    try:
+        if m["kind"] == "podman":
+            pid = subprocess.run(["podman", "inspect", "--format", "{{.State.Pid}}", m["container"]], text=True, capture_output=True).stdout.strip()
+            if not pid.isdigit() or pid == "0":
+                return None
+            here, there = socket.socketpair()
+            with here, there:
+                code = ("import socket,sys; s=socket.socket(); s.bind(('0.0.0.0',0)); s.listen(64); "
+                        "socket.send_fds(socket.socket(fileno=int(sys.argv[1])),[b'x'],[s.fileno()])")
+                r = subprocess.run(["nsenter", "--preserve-credentials", "-U", "-n", "-t", pid, "/usr/bin/python3", "-I", "-c", code, str(there.fileno())],
+                                   pass_fds=[there.fileno()], capture_output=True, timeout=10, cwd="/")
+                if r.returncode != 0:
+                    return None
+                here.settimeout(2)
+                _, fds, _, _ = socket.recv_fds(here, 1, 1)
+            return (socket.socket(fileno=fds[0]), "gateway") if fds else None
+        if m["kind"] == "docker":
+            r = subprocess.run(["docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.Gateway}} {{end}}", m["container"]], text=True, capture_output=True)
+            for address in r.stdout.split():
+                s = socket.socket()
+                try:
+                    s.bind((address, 0))
+                    s.listen(64)
+                    return s, address
+                except OSError:
+                    s.close()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 def container_spec(container, m):
     """How the container is made, for podman, docker and the compose file alike. No password is in it."""
     resources = m["resources"]
@@ -2018,7 +2059,7 @@ def container_spec(container, m):
            # lsw shares folders itself, and nobody on the network needs any.
            "SAMBA": "N",
            # The image's web page shows Windows' screen: not published, and locked all the same.
-           "PROTECT": "Y"}
+           "PROTECT": "Y", "MTU": PACKETS if m.get("kind") == "podman" else ""}
     return {"env": {k: v for k, v in env.items() if v}, "devices": ["/dev/kvm", "/dev/net/tun"], "caps": ["NET_ADMIN"], "stop": 120,
             "volume": f"{container}:/storage", "ports": [f"127.0.0.1:{m['port']}:3389/{proto}" for proto in ("tcp", "udp")]}
 
@@ -2200,14 +2241,18 @@ def remake_container(m):
     run_or_fail([kind, "rm", old], "remove the old container")
 
 
+def container_env(m):
+    r = subprocess.run([m["kind"], "inspect", "--format", "{{json .Config.Env}}", m["container"]], text=True, capture_output=True)
+    try:
+        return dict(e.partition("=")[::2] for e in json.loads(r.stdout) or [])
+    except ValueError:
+        return {}
+
+
 def limits(m):
     """The memory (GB) and cores a container or a virtual machine lsw made has now; {} when that can't be told."""
     if m["kind"] in ("docker", "podman"):
-        r = subprocess.run([m["kind"], "inspect", "--format", "{{json .Config.Env}}", m["container"]], text=True, capture_output=True)
-        try:
-            env = dict(e.partition("=")[::2] for e in json.loads(r.stdout) or [])
-        except ValueError:
-            return {}
+        env = container_env(m)
         memory, cpus = re.fullmatch(r"(\d+)G", env.get("RAM_SIZE", "")), env.get("CPU_CORES", "")
         return {"memory": int(memory[1]), "cpus": int(cpus)} if memory and cpus.isdigit() else {}
     if m["kind"] == "libvirt" and m.get("created"):
@@ -2233,7 +2278,8 @@ def apply_limits(m):
     if m["kind"] != "libvirt":
         recover_container(m)
     now = limits(m)
-    if not now or now == want:
+    small = m["kind"] == "podman" and container_env(m).get("MTU") != PACKETS  # From before the fast lane.
+    if not now or now == want and not small:
         return False
     if m["kind"] != "libvirt":
         remake_container(m)

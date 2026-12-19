@@ -15,6 +15,7 @@
 
 #include "client.h"
 #include "disks.h"
+#include "lane.h"
 #include "clipboard.h"
 #include "desktopwindow.h"
 #include "rail.h"
@@ -119,6 +120,9 @@ struct Options {
     bool listApps = false;
     // Windows' disks in Files (disks.h).
     bool disks = false;
+    // The fast lane's socket, opened by lsw, and where Windows finds it.
+    int lane = -1;
+    QString laneAddress;
     // The whole desktop in one window (desktopwindow.h).
     bool desktop = false;
     QList<QByteArray> freerdp;
@@ -161,6 +165,9 @@ Options parse(int argc, char **argv)
             o.listApps = true;
         } else if (a == "--disks") {
             o.disks = true;
+        } else if (a == "--lane" && i + 2 < argc) {
+            o.lane = QByteArray(argv[++i]).toInt();
+            o.laneAddress = QString::fromLatin1(argv[++i]);
         } else if (a == "--desktop") {
             o.desktop = true;
         } else if (a.startsWith("--")) {
@@ -470,9 +477,13 @@ int main(int argc, char **argv)
     });
     int helperRunning = 0;
     QHash<QString, QString> appTypes;  // Program to extensions, as the helper said last.
+    std::optional<Lane> lane;
+    if (options.lane > 2 && !options.listApps && !options.isolated) {
+        lane.emplace(&client, options.lane, options.laneAddress == QLatin1String("gateway") ? QString() : options.laneAddress);
+    }
     std::optional<Disks> disks;
     if (options.disks && !options.listApps && !options.isolated && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
-        disks.emplace(&client, options.lsw, options.machine);
+        disks.emplace(&client, lane ? &*lane : nullptr, options.lsw, options.machine);
     }
     int listed = -1;  // --list-apps: how saving the list went.
     struct {
@@ -564,6 +575,10 @@ int main(int argc, char **argv)
                     client.bridge().send(bridgeproto::Details, "facts");
                     client.bridge().send(bridgeproto::Details, "usage");
                 }
+                if (version >= 35 && lane) {
+                    lane->closeAll();
+                    lane->offer();
+                }
                 if (version >= 31 && disks) {
                     disks->ask();
                 }
@@ -638,6 +653,8 @@ int main(int argc, char **argv)
             }
         } else if (type == bridgeproto::Details && !options.machine.isEmpty()) {
             saveDetails(payload, options.machine);
+        } else if (lane && type == bridgeproto::LaneFailed && payload.size() == 4) {
+            lane->failed(bridgeproto::u32At(payload));
         } else if (disks && type >= bridgeproto::Disks && type <= bridgeproto::TunnelClose) {
             disks->message(type, payload);
         } else if (type == bridgeproto::FoldersDone) {
