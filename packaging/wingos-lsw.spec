@@ -82,6 +82,7 @@ QT_QPA_PLATFORM=offscreen %ctest
 - Open With lists every Windows app for the files it knows, and opens files from any folder; it never replaces the app you use now
 - Same Folders works for Videos, and moves a folder wholly or not at all
 - Files with a comma in their name open as the first app too
+- Several Windows machines at once, with copying between them; a notice when starting another leaves little memory
 
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-30
 - The compose file refuses to start without a password, instead of using the image's own

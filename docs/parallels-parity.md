@@ -82,6 +82,6 @@ can't be paused.
    dark mode.
 4. (Done: installing Windows by itself, in a virtual machine, Podman or
    Docker, from a first-start screen that also takes remote PCs.)
-5. Several machines at once, and copying between them.
+5. (Done: several machines at once; text and files copied in one paste in the other.)
 
 Source: https://docs.parallels.com/landing/pdfm-ug/parallels-desktop-for-mac-27-users-guide

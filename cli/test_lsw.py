@@ -563,9 +563,9 @@ class OpenWith(unittest.TestCase):
         ro = {"kind": "podman", "folders": [{"name": "ro", "path": str(self.home / "Shared" / "ro"), "read_only": True}]}
         path, link = self.file("Work/a.txt"), self.home / "Work" / "link"
         for to, m, lent in ((".secret/key", {"kind": "podman"}, False), ("Other", {"kind": "podman"}, False), ("Shared/ro/r.txt", ro, False),
-                            ("Other/o.txt", ro, False), ("Work", ro, True)):
+                            ("Other/o.txt", ro, False), ("Work", ro, True), ("../Work/a.txt", ro, False), ("./a.txt", ro, True)):
             link.unlink(missing_ok=True)
-            link.symlink_to(self.home / to)
+            link.symlink_to(to if to.startswith(".") and to != ".secret/key" else self.home / to)
             if lent:
                 lsw.windows_file(path, "pc", m)
             else:
