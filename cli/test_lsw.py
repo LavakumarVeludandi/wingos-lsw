@@ -663,10 +663,17 @@ class SeveralMachines(unittest.TestCase):
 
 
 class FastLane(unittest.TestCase):
-    def test_only_where_nobody_else_is(self):
+    def test_docker_listens_on_its_bridge_only(self):
+        from unittest import mock
+        with mock.patch.object(lsw.subprocess, "run", return_value=mock.Mock(stdout="192.0.2.9 127.0.0.1 ")):  # The first isn't ours to listen on.
+            s, address = lsw.open_lane({"kind": "docker", "container": "c"})
+        with s:
+            self.assertEqual((address, s.getsockname()[0]), ("127.0.0.1", "127.0.0.1"))
+
+    def test_none_for_others(self):
         from unittest import mock
         with mock.patch.object(lsw.subprocess, "run") as run:
-            for kind in ("docker", "libvirt", "remote"):
+            for kind in ("libvirt", "remote"):
                 self.assertIsNone(lsw.open_lane({"kind": kind, "container": "c"}))
             run.assert_not_called()
 

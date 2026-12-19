@@ -1,6 +1,7 @@
 #include "lane.h"
 #include "bridgeproto.h"
 #include "client.h"
+#include "lanecipher.h"
 
 #include <QDateTime>
 #include <QMessageAuthenticationCode>
@@ -75,36 +76,73 @@ struct Lane::State {
     std::set<int> open;           // Sockets being carried, to end them.
     std::atomic<int> greeting{0};
     std::atomic<qint64> traffic{0};
+    std::atomic<bool> tampered{false};  // Something came that Windows didn't send: not used again.
 
-    void carry(int a, int b);
+    void carry(int lane, int local, const QByteArray &sealKey, const QByteArray &openKey);
     void greet(int fd);
 };
 
 // Both ways at once, until both ends are done.
-void Lane::State::carry(int a, int b)
+void Lane::State::carry(int lane, int local, const QByteArray &sealKey, const QByteArray &openKey)
 {
-    const auto copy = [this](int from, int to) {
-        std::vector<char> buffer(1 << 20);
+    constexpr size_t head = LaneCipher::lengthSize, tag = LaneCipher::tagSize, most = LaneCipher::most;
+    const auto abort = [&] {
+        shutdown(lane, SHUT_RDWR);
+        shutdown(local, SHUT_RDWR);
+    };
+    std::thread out([&] {
+        LaneCipher cipher(sealKey.constData(), true);
+        std::vector<char> frame(head + most + tag);
         for (;;) {
-            const ssize_t n = recv(from, buffer.data(), buffer.size(), 0);
-            if (n <= 0 || !writeAll(to, buffer.data(), size_t(n))) {
-                break;
+            const ssize_t n = recv(local, frame.data() + head, most, 0);
+            const uint32_t size = n > 0 ? uint32_t(n) : 0;  // Nothing more: an empty frame says so.
+            if (!cipher.seal(frame.data(), size) || !writeAll(lane, frame.data(), head + size + tag)) {
+                abort();
+                return;
             }
             traffic = QDateTime::currentMSecsSinceEpoch();
+            if (size == 0) {
+                shutdown(lane, SHUT_WR);
+                return;
+            }
         }
-        shutdown(from, SHUT_RD);
-        shutdown(to, SHUT_WR);
-    };
-    std::thread other([&] { copy(b, a); });
-    copy(a, b);
-    other.join();
+    });
+    LaneCipher cipher(openKey.constData(), false);
+    std::vector<char> frame(head + most + tag);
+    for (;;) {
+        if (!readAll(lane, frame.data(), head)) {
+            abort();  // Cut off: the end wasn't said.
+            break;
+        }
+        const uint32_t size = LaneCipher::length(frame.data());
+        if (size <= most && !readAll(lane, frame.data() + head, size + tag)) {
+            abort();
+            break;
+        }
+        if (!cipher.open(frame.data())) {
+            tampered = true;
+            qWarning("lsw-client: what came over the fast lane isn't what Windows sent; it isn't used any more");
+            abort();
+            break;
+        }
+        if (size == 0) {
+            shutdown(local, SHUT_WR);
+            break;
+        }
+        if (!writeAll(local, frame.data() + head, size)) {
+            abort();
+            break;
+        }
+        traffic = QDateTime::currentMSecsSinceEpoch();
+    }
+    out.join();
     {
         std::lock_guard guard(lock);
-        open.erase(a);
-        open.erase(b);
+        open.erase(lane);
+        open.erase(local);
     }
-    close(a);
-    close(b);
+    close(lane);
+    close(local);
 }
 
 // Windows' side has connected: who is it, and for which connection here?
@@ -124,10 +162,13 @@ void Lane::State::greet(int fd)
         return QMessageAuthenticationCode::hash(QByteArray(who) + a + b + first.left(4), key, QCryptographicHash::Sha256);
     };
     int local = -1;
+    QByteArray sealKey, openKey;
     if (!key.isEmpty() && readAll(fd, first.data(), size_t(first.size()))) {
         const QByteArray theirs = first.mid(4);
         const QByteArray answer = mine + sign("linux", theirs, mine);
         if (writeAll(fd, answer.constData(), size_t(answer.size())) && readAll(fd, proof.data(), proofSize) && same(proof, sign("windows", mine, theirs))) {
+            sealKey = sign("linux key", mine, theirs);
+            openKey = sign("windows key", theirs, mine);
             std::lock_guard guard(lock);
             const quint32 id = bridgeproto::u32At(first);
             if (const auto it = waiting.constFind(id); it != waiting.constEnd()) {
@@ -148,7 +189,7 @@ void Lane::State::greet(int fd)
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof(none));
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &now, sizeof(now));
     setsockopt(local, IPPROTO_TCP, TCP_NODELAY, &now, sizeof(now));
-    carry(fd, local);
+    carry(fd, local, sealKey, openKey);
 }
 
 Lane::Lane(Client *client, int socket, const QString &address)
@@ -162,6 +203,11 @@ Lane::~Lane()
 {
     closeAll();
     close(m_listening);
+}
+
+bool Lane::ready() const
+{
+    return m_offered && m_failures < 3 && !m_state->tampered;
 }
 
 void Lane::offer()

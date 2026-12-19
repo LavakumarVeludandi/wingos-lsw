@@ -10,6 +10,7 @@ include(GNUInstallDirs)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui GuiPrivate DBus)
 include(engine.cmake)
 pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(CRYPTO REQUIRED IMPORTED_TARGET libcrypto>=3)
 pkg_get_variable(WAYLAND_PROTOCOLS wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
@@ -45,7 +46,7 @@ qt_add_executable(lsw-client
     src/wayland.cpp src/wayland.h
     src/screens.cpp src/screens.h
     src/disks.cpp src/disks.h
-    src/lane.cpp src/lane.h
+    src/lane.cpp src/lane.h src/lanecipher.h
     ${PROTOCOL_SOURCES}
 )
 target_include_directories(lsw-client PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
@@ -53,7 +54,7 @@ target_compile_definitions(lsw-client PRIVATE LSW_CLIENT_VERSION="${PROJECT_VERS
 
 target_link_libraries(lsw-client PRIVATE
     Qt6::Gui Qt6::GuiPrivate Qt6::DBus
-    lsw-engine PkgConfig::WAYLAND
+    lsw-engine PkgConfig::WAYLAND PkgConfig::CRYPTO
 )
 
 install(TARGETS lsw-client RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/lsw)
@@ -77,4 +78,9 @@ if(BUILD_TESTING)
     qt_add_executable(bridge-test tests/bridge-test.cpp src/bridgeproto.h)
     target_link_libraries(bridge-test PRIVATE Qt6::Test)
     add_test(NAME bridge COMMAND bridge-test)
+    # What the fast lane's encryption lets through.
+    qt_add_executable(lane-test tests/lane-test.cpp src/lanecipher.h)
+    target_include_directories(lane-test PRIVATE src)
+    target_link_libraries(lane-test PRIVATE Qt6::Test PkgConfig::CRYPTO)
+    add_test(NAME lane COMMAND lane-test)
 endif()

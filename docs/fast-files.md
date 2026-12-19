@@ -29,7 +29,10 @@ of Windows, 30 MB/s in. Measured on a Podman Windows, 1 GB each, memory to memor
   once, gets 245-255 in over the same lane: GNOME's gvfs waits for each block.
 - Next: files moved by lsw's own two ends, many blocks at a time, shown in Linux
   as a folder.
-- **Docker must not get the lane before its traffic is encrypted** (AES-GCM,
-  with keys made from the secret and both sides' random numbers): other
-  containers can share its bridge, and the greeting alone doesn't protect what
-  follows it.
+- Everything on the lane is now sealed with AES-256-GCM, with keys of each
+  connection's own, made from the secret and both sides' random numbers
+  (`client/src/lanecipher.h`). A frame that was changed, repeated, left out or
+  moved ends the connection, and the lane isn't used again in that session.
+- 256 MB as Files copies it, encrypted: 84-85 MB/s in, 90-96 out.
+- When Windows can't reach the lane, the same copy goes through the Remote
+  Desktop connection, encrypted too: 28 in, 3 out. Tested by breaking the lane.

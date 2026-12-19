@@ -2,8 +2,10 @@
 // one computer, beside the Remote Desktop connection. lsw opens the socket
 // (in the container's own network, or on Docker's bridge); lsw-bridge connects
 // out to it. Each side proves it knows a secret that went over the Remote
-// Desktop connection before anything else is said. Without it, or when it
-// fails, everything goes through the Remote Desktop connection as before.
+// Desktop connection before anything else is said, and all that follows is
+// encrypted with keys of that one connection (lanecipher.h). Without a lane,
+// or when it fails, everything goes through the Remote Desktop connection,
+// which is encrypted too.
 #pragma once
 
 #include <QByteArray>
@@ -24,7 +26,7 @@ public:
     ~Lane() override;
     // The helper has said hello: tells it where the lane is, and a new secret.
     void offer();
-    bool ready() const { return m_offered && m_failures < 3; }
+    bool ready() const;
     // Joins a connection here to one the helper makes for `id`. When none comes, back() gets it again.
     void carry(quint32 id, int socket, std::function<void(int)> back);
     // The helper couldn't connect for `id`.

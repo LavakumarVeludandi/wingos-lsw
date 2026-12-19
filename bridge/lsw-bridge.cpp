@@ -37,7 +37,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "35";
+constexpr char version[] = "36";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -948,8 +948,19 @@ SOCKET connectTo(const std::string &address, uint32_t port, DWORD waitMs)
     return s;
 }
 
+struct Carried {
+    SOCKET lane, files;
+    std::string sealKey, openKey;
+
+    void abort() const
+    {
+        shutdown(lane, SD_BOTH);
+        shutdown(files, SD_BOTH);
+    }
+};
+
 // Says which connection this is for, checks lsw-client and proves itself.
-bool greet(SOCKET s, const std::string &id, const std::string &secret)
+bool greet(SOCKET s, const std::string &id, const std::string &secret, Carried &keys)
 {
     const DWORD limit = 5000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&limit), sizeof(limit));
@@ -974,28 +985,133 @@ bool greet(SOCKET s, const std::string &id, const std::string &secret)
         return false;
     }
     const std::string proof = hmac(secret, "windows" + theirs + mine + id);
+    keys.openKey = hmac(secret, "linux key" + theirs + mine + id);
+    keys.sealKey = hmac(secret, "windows key" + mine + theirs + id);
     const DWORD none = 0;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&none), sizeof(none));
     return proof.size() == 32 && sendAll(s, proof.data(), proof.size());
 }
 
-struct Pair {
-    SOCKET from, to;
+// AES-256-GCM as in client/src/lanecipher.h: frames of a u32 length, the
+// bytes and a tag, each with its number; an empty one is the end.
+constexpr uint32_t frameMost = 256 * 1024;
+
+class LaneCipher
+{
+public:
+    explicit LaneCipher(const std::string &key)
+    {
+        m_ok = key.size() == 32 && BCryptOpenAlgorithmProvider(&m_algorithm, BCRYPT_AES_ALGORITHM, nullptr, 0) >= 0
+            && BCryptSetProperty(m_algorithm, BCRYPT_CHAINING_MODE, reinterpret_cast<UCHAR *>(const_cast<wchar_t *>(BCRYPT_CHAIN_MODE_GCM)),
+                                 sizeof(BCRYPT_CHAIN_MODE_GCM), 0) >= 0
+            && BCryptGenerateSymmetricKey(m_algorithm, &m_key, nullptr, 0, reinterpret_cast<UCHAR *>(const_cast<char *>(key.data())), 32, 0) >= 0;
+    }
+    ~LaneCipher()
+    {
+        if (m_key) {
+            BCryptDestroyKey(m_key);
+        }
+        if (m_algorithm) {
+            BCryptCloseAlgorithmProvider(m_algorithm, 0);
+        }
+    }
+    LaneCipher(const LaneCipher &) = delete;
+    LaneCipher &operator=(const LaneCipher &) = delete;
+
+    // Seals or opens a frame in place; false for good once one is wrong.
+    bool run(char *frame, uint32_t n, bool seal)
+    {
+        if (!m_ok || n > frameMost) {
+            return m_ok = false;
+        }
+        UCHAR nonce[12] = {};
+        for (int i = 0; i < 8; ++i) {
+            nonce[i] = UCHAR((m_number >> (8 * i)) & 0xff);
+        }
+        ++m_number;
+        auto *data = reinterpret_cast<UCHAR *>(frame) + 4;
+        BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+        BCRYPT_INIT_AUTH_MODE_INFO(info);
+        info.pbNonce = nonce;
+        info.cbNonce = sizeof(nonce);
+        info.pbAuthData = reinterpret_cast<UCHAR *>(frame);
+        info.cbAuthData = 4;
+        info.pbTag = data + n;
+        info.cbTag = 16;
+        ULONG done = 0;
+        m_ok = (seal ? BCryptEncrypt(m_key, data, n, &info, nullptr, 0, data, n, &done, 0) : BCryptDecrypt(m_key, data, n, &info, nullptr, 0, data, n, &done, 0)) >= 0;
+        return m_ok;
+    }
+
+private:
+    BCRYPT_ALG_HANDLE m_algorithm = nullptr;
+    BCRYPT_KEY_HANDLE m_key = nullptr;
+    uint64_t m_number = 0;
+    bool m_ok = false;
 };
 
-DWORD WINAPI copyThread(void *arg)
+bool receiveInto(SOCKET s, char *to, size_t size)
 {
-    const auto *pair = static_cast<Pair *>(arg);
-    std::vector<char> buffer(1 << 20);
+    while (size > 0) {
+        const int n = recv(s, to, int(size), 0);
+        if (n <= 0) {
+            return false;
+        }
+        to += n;
+        size -= size_t(n);
+    }
+    return true;
+}
+
+DWORD WINAPI sealThread(void *arg)
+{
+    const auto *c = static_cast<Carried *>(arg);
+    LaneCipher cipher(c->sealKey);
+    std::vector<char> frame(4 + frameMost + 16);
     for (;;) {
-        const int n = recv(pair->from, buffer.data(), int(buffer.size()), 0);
-        if (n <= 0 || !sendAll(pair->to, buffer.data(), size_t(n))) {
+        const int n = recv(c->files, frame.data() + 4, int(frameMost), 0);
+        const uint32_t size = n > 0 ? uint32_t(n) : 0;
+        for (int i = 0; i < 4; ++i) {
+            frame[size_t(i)] = char((size >> (8 * i)) & 0xff);
+        }
+        if (!cipher.run(frame.data(), size, true) || !sendAll(c->lane, frame.data(), 4 + size + 16)) {
+            c->abort();
+            return 0;
+        }
+        if (size == 0) {
+            shutdown(c->lane, SD_SEND);
+            return 0;
+        }
+    }
+}
+
+void openFrames(const Carried &c)
+{
+    LaneCipher cipher(c.openKey);
+    std::vector<char> frame(4 + frameMost + 16);
+    for (;;) {
+        uint32_t size = 0;
+        if (receiveInto(c.lane, frame.data(), 4)) {
+            size = numberAt(std::string(frame.data(), 4), 0);
+        } else {
+            break;
+        }
+        if (size > frameMost || !receiveInto(c.lane, frame.data() + 4, size + 16)) {
+            break;
+        }
+        if (!cipher.run(frame.data(), size, false)) {
+            say("fast lane: what came isn't what Linux sent");
+            break;
+        }
+        if (size == 0) {
+            shutdown(c.files, SD_SEND);
+            return;
+        }
+        if (!sendAll(c.files, frame.data() + 4, size)) {
             break;
         }
     }
-    shutdown(pair->from, SD_RECEIVE);
-    shutdown(pair->to, SD_SEND);
-    return 0;
+    c.abort();
 }
 
 DWORD WINAPI laneThread(void *arg)
@@ -1007,20 +1123,22 @@ DWORD WINAPI laneThread(void *arg)
     LeaveCriticalSection(&laneLock);
     SOCKET files = INVALID_SOCKET, lane = INVALID_SOCKET;
     const char *wrong = nullptr;
+    Carried carried;
     if (secret.empty() || (lane = connectTo(address.empty() ? gateway() : address, port, 2000)) == INVALID_SOCKET) {
         wrong = "fast lane: can't connect";
     } else if ((files = connectTo("127.0.0.1", 445, 2000)) == INVALID_SOCKET) {
         wrong = "fast lane: Windows' file sharing doesn't answer";
-    } else if (!greet(lane, *id, secret)) {
+    } else if (!greet(lane, *id, secret, carried)) {
         wrong = "fast lane: not lsw-client at the other end";
     }
     if (wrong) {
         say(wrong);
         sendNow(LaneFailed, *id);
     } else {
-        Pair out{files, lane}, in{lane, files};
-        HANDLE other = CreateThread(nullptr, 0, copyThread, &in, 0, nullptr);
-        copyThread(&out);
+        carried.lane = lane;
+        carried.files = files;
+        HANDLE other = CreateThread(nullptr, 0, sealThread, &carried, 0, nullptr);
+        openFrames(carried);
         WaitForSingleObject(other, INFINITE);
         CloseHandle(other);
     }

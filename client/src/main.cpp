@@ -575,7 +575,7 @@ int main(int argc, char **argv)
                     client.bridge().send(bridgeproto::Details, "facts");
                     client.bridge().send(bridgeproto::Details, "usage");
                 }
-                if (version >= 35 && lane) {
+                if (version >= 36 && lane) {
                     lane->closeAll();
                     lane->offer();
                 }

@@ -14,6 +14,7 @@ BuildRequires:  freerdp-devel >= 3.32
 BuildRequires:  libwinpr-devel
 BuildRequires:  libusb1-devel
 BuildRequires:  wayland-devel
+BuildRequires:  openssl-devel
 BuildRequires:  wayland-protocols-devel
 BuildRequires:  mingw64-gcc-c++
 BuildRequires:  mingw64-winpthreads-static
