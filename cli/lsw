@@ -2018,7 +2018,8 @@ PACKETS = "65520"  # Podman's network carries these whole; with the usual 1500 b
 def open_lane(m):
     """A socket Windows can connect to without any port being opened: (socket, address for Windows), or None.
     Podman's containers are this user's: it listens in the container's own network, where Windows' gateway leads.
-    Docker's are root's: it listens on the bridge between them and this computer."""
+    Nothing else is in that network, so what goes through needs no encryption of its own.
+    Not for Docker yet: its bridge can have other containers on it, which could listen or change things."""
     try:
         if m["kind"] == "podman":
             pid = subprocess.run(["podman", "inspect", "--format", "{{.State.Pid}}", m["container"]], text=True, capture_output=True).stdout.strip()
@@ -2035,16 +2036,6 @@ def open_lane(m):
                 here.settimeout(2)
                 _, fds, _, _ = socket.recv_fds(here, 1, 1)
             return (socket.socket(fileno=fds[0]), "gateway") if fds else None
-        if m["kind"] == "docker":
-            r = subprocess.run(["docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.Gateway}} {{end}}", m["container"]], text=True, capture_output=True)
-            for address in r.stdout.split():
-                s = socket.socket()
-                try:
-                    s.bind((address, 0))
-                    s.listen(64)
-                    return s, address
-                except OSError:
-                    s.close()
     except (OSError, subprocess.TimeoutExpired):
         pass
     return None

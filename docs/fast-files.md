@@ -21,3 +21,15 @@ of Windows, 30 MB/s in. Measured on a Podman Windows, 1 GB each, memory to memor
   lsw's virtual machines block Windows from this computer on purpose and need a
   way of their own. Remote PCs keep the channel, which can be made faster too.
 - Files Linux lends to Windows (`\\tsclient`) go the same slow way today.
+
+## Since then
+
+- The lane is built for Podman and carries Windows' disks. 256 MB copied as
+  Files does: 79-93 MB/s out, 24-27 in. `smbclient`, which sends many blocks at
+  once, gets 245-255 in over the same lane: GNOME's gvfs waits for each block.
+- Next: files moved by lsw's own two ends, many blocks at a time, shown in Linux
+  as a folder.
+- **Docker must not get the lane before its traffic is encrypted** (AES-GCM,
+  with keys made from the secret and both sides' random numbers): other
+  containers can share its bridge, and the greeting alone doesn't protect what
+  follows it.

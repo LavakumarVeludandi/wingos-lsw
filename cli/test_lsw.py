@@ -662,6 +662,20 @@ class SeveralMachines(unittest.TestCase):
             self.assertIn("Shut down b if", said.call_args.args[1])
 
 
+class FastLane(unittest.TestCase):
+    def test_only_where_nobody_else_is(self):
+        from unittest import mock
+        with mock.patch.object(lsw.subprocess, "run") as run:
+            for kind in ("docker", "libvirt", "remote"):
+                self.assertIsNone(lsw.open_lane({"kind": kind, "container": "c"}))
+            run.assert_not_called()
+
+    def test_a_stopped_container_has_none(self):
+        from unittest import mock
+        with mock.patch.object(lsw.subprocess, "run", return_value=mock.Mock(stdout="0\n")):
+            self.assertIsNone(lsw.open_lane({"kind": "podman", "container": "c"}))
+
+
 class FirstApp(unittest.TestCase):
     """What the first app of a connection hands to the client."""
 
