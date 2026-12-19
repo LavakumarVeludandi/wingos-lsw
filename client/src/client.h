@@ -189,6 +189,8 @@ private:
     std::thread m_thread;
     std::atomic<bool> m_running = false;
     std::atomic<bool> m_stopping = false;
+    // Windows let the account in but gave it no session (see logonErrorInfo).
+    std::atomic<bool> m_noSession = false;
     QSize m_physical;
     double m_scale = 1.0;
     QList<Monitor> m_layout;

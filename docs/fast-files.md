@@ -39,3 +39,7 @@ of Windows, 30 MB/s in. Measured on a Podman Windows, 1 GB each, memory to memor
 - Docker, on its default bridge, encrypted, 256 MB as Files copies it: 48-75 MB/s
   in, 51-125 out. 300 files of 10 KB: 4.8 s in, 1.4 s out. Not tried yet: a
   container on a network of its own (compose).
+- Windows' own file sharing gives C$ only where `LocalAccountTokenFilterPolicy`
+  is set, which lsw does for Windows it installs, since 19 December. An older
+  one answers "access denied", with the lane or without. Files moved by the
+  helper itself, as the signed-in user, won't need it.

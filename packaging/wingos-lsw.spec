@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        31%{?dist}
+Release:        32%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -79,6 +79,10 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-32
+- Copying from and to Windows' disks in Files is much faster with Podman and Docker: a connection of its own, encrypted, with the old way behind it (for Windows installed by lsw 0.1.0-25 or later: others may refuse their disks)
+- Opening an app soon after Windows started no longer ends with nothing open
+
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-31
 - Open With lists every Windows app for the files it knows, and opens files from any folder; it never replaces the app you use now
 - Same Folders works for Videos, and moves a folder wholly or not at all

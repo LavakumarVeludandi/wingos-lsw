@@ -346,10 +346,17 @@ struct ClientCallbacks {
         return 0;
     }
 
-    static int logonErrorInfo(freerdp *, UINT32 data, UINT32 type)
+    static int logonErrorInfo(freerdp *instance, UINT32 data, UINT32 type)
     {
         qInfo("lsw-client: logon %s [%s] at %lld ms", freerdp_get_logon_error_info_data(data), freerdp_get_logon_error_info_type(type),
               connectClock.isValid() ? qint64(connectClock.elapsed()) : -1);
+        // Seen soon after Windows started, when the last connection to the
+        // session had only just gone: Windows shows a message on its sign-in
+        // screen, which an app's connection has no place for, and signs out
+        // after 30 seconds. A moment later it works.
+        if (data == LOGON_FAILED_OTHER && type == 0 && freerdp_settings_get_bool(instance->context->settings, FreeRDP_RemoteApplicationMode)) {
+            clientOf(instance->context)->m_noSession = true;
+        }
         return 1;
     }
 
@@ -1007,7 +1014,24 @@ void Client::run()
                      || code == FREERDP_ERROR_CONNECT_WRONG_PASSWORD || code == FREERDP_ERROR_CONNECT_ACCOUNT_RESTRICTION;
         qWarning("lsw-client: connection failed: %s: %s", qPrintable(error), freerdp_get_last_error_string(code));
     } else {
+        int retries = 10;
         while (!freerdp_shall_disconnect_context(m_context)) {
+            if (m_noSession && !m_stopping && retries > 0) {
+                --retries;
+                qInfo("lsw-client: Windows isn't ready to give the session back; trying again");
+                Q_EMIT connectionLost();
+                for (int i = 0; i < 20 && !m_stopping; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                m_noSession = false;
+                m_appRequested = false;  // It never reached a session.
+                if (m_stopping || !freerdp_reconnect(instance)) {
+                    error = QStringLiteral("no session");
+                    break;
+                }
+                Q_EMIT connectionBack();
+                continue;
+            }
             HANDLE handles[MAXIMUM_WAIT_OBJECTS] = {};
             const DWORD count = freerdp_get_event_handles(m_context, handles, ARRAYSIZE(handles));
             if (count == 0) {
@@ -1033,8 +1057,12 @@ void Client::run()
             }
         }
         const UINT32 info = freerdp_error_info(instance);
+        qInfo("lsw-client: the connection ended: %s%s", freerdp_get_error_info_name(info), m_stopping ? ", as asked" : "");
         if (error.isEmpty() && info != ERRINFO_SUCCESS && info != ERRINFO_LOGOFF_BY_USER && info != ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER) {
             error = QString::fromUtf8(freerdp_get_error_info_name(info));
+        }
+        if (error.isEmpty() && m_noSession) {
+            error = QStringLiteral("no session");
         }
         if (!error.isEmpty()) {
             qWarning("lsw-client: disconnected: %s", qPrintable(error));
