@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 29;
+inline constexpr int helperVersion = 30;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -77,7 +77,8 @@ enum Type : quint8 {
     // flash its taskbar button.
     Attention = 16,
     // Client to helper: end the program with this process id (u32), frozen
-    // or not closing; only one of the session's own.
+    // or not closing; only one of the session's own. A Store app's id may
+    // follow (UTF-8): that app's programs are ended instead.
     ForceQuit = 17,
     // Client to helper: "dark" or "light", as GNOME is.
     Theme = 18,

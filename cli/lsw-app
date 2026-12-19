@@ -544,7 +544,7 @@ class MachinePage(Adw.NavigationPage):
             self.window.toast(str(e))
 
     def app_row(self, app):
-        row = Adw.ActionRow(title=GLib.markup_escape_text(app["name"]), subtitle=GLib.markup_escape_text(app["program"]),
+        row = Adw.ActionRow(title=GLib.markup_escape_text(app["name"]), subtitle=GLib.markup_escape_text("Store app" if app["program"].startswith("shell:") else app["program"]),
                             subtitle_lines=1, activatable=True)
         row.add_prefix(icon_image(app.get("icon")))
         grid = Gtk.ToggleButton(icon_name="view-app-grid-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],

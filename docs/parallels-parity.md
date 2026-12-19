@@ -12,7 +12,7 @@ The rest can be done from the Linux side over RDP.
 |---|---|---|---|
 | Windows apps sit beside Mac apps, no Windows desktop | The same, as Wayland windows | Works | |
 | Each app has its own Dock icon and can be kept there | Dash, pin to dash | Works | |
-| All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Works: the helper sends the Start menu; new apps get an entry (in a "Windows" folder on GNOME) and a notification, uninstalled ones go. Store (UWP) apps not yet | |
+| All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Works: the helper sends the Start menu; new apps get an entry (in a "Windows" folder on GNOME) and a notification, uninstalled ones go. Store apps too, by their id; they open without files | |
 | Opening an app starts or resumes Windows first | The same | Works: a stopped machine is started, a paused one resumed | |
 | Windows tray icons in the Mac menu bar | Top bar | Works, with their menus and messages; not yet seen on a real desktop | |
 | Windows Start menu from the menu bar icon | Top bar icon listing the apps | Works while connected | |

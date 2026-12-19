@@ -280,6 +280,10 @@ def program_parts(program):
     return exe, app_id, stem
 
 
+# A Store app, by its id in Windows' list of apps.
+STORE_APP = re.compile(r"shell:AppsFolder\\[\w.-]+_[a-z0-9]{13}![\w.-]+", re.IGNORECASE | re.ASCII)
+
+
 def windows_args(args):
     """One Windows command line from separate arguments (CommandLineToArgvW's rules)."""
     out = []
@@ -311,6 +315,10 @@ def run(name, m, program, args, title=None, app=None):
     icon = (app or {}).get("icon", "")
     image = re.split(r"[\\/]", exe)[-1]
     cmdline = windows_args([to_windows_path(x, m) for x in args])
+    if STORE_APP.fullmatch(program):
+        if args:
+            raise Failure(f"{title} is a Store app: it opens without files. Open the file from inside it.")
+        exe, image, cmdline = "explorer.exe", program.split("\\")[-1], program
     if desktop_open(name):
         raise Failure(f"The whole Windows desktop of '{name}' is open, and Windows has one session per account: "
                       "open the app there, or close the desktop to have apps in their own windows.")
@@ -1077,6 +1085,7 @@ def sync_apps(machine_name, m, found):
     icons = ICONS / machine_name
     icons.mkdir(parents=True, exist_ok=True)
     seen, added = set(), []
+    names = {a["name"].lower() for a in apps}
 
     def write_icon(app, data):
         try:
@@ -1090,7 +1099,8 @@ def sync_apps(machine_name, m, found):
 
     for f in found:
         program, name = str(f.get("program", "")), str(f.get("name", "")).strip()
-        if not name or not re.fullmatch(r"[A-Za-z]:\\[^\n]*\.exe", program, re.IGNORECASE):
+        store = bool(STORE_APP.fullmatch(program))
+        if not name or not (store or re.fullmatch(r"[A-Za-z]:\\[^\n]*\.exe", program, re.IGNORECASE)):
             continue
         seen.add(program.lower())
         known = by_program.get(program.lower())
@@ -1098,6 +1108,8 @@ def sync_apps(machine_name, m, found):
             if not known.get("icon"):
                 write_icon(known, f.get("icon"))
             continue
+        if store and name.lower() in names:
+            continue  # Notepad is there already, as notepad.exe.
         app_id = base = slug(name)
         n = 2
         while app_id in ids:
@@ -1107,7 +1119,10 @@ def sync_apps(machine_name, m, found):
         apps.append(app)
         by_program[program.lower()], ids = app, ids | {app_id}
         added.append(app)
-    removed = [a for a in apps if a.get("source") == "start" and a["program"].lower() not in seen]
+    # Every Windows has some Store apps (Settings): none at all is a failed scan.
+    stores = any(STORE_APP.fullmatch(p) for p in seen)
+    removed = [a for a in apps if a.get("source") == "start" and a["program"].lower() not in seen
+               and (stores or not STORE_APP.fullmatch(a["program"]))]
     m["apps"] = [a for a in apps if a not in removed]
     return added, removed
 

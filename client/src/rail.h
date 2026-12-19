@@ -97,6 +97,11 @@ public:
     // Ends the programs of an app's windows in Windows (closeStalled for
     // each); false when it has none open.
     bool forceQuit(const QString &appId);
+    // Windows made this window active, or flashed it: an app asked for that
+    // was open already has its loading window closed and comes forward.
+    void reopenStoreApp(quint32 token);
+    void askProcess(quint32 id, int times);
+    void noticeActivation(quint32 active, bool flashed = false);
     quint32 pidOf(quint32 id) const { return m_pids.value(id); }
     // Windows' notifications reach GNOME through lsw-bridge: Windows' own
     // popup for them is not shown as well.
@@ -186,7 +191,6 @@ private:
     void process(quint32 id, const QString &image, const QString &appUserModel, quint32 pid);
     void cloak(quint32 id, bool cloaked);
     void giveBack(RailWindow *window);
-    void noticeActivation(quint32 active);
     void closeUnanswered(quint32 id, bool end);
     void closeGrace(quint32 id, bool last);
     void notifyUnsaved(quint32 id);

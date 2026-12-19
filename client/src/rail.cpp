@@ -69,7 +69,14 @@ const QSet<QString> neverAsk = {
     QStringLiteral("calc.exe"), QStringLiteral("systemsettings.exe"), QStringLiteral("taskmgr.exe"),
     QStringLiteral("control.exe"), QStringLiteral("regedit.exe"), QStringLiteral("magnify.exe"),
     QStringLiteral("osk.exe"), QStringLiteral("snippingtool.exe"),
+    QStringLiteral("microsoft.windowscalculator_8wekyb3d8bbwe!app"),
+    QStringLiteral("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"),
 };
+// How often Windows is asked for a window's program, and how long between.
+constexpr int processAsks = 8;
+constexpr int processAskAgainMs = 1500;
+// How long a Store app that is open already has for a new window.
+constexpr int storeReopenMs = 5000;
 constexpr int closeAskingMs = 1200;
 constexpr int closeEndMs = 10000;
 constexpr int lostHideMs = 2000;
@@ -82,6 +89,19 @@ const QString genericAppId = QStringLiteral("windows-app");
 QString exeOf(const QString &path)
 {
     return path.section(u'\\', -1).section(u'/', -1).toLower();
+}
+
+// A Store app's id (Package_publisher!App), as m_processes keeps it.
+bool isStoreApp(const QString &program)
+{
+    return program.contains(u'!');
+}
+
+// The app id of a program lsw has no entry for.
+QString ownAppId(const QString &program)
+{
+    return QStringLiteral("windows-")
+        + (isStoreApp(program) ? program.section(u'!', 0, 0).section(u'_', 0, 0).section(u'.', -1) : program.section(u'.', 0, 0));
 }
 
 // Menus, tooltips and other windows that belong to another and never take
@@ -364,8 +384,12 @@ quint32 Rail::prepare(const QString &appId, const QString &title, const QString 
     connect(p.timeout, &QTimer::timeout, this, [this, token] { loadingTimedOut(token); });
     p.timeout->start(loadingTimeoutMs);
     m_placeholders.insert(token, p);
-    if (!p.program.isEmpty()) {
+    if (!p.program.isEmpty() && !isStoreApp(p.program)) {  // The helper watches .exe files.
         Q_EMIT watchProgram(token, p.program);
+    } else if (!p.program.isEmpty()) {
+        // Many Store apps have one window, and Windows doesn't always say
+        // that it was asked for again.
+        QTimer::singleShot(storeReopenMs, this, [this, token] { reopenStoreApp(token); });
     }
     if (delayMs <= 0) {
         showAs(window, 0x05);
@@ -417,7 +441,7 @@ QList<QPair<quint32, QString>> Rail::waitingPrograms() const
 {
     QList<QPair<quint32, QString>> out;
     for (auto p = m_placeholders.cbegin(); p != m_placeholders.cend(); ++p) {
-        if (!p->program.isEmpty()) {
+        if (!p->program.isEmpty() && !isStoreApp(p->program)) {
             out.append({p.key(), p->program});
         }
     }
@@ -633,7 +657,7 @@ QString Rail::appIdFor(quint32 id) const
     }
     // A program nothing is known about still groups its own windows.
     if (!exe.isEmpty()) {
-        return QStringLiteral("windows-") + exe.section(u'.', 0, 0);
+        return ownAppId(exe);
     }
     return genericAppId;
 }
@@ -845,6 +869,12 @@ void Rail::realize(quint32 id)
         log(id, QStringLiteral("not shown: see-through, beside an app window rather than over one"));
         return;
     }
+    // The inside of a Store app, still listed on its own for a moment after
+    // reconnecting: it is part of the app's frame, which is shown.
+    if ((s.style & WS_CHILD) && (s.style & WS_CAPTION) != WS_CAPTION && !s.owner) {
+        log(id, QStringLiteral("not shown: a part of another window"));
+        return;
+    }
     // Left minimised in Windows before this session (an admin console, an
     // app from an earlier session): nobody here asked for it, so it does not
     // turn up on the desktop as an empty window. It appears when Windows
@@ -894,9 +924,8 @@ void Rail::realize(quint32 id)
         if (!m_processes.contains(id) && !m_askedProcess.contains(id)) {
             // Which program this is decides which loading window it takes;
             // Windows answers within a few milliseconds.
-            m_askedProcess.insert(id);
             m_deciding.insert(id);
-            m_client->requestProcess(id);
+            askProcess(id, processAsks);
             QTimer::singleShot(processWaitMs, this, [this, id] {
                 if (m_deciding.remove(id)) {
                     log(id, QStringLiteral("no answer about its program; matched by name"));
@@ -915,7 +944,7 @@ void Rail::realize(quint32 id)
             QString app = w->appId();
             if (app == genericAppId && m_processes.contains(id)) {
                 // A loading window that did not know its app: the program's.
-                app = QStringLiteral("windows-") + m_processes.value(id).section(u'.', 0, 0);
+                app = ownAppId(m_processes.value(id));
             }
             m_adopted.remove(token);
             w->deleteLater();
@@ -930,7 +959,7 @@ void Rail::realize(quint32 id)
                 // The loading window did not know its app (a program Windows
                 // mode has no entry for); Windows has just named the program,
                 // which groups its windows and is never the generic W.
-                w->setAppId(QStringLiteral("windows-") + m_processes.value(id).section(u'.', 0, 0));
+                w->setAppId(ownAppId(m_processes.value(id)));
             }
             if (!m_apps.contains(id)) {
                 m_apps.insert(id, w->appId());
@@ -942,8 +971,7 @@ void Rail::realize(quint32 id)
     if (!w) {
         w = new RailWindow(this, m_client, appIdFor(id));
         if (!m_processes.contains(id) && !m_askedProcess.contains(id) && !popup) {
-            m_askedProcess.insert(id);
-            m_client->requestProcess(id);
+            askProcess(id, processAsks);
         }
         const QIcon known = m_programIcons.value(m_processes.value(id));
         if (!known.isNull()) {
@@ -1236,7 +1264,13 @@ void Rail::log(quint32 id, const QString &what) const
 
 void Rail::process(quint32 id, const QString &image, const QString &appUserModel, quint32 pid)
 {
-    const QString exe = exeOf(image);
+    // Store apps' windows belong to one program of Windows', so their id
+    // tells them apart; one lsw started by its id goes by that too.
+    QString exe = exeOf(image);
+    const QString store = appUserModel.toLower();
+    if (isStoreApp(store) && (exe == QLatin1String("applicationframehost.exe") || m_programApps.contains(store))) {
+        exe = store;
+    }
     m_processes.insert(id, exe);
     m_pids.insert(id, pid);
     if (auto it = m_closing.find(id); it != m_closing.end()) {
@@ -1267,7 +1301,7 @@ void Rail::process(quint32 id, const QString &image, const QString &appUserModel
     } else if (app.isEmpty() && w->appId() == genericAppId && !exe.isEmpty()) {
         // Its program's own id, even if the generic one was recorded for it
         // while the program was unknown.
-        const QString own = QStringLiteral("windows-") + exe.section(u'.', 0, 0);
+        const QString own = ownAppId(exe);
         m_apps.insert(id, own);
         w->setAppId(own);
     }
@@ -1329,14 +1363,50 @@ void Rail::giveBack(RailWindow *w)
     }
 }
 
-void Rail::noticeActivation(quint32 active)
+void Rail::askProcess(quint32 id, int times)
+{
+    m_askedProcess.insert(id);
+    m_client->requestProcess(id);
+    if (times > 1) {
+        // Just after connecting Windows leaves some of these unanswered.
+        QTimer::singleShot(processAskAgainMs, this, [this, id, times] {
+            if (m_pending.contains(id) && !m_processes.contains(id)) {
+                askProcess(id, times - 1);
+            }
+        });
+    }
+}
+
+void Rail::reopenStoreApp(quint32 token)
+{
+    const auto it = m_placeholders.constFind(token);
+    if (it == m_placeholders.cend()) {
+        return;
+    }
+    if (it->cold && it->age.elapsed() < 3 * storeReopenMs) {  // Still connecting for part of that time.
+        QTimer::singleShot(storeReopenMs, this, [this, token] { reopenStoreApp(token); });
+        return;
+    }
+    for (auto w = m_windows.cbegin(); w != m_windows.cend(); ++w) {
+        if (m_processes.value(w.key()) == it->program && w.value()->isVisible() && !w.value()->loading() && !w.value()->isPopup()) {
+            log(w.key(), QStringLiteral("open already and no new window came; loading window %1 closes").arg(token));
+            RailWindow *window = w.value();
+            cancel(token, QStringLiteral("window"));
+            window->requestActivate();
+            return;
+        }
+    }
+}
+
+void Rail::noticeActivation(quint32 active, bool flashed)
 {
     // An app that is already open often only brings its window forward
     // when it is opened again (a second Explorer, a document app showing
     // its one window): no new window comes, and the loading window would
     // wait for ever. When Windows makes an existing window of the program
     // active and nothing new has come a moment later, the loading window
-    // closes and that window comes forward.
+    // closes and that window comes forward. Windows may only flash it
+    // (Settings, already open): the same, and it is brought forward here.
     const QString exe = m_processes.value(active);
     RailWindow *existing = m_windows.value(active);
     if (exe.isEmpty() || !existing || existing->loading()) {
@@ -1347,8 +1417,8 @@ void Rail::noticeActivation(quint32 active)
             continue;
         }
         const quint32 token = it.key();
-        QTimer::singleShot(1500, this, [this, token, active] {
-            if (!m_placeholders.contains(token) || m_active != active) {
+        QTimer::singleShot(1500, this, [this, token, active, flashed] {
+            if (!m_placeholders.contains(token) || (m_active != active && !flashed)) {
                 return;
             }
             log(active, QStringLiteral("already open and brought forward; loading window %1 closes").arg(token));
@@ -1725,7 +1795,7 @@ void Rail::closeUnanswered(quint32 id, bool end)
     // Nothing unsaved and no answer: the app is stuck. It is ended quietly
     // in Windows, unless its process has other windows still open here.
     for (auto w = m_windows.cbegin(); w != m_windows.cend(); ++w) {
-        if (w.key() != id && it->pid && m_pids.value(w.key()) == it->pid && !m_closing.contains(w.key()) && w.value()->isVisible()) {
+        if (w.key() != id && it->pid && m_pids.value(w.key()) == it->pid && m_processes.value(w.key()) == m_processes.value(id) && !m_closing.contains(w.key()) && w.value()->isVisible()) {
             log(id, QStringLiteral("did not close; its program has other windows open, so it stays in the background"));
             return;
         }

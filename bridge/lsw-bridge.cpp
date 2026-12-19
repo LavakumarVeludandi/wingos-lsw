@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <windows.h>
+#include <appmodel.h>
 #include <knownfolders.h>
 #include <ole2.h>
 #include <psapi.h>
@@ -27,7 +28,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "29";
+constexpr char version[] = "30";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -122,7 +123,7 @@ DWORD WINAPI watchThread(void *arg);
 DWORD WINAPI dropThread(void *arg);
 DWORD WINAPI foldersThread(void *arg);
 void sendLinksToLinux(bool on);
-void forceQuit(uint32_t pid);
+void forceQuit(uint32_t pid, const std::string &storeApp);
 DWORD WINAPI linuxAppsThread(void *arg);
 void setTheme(bool dark);
 // The drag-out thread and what it is told (see "drags out").
@@ -142,10 +143,10 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
         CloseHandle(CreateThread(nullptr, 0, linuxAppsThread, nullptr, 0, nullptr));
         return;
     }
-    if (type == ForceQuit && payload.size() == 4) {
+    if (type == ForceQuit && payload.size() >= 4 && payload.size() < 4 + 512) {
         uint32_t pid = 0;
         std::memcpy(&pid, payload.data(), 4);
-        forceQuit(pid);
+        forceQuit(pid, payload.substr(4));
         return;
     }
     if (type == Theme && (payload == "dark" || payload == "light")) {
@@ -514,6 +515,34 @@ std::wstring knownFolder(REFKNOWNFOLDERID id)
     return out;
 }
 
+// Store apps, which have no shortcut: Windows' own list of apps names them by
+// their id, Package_publisher!App. Parts of Windows' shell aren't apps.
+void scanStoreApps(std::map<std::wstring, FoundApp> &found)
+{
+    IShellItem *folder = nullptr;
+    IEnumShellItems *items = nullptr;
+    if (FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&folder)))) {
+        say("can't list the Store apps");
+        return;
+    }
+    if (SUCCEEDED(folder->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items)))) {
+        IShellItem *item = nullptr;
+        while (items->Next(1, &item, nullptr) == S_OK) {
+            wchar_t *id = nullptr, *name = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &id)) && SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name))
+                && wcschr(id, L'!') && lower(id).rfind(L"microsoftwindows.client.", 0) != 0) {
+                const std::wstring path = std::wstring(L"shell:AppsFolder\\") + id;
+                found[lower(path)] = {name, path, path};
+            }
+            CoTaskMemFree(id);
+            CoTaskMemFree(name);
+            item->Release();
+        }
+        items->Release();
+    }
+    folder->Release();
+}
+
 // The AppList payload (client/src/bridgeproto.h, parseApps).
 std::string appList(const std::wstring folders[2])
 {
@@ -528,6 +557,7 @@ std::string appList(const std::wstring folders[2])
         }
     }
     link->Release();
+    scanStoreApps(found);
     auto number = [](std::string &out, uint32_t n, int bytes) {
         for (int i = 0; i < bytes; ++i) {
             out.push_back(char((n >> (8 * i)) & 0xff));
@@ -554,7 +584,7 @@ DWORD WINAPI appsThread(void *)
 {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const std::wstring folders[2] = {knownFolder(FOLDERID_CommonPrograms), knownFolder(FOLDERID_Programs)};
-    HANDLE waits[3] = {connectedEvent, INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
+    HANDLE waits[4] = {connectedEvent, INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
     DWORD count = 1;
     for (const std::wstring &f : folders) {
         HANDLE h = f.empty() ? INVALID_HANDLE_VALUE
@@ -562,6 +592,12 @@ DWORD WINAPI appsThread(void *)
         if (h != INVALID_HANDLE_VALUE) {
             waits[count++] = h;
         }
+    }
+    // A Store app leaves the Start menu's folders alone, but has one here.
+    const std::wstring packages = knownFolder(FOLDERID_LocalAppData) + L"\\Packages";
+    HANDLE h = FindFirstChangeNotificationW(packages.c_str(), FALSE, FILE_NOTIFY_CHANGE_DIR_NAME);
+    if (h != INVALID_HANDLE_VALUE) {
+        waits[count++] = h;
     }
     std::string last;
     for (;;) {
@@ -1075,8 +1111,46 @@ void tell(const char *what)
     sendNow(FoldersDone, what);
 }
 
-void forceQuit(uint32_t pid)
+// Ends a Store app by its id. Its window belongs to a program of Windows'
+// that holds every Store app's, which must stay.
+void quitStoreApp(const std::string &storeApp)
 {
+    std::wstring want(storeApp.size(), L'\0');
+    want.resize(size_t(MultiByteToWideChar(CP_UTF8, 0, storeApp.data(), int(storeApp.size()), want.data(), int(want.size()))));
+    want = lower(want);
+    DWORD mine = 0, session = 0;
+    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (all == INVALID_HANDLE_VALUE || !ProcessIdToSessionId(GetCurrentProcessId(), &mine)) {
+        return;
+    }
+    int ended = 0;
+    PROCESSENTRY32W p{};
+    p.dwSize = sizeof(p);
+    for (BOOL more = Process32FirstW(all, &p); more; more = Process32NextW(all, &p)) {
+        if (!ProcessIdToSessionId(p.th32ProcessID, &session) || session != mine) {
+            continue;
+        }
+        HANDLE process = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p.th32ProcessID);
+        if (!process) {
+            continue;
+        }
+        wchar_t id[130];  // APPLICATION_USER_MODEL_ID_MAX_LENGTH, which MinGW lacks.
+        UINT32 size = 130;
+        if (GetApplicationUserModelId(process, &size, id) == ERROR_SUCCESS && lower(id) == want && TerminateProcess(process, 1)) {
+            ++ended;
+        }
+        CloseHandle(process);
+    }
+    CloseHandle(all);
+    tell(("force quit: a Store app, programs ended: " + std::to_string(ended)).c_str());
+}
+
+void forceQuit(uint32_t pid, const std::string &storeApp)
+{
+    if (!storeApp.empty()) {
+        quitStoreApp(storeApp);
+        return;
+    }
     DWORD session = 0, mine = 0;
     if (pid == 0 || pid == GetCurrentProcessId() || !ProcessIdToSessionId(pid, &session) || !ProcessIdToSessionId(GetCurrentProcessId(), &mine)
         || session != mine) {
@@ -1093,7 +1167,7 @@ void forceQuit(uint32_t pid)
     const bool named = QueryFullProcessImageNameW(process, 0, image, &size);
     const std::wstring name = named ? lower(image) : L"";
     // Ending these would end the session, not an app.
-    for (const wchar_t *keep : {L"\\explorer.exe", L"\\rdpshell.exe", L"\\rdpinit.exe", L"\\dwm.exe", L"\\csrss.exe", L"\\winlogon.exe"}) {
+    for (const wchar_t *keep : {L"\\explorer.exe", L"\\rdpshell.exe", L"\\rdpinit.exe", L"\\dwm.exe", L"\\csrss.exe", L"\\winlogon.exe", L"\\applicationframehost.exe"}) {
         if (name.size() > wcslen(keep) && name.compare(name.size() - wcslen(keep), std::wstring::npos, keep) == 0) {
             tell("force quit: a part of Windows, left running");
             CloseHandle(process);

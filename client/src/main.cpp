@@ -457,9 +457,10 @@ int main(int argc, char **argv)
     }
     // A frozen app, or one whose window closed here without Windows closing
     // it: its program is ended.
-    QObject::connect(&rail, &Rail::closeStalled, &app, [&](quint32, quint32 pid, const QString &) {
-        if (helperRunning >= 20 && pid) {
-            client.bridge().send(bridgeproto::ForceQuit, bridgeproto::u32(pid));
+    QObject::connect(&rail, &Rail::closeStalled, &app, [&](quint32, quint32 pid, const QString &program) {
+        const bool store = program.contains(u'!');  // By its id: the process is Windows', shared by all of them.
+        if (helperRunning >= (store ? 30 : 20) && pid) {
+            client.bridge().send(bridgeproto::ForceQuit, bridgeproto::u32(pid) + (store ? program.toUtf8() : QByteArray()));
         }
     });
     QObject::connect(&client, &Client::bridgeMessage, &app, [&](quint8 type, const QByteArray &payload) {
@@ -547,8 +548,9 @@ int main(int argc, char **argv)
             }
         } else if (type == bridgeproto::Attention && payload.size() == 4) {
             if (RailWindow *w = rail.window(bridgeproto::u32At(payload, 0))) {
-                qInfo("lsw-client: a window wants attention");
+                qInfo("lsw-client: window %08x wants attention", bridgeproto::u32At(payload, 0));
                 w->alert(0);  // GNOME: "… is ready".
+                rail.noticeActivation(bridgeproto::u32At(payload, 0), true);
             }
         } else if (type == bridgeproto::FoldersDone) {
             qInfo("lsw-client: lsw-bridge: %s", payload.left(500).constData());

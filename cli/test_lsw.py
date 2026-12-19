@@ -266,6 +266,37 @@ class StartMenu(unittest.TestCase):
             self.assertEqual(lsw.sync_apps("pc", m, []), ([], []))
 
 
+class StoreApps(unittest.TestCase):
+    CALC = "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+
+    def test_listed_by_id(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            lsw.ICONS = Path(d)
+            m = {"apps": [{"id": "notepad", "name": "Notepad", "program": "notepad.exe", "source": "winapps"}]}
+            exe = {"name": "X", "program": "C:\\x.exe"}
+            added, _ = lsw.sync_apps("pc", m, [exe, {"name": "Calculator", "program": self.CALC},
+                                               {"name": "Notepad", "program": "shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"},
+                                               {"name": "Bad", "program": self.CALC + ",x"}, {"name": "Bad", "program": "shell:Startup"}])
+            self.assertEqual([a["id"] for a in added], ["x", "calculator"])
+            # A list without any Store app is a failed scan of them.
+            self.assertEqual(lsw.sync_apps("pc", m, [exe]), ([], []))
+
+    def test_started_through_explorer(self):
+        from unittest import mock
+        sent = []
+        with mock.patch.object(lsw, "desktop_open", return_value=False), mock.patch.object(lsw, "client_running", return_value=True), \
+                mock.patch.object(lsw, "connected_machine", return_value="pc"), \
+                mock.patch.object(lsw, "gdbus", side_effect=lambda *a: sent.append(a) or "(true,)"):
+            app = {"id": "calculator", "name": "Calculator", "program": self.CALC}
+            lsw.run("pc", {}, None, [], app=app)
+            self.assertIn("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", sent[0][4])
+            self.assertEqual(sent[1][1], lsw.gvariant_string("explorer.exe"))
+            self.assertEqual(sent[1][2], lsw.gvariant_string(self.CALC))
+            with self.assertRaises(lsw.Failure):
+                lsw.run("pc", {}, None, ["/tmp/x"], app=app)
+
+
 class StartAtLogin(unittest.TestCase):
     def test_entry_follows_machines(self):
         import tempfile
