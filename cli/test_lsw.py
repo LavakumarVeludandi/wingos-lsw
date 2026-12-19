@@ -509,6 +509,68 @@ class Image(unittest.TestCase):
             lsw.cmd_compose(args)
 
 
+class OpenWith(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.home = Path(self.dir.name) / "home"
+        for d in ("Work", ".secret", "Shared/ro"):
+            (self.home / d).mkdir(parents=True)
+        for patch in (mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.dir.name + "/run"}), mock.patch.object(lsw.Path, "home", return_value=self.home)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def file(self, name):
+        path = self.home / name
+        path.write_text("old")
+        return str(path)
+
+    def test_saving_the_way_word_does_reaches_the_original(self):
+        path = self.file("Work/letter.docx")
+        seen = lsw.windows_file(path, "pc", {"kind": "podman"})
+        self.assertRegex(seen, r"^\\\\tsclient\\lsw-drop\\open-[0-9a-f]{12}\\letter\.docx$")
+        here = lsw.drop_dir("pc") / seen.split("\\")[-2]
+        (here / "~new.tmp").write_text("new")
+        os.replace(here / "~new.tmp", here / "letter.docx")
+        self.assertEqual(Path(path).read_text(), "new")
+        self.assertEqual(lsw.windows_file(path, "pc", {"kind": "podman"}), seen)  # Again: the same place.
+
+    def test_shared_folders_come_first(self):
+        path = self.file("Shared/a.txt")
+        m = {"kind": "podman", "folders": [{"name": "Shared", "path": str(self.home / "Shared")}]}
+        self.assertEqual(lsw.windows_file(path, "pc", m), r"\\tsclient\Shared\a.txt")
+        self.assertFalse(lsw.drop_dir("pc").exists())
+
+    def test_what_is_never_lent(self):
+        plain = {"kind": "podman"}
+        ro = {"kind": "podman", "folders": [{"name": "ro", "path": str(self.home / "Shared" / "ro"), "read_only": True}]}
+        for name, m in (("a.txt", plain), (".secret/key", plain), ("Shared/b.txt", ro), ("Work/c.txt", {"kind": "podman", "isolated": True}),
+                        ("Work/c.txt", {"kind": "podman", "bridge": False})):
+            with self.assertRaises(lsw.Failure, msg=name):
+                lsw.windows_file(self.file(name), "pc", m)
+        self.assertFalse(lsw.drop_dir("pc").exists())
+        with self.assertRaises(lsw.Failure):
+            lsw.lend_folder("pc", plain, "/etc/hostname")
+
+    def test_arguments_that_are_no_files_stay(self):
+        self.assertEqual(lsw.windows_file("/nowhere/x", "pc", {"kind": "podman"}), "/nowhere/x")
+        self.assertEqual(lsw.windows_file("--flag", "pc", {"kind": "podman"}), "--flag")
+
+    def test_types(self):
+        by_type = {"text/plain": ["txt", "asc"], "application/x-msdownload": ["exe"], "text/csv": ["csv"]}
+        self.assertEqual(lsw.types_of_extensions("csv;txt;exe;../x;", by_type), ["text/csv", "text/plain"])
+        self.assertEqual(lsw.types_of_extensions("", by_type), [])
+
+    def test_learned_from_windows(self):
+        from unittest import mock
+        m = {"apps": [{"id": "w", "name": "W", "program": "C:\\w.exe", "mime": ["a/b"], "source": "winapps"}, {"id": "s", "name": "S", "program": "C:\\s.exe", "mime": [], "source": "start"}]}
+        with mock.patch.object(lsw, "ICONS", self.home / "icons"), mock.patch.object(lsw, "extensions_by_type", return_value={"text/plain": ["txt"]}):
+            lsw.sync_apps("pc", m, [{"name": n, "program": f"C:\\{n}.exe", "exts": "txt"} for n in "wsn"])
+        self.assertEqual({a["id"]: a["mime"] for a in m["apps"]}, {"w": ["a/b"], "s": ["text/plain"], "n": ["text/plain"]})
+
+
 class DownloadProgress(unittest.TestCase):
     def test_from_the_containers_message(self):
         self.assertEqual(lsw.message_percent("<p>Downloading Windows 11 (12.7%)...</p>"), 12)

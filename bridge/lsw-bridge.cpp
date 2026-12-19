@@ -13,6 +13,7 @@
 #include <psapi.h>
 #include <tlhelp32.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <wtsapi32.h>
 
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <set>
 #include <memory>
 #include <deque>
 #include <vector>
@@ -32,7 +34,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "33";
+constexpr char version[] = "34";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -40,7 +42,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
-                   Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26 };
+                   Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -962,6 +964,69 @@ void scanStoreApps(std::map<std::wstring, FoundApp> &found)
     folder->Release();
 }
 
+// The program a kind of file opens with, lower case; "" when that is unclear.
+std::wstring programOf(const wchar_t *kind)
+{
+    wchar_t program[MAX_PATH * 2];
+    DWORD size = MAX_PATH * 2;
+    return AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_EXECUTABLE, kind, L"open", program, &size) == S_OK ? lower(program) : L"";
+}
+
+// Which files programs say they open, for Linux's "Open With": a line each,
+// the program, a tab and its extensions, txt;csv. From what Windows has
+// registered for every extension: its kind, and the others it may open with.
+std::string appTypes()
+{
+    std::map<std::wstring, std::wstring> programs;  // By kind, asked once.
+    std::map<std::wstring, std::set<std::wstring>> types;
+    wchar_t ext[16];
+    for (DWORD i = 0;; ++i) {
+        DWORD size = 16;
+        const LSTATUS r = RegEnumKeyExW(HKEY_CLASSES_ROOT, i, ext, &size, nullptr, nullptr, nullptr, nullptr);
+        if (r == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        if (r != ERROR_SUCCESS || ext[0] != L'.' || size < 2) {
+            continue;  // Longer names than fit are no extensions.
+        }
+        std::vector<std::wstring> kinds;
+        wchar_t kind[256];
+        DWORD bytes = sizeof(kind);
+        if (RegGetValueW(HKEY_CLASSES_ROOT, ext, nullptr, RRF_RT_REG_SZ, nullptr, kind, &bytes) == ERROR_SUCCESS && kind[0]) {
+            kinds.push_back(kind);
+        }
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_CLASSES_ROOT, (std::wstring(ext) + L"\\OpenWithProgids").c_str(), 0, KEY_READ, &key) == ERROR_SUCCESS) {
+            for (DWORD n = 0, length = 256; n < 64 && RegEnumValueW(key, n, kind, &length, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS; ++n, length = 256) {
+                if (kind[0]) {
+                    kinds.push_back(kind);
+                }
+            }
+            RegCloseKey(key);
+        }
+        for (const std::wstring &k : kinds) {
+            const auto known = programs.find(k);
+            const std::wstring program = known != programs.end() ? known->second : (programs[k] = programOf(k.c_str()));
+            if (!program.empty()) {
+                types[program].insert(lower(ext + 1));
+            }
+        }
+    }
+    std::string out;
+    for (const auto &[program, exts] : types) {
+        out += utf8(program) + '\t';
+        size_t n = 0;
+        for (const std::wstring &e : exts) {
+            if (++n > 200) {
+                break;
+            }
+            out += (n > 1 ? ";" : "") + utf8(e);
+        }
+        out += '\n';
+    }
+    return out;
+}
+
 // The AppList payload (client/src/bridgeproto.h, parseApps).
 std::string appList(const std::wstring folders[2])
 {
@@ -1038,11 +1103,12 @@ DWORD WINAPI appsThread(void *)
             }
         }
         const std::string list = appList(folders);
-        if (list.empty() || (!connected && list == last)) {
+        const std::string types = appTypes();
+        if (list.empty() || (!connected && list + types == last)) {
             continue;
         }
-        if (sendNow(AppList, list)) {
-            last = list;
+        if (sendNow(AppTypes, types) && sendNow(AppList, list)) {
+            last = list + types;
             say("sent the app list, bytes ", std::to_string(list.size()).c_str());
         }
     }
@@ -1432,34 +1498,114 @@ std::wstring storedFolder(const std::wstring &name)
     return RegGetValueW(HKEY_CURRENT_USER, foldersKey, name.c_str(), RRF_RT_REG_SZ, nullptr, value, &size) == ERROR_SUCCESS ? value : L"";
 }
 
-// Moves what is in a folder into another; a name already there gets a new
-// one ("name (2)"), so nothing is overwritten.
-bool moveContents(const std::wstring &from, const std::wstring &to)
+// What was copied from a Windows folder into its Linux one.
+struct Copied {
+    struct File {
+        std::wstring from, to;
+        FILETIME written;
+        DWORD low, high;
+    };
+    std::vector<File> files;
+    std::vector<std::wstring> made;  // Folders new in Linux.
+    std::vector<std::wstring> left;  // Folders in Windows, the innermost first.
+    DWORD error = 0;
+};
+
+// Copies what is in a folder into another. Folders of the same name become
+// one; a file whose name is taken gets a new one ("name (2)"), so nothing
+// is overwritten. False as soon as something can't be copied.
+bool copyContents(const std::wstring &from, const std::wstring &to, Copied &done)
 {
-    std::wstring list;
     WIN32_FIND_DATAW entry;
     HANDLE find = FindFirstFileW((from + L"\\*").c_str(), &entry);
-    if (find != INVALID_HANDLE_VALUE) {
-        do {
-            const std::wstring name = entry.cFileName;
-            // Not Windows' hidden links (Documents\\My Music and the like): they can't move.
-            if (name != L"." && name != L".." && lower(name) != L"desktop.ini" && !(entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-                list += from + L"\\" + name + L'\0';
+    if (find == INVALID_HANDLE_VALUE) {
+        done.error = GetLastError();
+        return false;
+    }
+    bool ok = true;
+    do {
+        const std::wstring name = entry.cFileName, source = from + L"\\" + name;
+        // desktop.ini is how Windows shows the folder; the hidden links
+        // (Documents\My Music and the like) are no files of anyone's.
+        if (name == L"." || name == L".." || lower(name) == L"desktop.ini" || (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            continue;
+        }
+        std::wstring target = to + L"\\" + name;
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (CreateDirectoryW(target.c_str(), nullptr)) {
+                done.made.push_back(target);
+            } else {
+                const DWORD there = GetFileAttributesW(target.c_str());
+                ok = there != INVALID_FILE_ATTRIBUTES && (there & FILE_ATTRIBUTE_DIRECTORY);
+                done.error = ok ? 0 : ERROR_ALREADY_EXISTS;
             }
-        } while (FindNextFileW(find, &entry));
-        FindClose(find);
+            ok = ok && copyContents(source, target, done);
+            done.left.push_back(source);
+            continue;
+        }
+        const size_t dot = name.rfind(L'.');
+        const std::wstring stem = dot == std::wstring::npos || dot == 0 ? name : name.substr(0, dot), end = name.substr(stem.size());
+        ok = false;
+        for (int n = 2; !ok && n < 1000; ++n) {
+            ok = CopyFileW(source.c_str(), target.c_str(), TRUE);
+            if (!ok) {
+                done.error = GetLastError();
+                if (done.error != ERROR_FILE_EXISTS && done.error != ERROR_ALREADY_EXISTS) {
+                    break;
+                }
+                target = to + L"\\" + stem + L" (" + std::to_wstring(n) + L")" + end;
+            }
+        }
+        if (ok) {
+            done.files.push_back({source, target, entry.ftLastWriteTime, entry.nFileSizeLow, entry.nFileSizeHigh});
+        }
+    } while (ok && FindNextFileW(find, &entry));
+    FindClose(find);
+    return ok;
+}
+
+// Takes the copies away again: the folder stays in Windows as it was.
+void undoCopy(const Copied &done)
+{
+    for (const Copied::File &f : done.files) {
+        SetFileAttributesW(f.to.c_str(), FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(f.to.c_str());
     }
-    if (list.empty()) {
-        return true;
+    for (auto folder = done.made.rbegin(); folder != done.made.rend(); ++folder) {
+        RemoveDirectoryW(folder->c_str());  // Only when empty.
     }
-    list += L'\0';
-    const std::wstring target = to + L'\0';
-    SHFILEOPSTRUCTW op{};
-    op.wFunc = FO_MOVE;
-    op.pFrom = list.c_str();
-    op.pTo = target.c_str();
-    op.fFlags = FOF_NO_UI | FOF_RENAMEONCOLLISION;
-    return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+}
+
+// The originals go once the folder is Linux's; one changed since stays.
+void finishMove(const Copied &done)
+{
+    for (const Copied::File &f : done.files) {
+        WIN32_FILE_ATTRIBUTE_DATA now;
+        if (GetFileAttributesExW(f.from.c_str(), GetFileExInfoStandard, &now) && CompareFileTime(&now.ftLastWriteTime, &f.written) == 0
+            && now.nFileSizeLow == f.low && now.nFileSizeHigh == f.high) {
+            SetFileAttributesW(f.from.c_str(), FILE_ATTRIBUTE_NORMAL);
+            DeleteFileW(f.from.c_str());
+        }
+    }
+    for (const std::wstring &folder : done.left) {
+        const std::wstring ini = folder + L"\\desktop.ini";
+        WIN32_FIND_DATAW entry;
+        int others = 0;
+        HANDLE find = FindFirstFileW((folder + L"\\*").c_str(), &entry);
+        if (find != INVALID_HANDLE_VALUE) {
+            do {
+                const std::wstring name = lower(entry.cFileName);
+                others += name != L"." && name != L".." && name != L"desktop.ini";
+            } while (FindNextFileW(find, &entry));
+            FindClose(find);
+        }
+        if (others == 0) {
+            SetFileAttributesW(ini.c_str(), FILE_ATTRIBUTE_NORMAL);
+            DeleteFileW(ini.c_str());
+            SetFileAttributesW(folder.c_str(), FILE_ATTRIBUTE_NORMAL);
+            RemoveDirectoryW(folder.c_str());
+        }
+    }
 }
 
 // Windows' Desktop, Documents and the rest become the Linux folders named
@@ -1506,12 +1652,19 @@ DWORD WINAPI foldersThread(void *arg)
         if (storedFolder(name).empty()) {
             RegSetKeyValueW(HKEY_CURRENT_USER, foldersKey, name.c_str(), REG_SZ, current.c_str(), DWORD((current.size() + 1) * sizeof(wchar_t)));
         }
-        if (!moveContents(current, target)) {
-            report += std::string(f.name) + ": not everything moved, left as it was; ";
+        Copied copied;
+        if (!copyContents(current, target, copied)) {
+            undoCopy(copied);
+            report += std::string(f.name) + ": something in it can't be moved (error " + std::to_string(copied.error) + "), left as it was; ";
             continue;
         }
-        report += SUCCEEDED(SHSetKnownFolderPath(*f.id, 0, nullptr, target.c_str())) ? std::string(f.name) + " is Linux's; "
-                                                                                       : std::string(f.name) + ": Windows refused; ";
+        if (FAILED(SHSetKnownFolderPath(*f.id, 0, nullptr, target.c_str()))) {
+            undoCopy(copied);
+            report += std::string(f.name) + ": Windows refused; ";
+            continue;
+        }
+        finishMove(copied);
+        report += std::string(f.name) + " is Linux's; ";
     }
     say("folders: ", report.c_str());
     sendNow(FoldersDone, report.empty() ? "nothing to change" : report);

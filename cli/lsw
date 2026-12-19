@@ -22,6 +22,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -317,11 +318,10 @@ def run(name, m, program, args, title=None, app=None):
     title = title or stem
     icon = (app or {}).get("icon", "")
     image = re.split(r"[\\/]", exe)[-1]
-    cmdline = windows_args([to_windows_path(x, m) for x in args])
     if STORE_APP.fullmatch(program):
         if args:
             raise Failure(f"{title} is a Store app: it opens without files. Open the file from inside it.")
-        exe, image, cmdline = "explorer.exe", program.split("\\")[-1], program
+        exe, image, args = "explorer.exe", program.split("\\")[-1], [program]
     if desktop_open(name):
         raise Failure(f"The whole Windows desktop of '{name}' is open, and Windows has one session per account: "
                       "open the app there, or close the desktop to have apps in their own windows.")
@@ -329,6 +329,7 @@ def run(name, m, program, args, title=None, app=None):
         current = connected_machine()
         if current and current != name:
             raise Failure(f"Connected to '{current}'. Disconnect it first ('lsw disconnect'); several at once comes later.")
+        cmdline = windows_args([windows_file(x, name, m) for x in args])
         gdbus("Prepare", gvariant_string(app_id), gvariant_string(title), gvariant_string(icon), gvariant_string(image), "uint32 0")
         if "true" not in gdbus("Launch", gvariant_string(exe), gvariant_string(cmdline), "''"):
             raise Failure("lsw-client is still connecting or closing; try again in a moment.")
@@ -337,13 +338,14 @@ def run(name, m, program, args, title=None, app=None):
     password = lookup_password(name)
     make_ready(name, m)
 
+    setup = bridge_setup(name, m)  # First: it starts with an empty folder for what is lent.
+    cmdline = windows_args([windows_file(x, name, m) for x in args])
     app = f"/app:program:{exe},name:{title}"
     if cmdline:
         if "," in cmdline:
             raise Failure("Arguments with commas cannot go to the first app yet: open any app first, then run this again.")
         app += f",cmd:{cmdline}"
     lines = connection_lines(m) + [app]
-    setup = bridge_setup(name, m)
     if setup:
         lines += setup[1]
     lines.append(f"/p:{password}")  # Last, and only ever on stdin.
@@ -1035,6 +1037,11 @@ def cmd_open_from_windows(a):
     open_from_windows(name, m, a.kind, a.target)
 
 
+def drop_dir(name):
+    """What Windows sees as \\\\tsclient\\lsw-drop: links to files dropped on its apps or opened with them."""
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or STATE) / "lsw" / f"drop-{name}"
+
+
 def bridge_setup(name, m):
     """Client options to install (or remove) lsw-bridge in Windows, from a folder of its own."""
     wanted = setting(m, "bridge")
@@ -1058,7 +1065,7 @@ def bridge_setup(name, m):
         return (["--bridge-setup", "install", "--isolated", "--links", "off", "--same-folders", "off"], [f"/drive:lsw-setup,{folder}"])
     # Files dropped on Windows apps: links to them, one folder per drop
     # (rmtree takes the links away, never what they point to).
-    drop = runtime / "lsw" / f"drop-{name}"
+    drop = drop_dir(name)
     shutil.rmtree(drop, ignore_errors=True)
     drop.mkdir(parents=True, mode=0o700)
     # Files dragged out of Windows apps land here, on disk (a film would
@@ -1243,6 +1250,52 @@ def to_windows_path(arg, m):
     return "\\\\tsclient\\" + "\\".join((best[0],) + path.relative_to(best[1]).parts)
 
 
+# Not worth offering a Windows program for: these are programs themselves, or the system's.
+NOT_OPENED = {"exe", "dll", "com", "msi", "msp", "bat", "cmd", "lnk", "pif", "scr", "cpl", "reg", "inf", "sys", "url", "theme", "desktop"}
+
+
+def types_of_extensions(exts, by_type):
+    """The MIME types of Windows' extensions (txt;csv), for an app's entry in "Open With"."""
+    wanted = {e for e in str(exts).lower().split(";") if re.fullmatch(r"[a-z0-9_+-]{1,12}", e)} - NOT_OPENED
+    return sorted(t for t, has in by_type.items() if wanted & set(has) and re.fullmatch(r"[\w.+-]+/[\w.+-]+", t))[:80]
+
+
+def lend_folder(name, m, file):
+    """A file outside every shared folder, opened with a Windows app: its folder is lent until Windows next
+    connects. The folder, not the file alone: programs save by putting a new file in the old one's place,
+    which would leave the original as it was. Returns the file as Windows sees it."""
+    path = Path(file).resolve()
+    folder = path.parent if not path.is_dir() else path
+    why = None
+    if setting(m, "isolated"):
+        raise Failure("This Windows is isolated from Linux: it can't open your files.")
+    if not setting(m, "bridge"):
+        why = "the Windows helper is off"
+    elif Path.home().resolve().is_relative_to(folder):
+        why = "its folder is your whole home folder"
+    elif any(part.startswith(".") for part in folder.parts):
+        why = "its folder is a hidden one"
+    elif folder.stat().st_mode & stat.S_ISVTX or len(folder.parts) < 3:
+        why = "its folder belongs to the whole computer"
+    elif any(Path(f["path"]).resolve().is_relative_to(folder) for f in m.get("folders", []) if f.get("read_only")):
+        why = "its folder holds one that is shared read-only"
+    if why:
+        raise Failure(f"{path.name} can't be opened in Windows from where it is: {why}. Put it in a folder of its own, or share its folder.")
+    link = drop_dir(name) / ("open-" + hashlib.sha256(str(folder).encode()).hexdigest()[:12])
+    link.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not link.is_symlink():
+        link.symlink_to(folder)
+    return "\\".join(("\\\\tsclient\\lsw-drop", link.name, *([path.name] if folder != path else [])))
+
+
+def windows_file(arg, name, m):
+    """to_windows_path(), lending the folder of a file that isn't in a shared one."""
+    try:
+        return to_windows_path(arg, m)
+    except Failure:
+        return lend_folder(name, m, arg)
+
+
 def desktop_quote(arg):
     """One argument of a desktop file's Exec line."""
     if re.fullmatch(r"[A-Za-z0-9_./:=@+-]+", arg):
@@ -1297,6 +1350,7 @@ def sync_apps(machine_name, m, found):
     icons.mkdir(parents=True, exist_ok=True)
     seen, added = set(), []
     names = {a["name"].lower() for a in apps}
+    by_type = extensions_by_type() if any(f.get("exts") for f in found) else {}
 
     def write_icon(app, data):
         try:
@@ -1318,6 +1372,8 @@ def sync_apps(machine_name, m, found):
         if known:
             if not known.get("icon"):
                 write_icon(known, f.get("icon"))
+            if f.get("exts") and known.get("source") != "winapps":  # WinApps chose its own.
+                known["mime"] = types_of_extensions(f["exts"], by_type)
             continue
         if store and name.lower() in names:
             continue  # Notepad is there already, as notepad.exe.
@@ -1325,7 +1381,7 @@ def sync_apps(machine_name, m, found):
         n = 2
         while app_id in ids:
             app_id, n = f"{base}-{n}", n + 1
-        app = {"id": app_id, "name": name.replace("\n", " ")[:200], "program": program, "mime": [], "source": "start"}
+        app = {"id": app_id, "name": name.replace("\n", " ")[:200], "program": program, "mime": types_of_extensions(f.get("exts", ""), by_type), "source": "start"}
         write_icon(app, f.get("icon"))
         apps.append(app)
         by_program[program.lower()], ids = app, ids | {app_id}
@@ -1366,10 +1422,12 @@ def cmd_sync_apps(a):
     data = load()
     name, m = machine(data, a.machine)
     first = not m.get("apps_synced")
+    before = {a["id"]: a.get("mime") for a in m.get("apps", [])}
     added, removed = sync_apps(name, m, [f for f in found if isinstance(f, dict)])
+    retyped = [a for a in m["apps"] if a["id"] in before and a.get("mime") != before[a["id"]] and has_shortcut(name, a)]
     m["apps_synced"] = True
     save(data)
-    for app in added:
+    for app in added + retyped:
         add_shortcut(name, m, app, refresh=False)
     # Entries from before Force Quit get it.
     for app in m.get("apps", []):
@@ -1378,7 +1436,7 @@ def cmd_sync_apps(a):
             add_shortcut(name, m, app, refresh=False)
     for app in removed:
         remove_shortcut(name, app, refresh=False)
-    if added or removed:
+    if added or removed or retyped:
         refresh_applications()
         ensure_app_folder()
     if added and not first:

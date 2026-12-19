@@ -294,7 +294,7 @@ private:
 
 // Windows' Start menu, from the helper: lsw adds new apps to the app grid
 // and takes out the ones uninstalled.
-static void syncApps(const QByteArray &payload, const QString &lsw, const QString &machine, const std::function<void(int)> &done)
+static void syncApps(const QByteArray &payload, const QHash<QString, QString> &types, const QString &lsw, const QString &machine, const std::function<void(int)> &done)
 {
     QList<bridgeproto::App> apps;
     if (!bridgeproto::parseApps(payload, apps)) {
@@ -303,7 +303,7 @@ static void syncApps(const QByteArray &payload, const QString &lsw, const QStrin
     }
     QJsonArray list;
     for (const bridgeproto::App &a : apps) {
-        QJsonObject o{{QStringLiteral("name"), a.name}, {QStringLiteral("program"), a.program}};
+        QJsonObject o{{QStringLiteral("name"), a.name}, {QStringLiteral("program"), a.program}, {QStringLiteral("exts"), types.value(a.program.toLower())}};
         if (a.iconSide > 0) {
             const QImage image(reinterpret_cast<const uchar *>(a.icon.constData()), a.iconSide, a.iconSide, a.iconSide * 4,
                                QImage::Format_ARGB32_Premultiplied);
@@ -469,6 +469,7 @@ int main(int argc, char **argv)
         QDBusConnection::sessionBus().asyncCall(notify);
     });
     int helperRunning = 0;
+    QHash<QString, QString> appTypes;  // Program to extensions, as the helper said last.
     std::optional<Disks> disks;
     if (options.disks && !options.listApps && !options.isolated && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
         disks.emplace(&client, options.lsw, options.machine);
@@ -650,8 +651,15 @@ int main(int argc, char **argv)
                 | quint32(quint8(payload[3])) << 24;
             // A launcher's real program may still be putting up its window.
             QTimer::singleShot(2000, &rail, [&rail, token] { rail.update(token, QStringLiteral("ended"), {}, -1, {}); });
+        } else if (type == bridgeproto::AppTypes && payload.size() < 1024 * 1024) {
+            appTypes.clear();
+            for (const QByteArray &line : payload.split('\n')) {
+                if (const qsizetype tab = line.indexOf('\t'); tab > 0) {
+                    appTypes.insert(QString::fromUtf8(line.left(tab)), QString::fromUtf8(line.mid(tab + 1)));
+                }
+            }
         } else if (type == bridgeproto::AppList && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
-            syncApps(payload, options.lsw, options.machine, [&](int code) {
+            syncApps(payload, appTypes, options.lsw, options.machine, [&](int code) {
                 if (options.listApps) {
                     qInfo("lsw-client: Windows' apps are listed; disconnecting");
                     listed = code;

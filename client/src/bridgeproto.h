@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 33;
+inline constexpr int helperVersion = 34;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -105,6 +105,9 @@ enum Type : quint8 {
     // one). usage: cpu (percent since last asked), memory and memoryTotal (MB),
     // disk and diskTotal (MB, C:), programs (file name and MB, the largest).
     Details = 26,
+    // Helper to client, before an AppList: which files programs open, a line
+    // each: the program's path in lower case, a tab, its extensions (txt;csv).
+    AppTypes = 27,
 };
 
 // A readable name from Windows' notification app id: "Outlook" from
