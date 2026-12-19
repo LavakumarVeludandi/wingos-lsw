@@ -8,9 +8,10 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
-from gi.repository import Adw, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gio, GLib, Gsk, Gtk, Pango
 
 
 def _load_lsw():
@@ -85,7 +86,7 @@ def background(work, done):
     threading.Thread(target=run, daemon=True).start()
 
 
-def machine_status(name, m):
+def machine_status(name, m, fresh=False):
     """What is shown of a machine; slow (asks docker, virsh), so off the GUI thread."""
     setup = None
     if m.get("installing"):
@@ -107,7 +108,14 @@ def machine_status(name, m):
             shown = sum(1 for w in status["windows"] if w.get("visible"))
         except (ValueError, KeyError, IndexError):
             connected = True
-    return {"state": state, "why": why, "answering": answering, "connected": connected, "shown": shown,
+        if fresh and connected:
+            try:
+                lsw.gdbus("RefreshDetails")  # Shown at the next look, a moment later.
+            except lsw.Failure:
+                pass  # A client from before the update.
+    # Of a machine lsw didn't make, only looked at.
+    limits = lsw.limits(m) if fresh and not m.get("resources") else {}
+    return {"details": lsw.details(name), "limits": limits, "state": state, "why": why, "answering": answering, "connected": connected, "shown": shown,
             "other": current if current != name else None, "setup": setup}
 
 
@@ -221,6 +229,51 @@ def scrolled(child, width=880):
     """A page's content: centred, never wider than it reads well."""
     clamp = Adw.Clamp(child=child, maximum_size=width, margin_top=18, margin_bottom=32, margin_start=12, margin_end=12)
     return Gtk.ScrolledWindow(child=clamp, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+
+
+def when(time_said):
+    """How old a reading is, in words; '' while it is fresh."""
+    if not time_said:
+        return ""
+    old = time.time() - time_said
+    if old < 20:
+        return ""
+    at = GLib.DateTime.new_from_unix_local(int(time_said))
+    return at.format("Last seen today at %H:%M" if old < 86400 and at.get_day_of_month() == GLib.DateTime.new_now_local().get_day_of_month()
+                     else "Last seen on %-d %B at %H:%M")
+
+
+def size_text(mb):
+    return f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{int(mb)} MB"
+
+
+class Graph(Gtk.Widget):
+    """Percentages, the newest on the right."""
+
+    def __init__(self, points):
+        super().__init__(height_request=110, hexpand=True, accessible_role=Gtk.AccessibleRole.IMG)
+        self.points = points
+        self.update_property([Gtk.AccessibleProperty.LABEL], ["Processor use over the last minutes"])
+
+    def do_snapshot(self, snapshot):
+        w, h, points = self.get_width(), self.get_height(), list(self.points)
+        if len(points) < 2:
+            return
+        step = w / (self.points.maxlen - 1)
+        start = w - step * (len(points) - 1)
+        line, area = Gsk.PathBuilder(), Gsk.PathBuilder()
+        area.move_to(start, h)
+        for i, value in enumerate(points):
+            x, y = start + i * step, 2 + (h - 4) * (1 - min(100, max(0, value)) / 100)
+            line.line_to(x, y) if i else line.move_to(x, y)
+            area.line_to(x, y)
+        area.line_to(w, h)
+        area.close()
+        colour = Adw.StyleManager.get_default().get_accent_color_rgba()
+        light = colour.copy()
+        light.alpha = 0.22
+        snapshot.append_fill(area.to_path(), Gsk.FillRule.WINDING, light)
+        snapshot.append_stroke(line.to_path(), Gsk.Stroke.new(2), colour)
 
 
 def ask(window, title, body, label, work, keep="Cancel"):

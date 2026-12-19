@@ -1,18 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One machine: a sidebar of pages, as in Windows' Settings."""
 
+import collections
+import os
 import shlex
 import time
 
 from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
-from .core import (KIND_LABELS, LOCAL_ONLY, OVERRULED, SWITCH_PAGES, app_menu, app_tile, ask, background, escape, heading, icon_image,
-                   lsw, machine_status, pc_picture, scrolled, set_state, state_text, tiles)
+from .core import (Graph, KIND_LABELS, LOCAL_ONLY, OVERRULED, SWITCH_PAGES, app_menu, app_tile, ask, background, escape, heading, icon_image,
+                   lsw, machine_status, pc_picture, scrolled, set_state, size_text, state_text, tiles, when)
 
 PAGES = (("overview", "Overview", "go-home-symbolic"), ("apps", "Apps", "view-app-grid-symbolic"),
+         ("resources", "Resources", "power-profile-performance-symbolic"),
          ("sharing", "Sharing", "folder-publicshare-symbolic"), ("devices", "Devices", "audio-speakers-symbolic"),
          ("behaviour", "Behaviour", "preferences-system-symbolic"), ("about", "About", "help-about-symbolic"))
 PINNED_AT_MOST = 24
+GRAPH_POINTS = 60
 
 
 class MachineView(Adw.NavigationPage):
@@ -24,6 +28,8 @@ class MachineView(Adw.NavigationPage):
         self.busy = False
         self.found_apps = False
         self.download = None
+        self.cpu = collections.deque(maxlen=GRAPH_POINTS)
+        self.cpu_time = 0
 
         self.split = Adw.NavigationSplitView(min_sidebar_width=210, max_sidebar_width=260)
         sidebar = Adw.ToolbarView()
@@ -66,7 +72,8 @@ class MachineView(Adw.NavigationPage):
 
     def show(self, key):
         self.page = key
-        self.state_label = self.progress = None
+        self.state_label = self.progress = self.care = None
+        self.meters = {}
         content = getattr(self, f"{key}_page")()
         view = Adw.ToolbarView(content=content)
         header = Adw.HeaderBar()
@@ -91,7 +98,7 @@ class MachineView(Adw.NavigationPage):
         hero.append(self.picture)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
         text.append(Gtk.Label(label=lsw.label(self.name, self.m), xalign=0, css_classes=["title-1"], wrap=True, max_width_chars=24))
-        version = lsw.VERSIONS.get(self.m.get("version"), "")
+        version = lsw.windows_name(self.known()["facts"]) or lsw.VERSIONS.get(self.m.get("version"), "")
         text.append(Gtk.Label(label=" · ".join(p for p in (version, KIND_LABELS[self.m["kind"]]) if p), xalign=0, css_classes=["dim-label"],
                               ellipsize=Pango.EllipsizeMode.END))
         self.state_label = Gtk.Label(label="Checking…", xalign=0, css_classes=["heading", "state-off"], wrap=True, max_width_chars=40)
@@ -116,6 +123,10 @@ class MachineView(Adw.NavigationPage):
         if self.m.get("installing"):
             box.append(self.install_steps())
             return scrolled(box)
+        box.append(self.meter_cards())
+        self.care = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.cared = None
+        box.append(self.care)
         pinned = [a for a in self.m.get("apps", []) if a.get("pinned")][:PINNED_AT_MOST]
         recent = [a for n, a in lsw.recent_apps({"machines": {self.name: self.m}})]
         if not self.m.get("apps"):
@@ -134,6 +145,152 @@ class MachineView(Adw.NavigationPage):
             shared.add(row)
         box.append(shared)
         return scrolled(box)
+
+    def known(self):
+        return self.status["details"] if self.status else lsw.details(self.name)
+
+    def meter_cards(self):
+        """Processor, memory and disk; shown once Windows has said them."""
+        self.meter_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, min_children_per_line=1, max_children_per_line=3,
+                                     column_spacing=12, row_spacing=12, margin_top=12, visible=False, valign=Gtk.Align.START)
+        for key, title in (("cpu", "Processor"), ("memory", "Memory"), ("disk", "Disk C:")):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, css_classes=["card", "machine-card"])
+            value, under, bar = Gtk.Label(xalign=0, css_classes=["title-2", "numeric"]), Gtk.Label(xalign=0, css_classes=["caption", "dim-label"]), Gtk.ProgressBar(margin_top=6)
+            for w in (Gtk.Label(label=title, xalign=0, css_classes=["dim-label"]), value, under, bar):
+                box.append(w)
+            self.meter_box.append(box)
+            box.get_parent().set_focusable(False)
+            self.meters[key] = (value, under, bar)
+        self.meter_age = Gtk.Label(xalign=0, css_classes=["caption", "dim-label"], margin_top=6, visible=False)
+        around = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        around.append(self.meter_box)
+        around.append(self.meter_age)
+        return around
+
+    def show_usage(self, usage):
+        age = when(usage.get("time"))
+        if usage.get("time", 0) != self.cpu_time and "cpu" in usage and not age:
+            self.cpu_time = usage["time"]
+            self.cpu.append(usage["cpu"])
+        if not self.meters:
+            return
+        self.meter_box.set_visible("memoryTotal" in usage and "diskTotal" in usage)
+        self.meter_age.set_visible(bool(age) and self.meter_box.get_visible())
+        self.meter_age.set_label(age)
+        if not self.meter_box.get_visible():
+            return
+        value, under, bar = self.meters["cpu"]
+        now = usage.get("cpu") if not age else None  # How busy it was once says nothing.
+        value.set_label(f"{now}%" if now is not None else "–")
+        under.set_label("right now" if now is not None else "while connected")
+        bar.set_fraction((now or 0) / 100)
+        for key in ("memory", "disk"):
+            value, under, bar = self.meters[key]
+            value.set_label(size_text(usage.get(key, 0)))
+            under.set_label(f"of {size_text(usage[key + 'Total'])}")
+            bar.set_fraction(min(1, usage.get(key, 0) / max(1, usage[key + "Total"])))
+
+    def show_care(self):
+        """The list of what needs attention, made again only when it changes."""
+        on = bool(self.status and (self.status["connected"] or self.status["state"] == "running"))
+        # Off, it has nothing to restart any more.
+        found = [f for f in lsw.attention(self.m, self.known()) if f[0] != "restart" or on]
+        if found == self.cared:
+            return
+        self.cared = found
+        while (child := self.care.get_first_child()) is not None:
+            self.care.remove(child)
+        if not found:
+            return
+        group = Adw.PreferencesGroup(title="Needs Attention", margin_top=16)
+        does = {"activate": ("Activate", self.on_activate), "restart": ("Shut Down", self.on_stop),
+                "bridge": ("Turn On", lambda *_: self.change(lambda: lsw.set_switches(self.name, {"bridge": True}), "Windows Helper on")),
+                "disk": ("Clean Up", lambda *_: self.act(lambda: lsw.run(self.name, self.m, "explorer.exe", ["ms-settings:storagesense"]), "Opening Windows' storage settings…"))}
+        for key, title, subtitle in found:
+            row = Adw.ActionRow(title=title, subtitle=escape(subtitle))
+            row.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic", css_classes=["warning"]))
+            label, callback = does[key]
+            if key != "restart" or self.m["kind"] != "remote":
+                button = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+                button.connect("clicked", callback)
+                row.add_suffix(button)
+            group.add(row)
+        self.care.append(group)
+
+    def on_activate(self, *_):
+        self.act(lambda: lsw.run(self.name, self.m, "explorer.exe", ["ms-settings:activation"]), "Opening Windows' activation settings…")
+
+    def resources_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.append(self.meter_cards())
+        self.no_usage = Adw.StatusPage(icon_name="power-profile-performance-symbolic", title="Nothing to Show Yet",
+                                       description="Windows tells what it uses while an app is open.", visible=False)
+        box.append(self.no_usage)
+        self.usage_more = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
+        self.usage_more.append(heading("Processor"))
+        card = Gtk.Box(css_classes=["card"], overflow=Gtk.Overflow.HIDDEN)
+        self.graph = Graph(self.cpu)
+        card.append(self.graph)
+        self.usage_more.append(card)
+        self.usage_more.append(heading("Using the Most Memory"))
+        self.programs = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        self.programs_shown = None
+        self.usage_more.append(self.programs)
+        box.append(self.usage_more)
+        self.limits_group = Adw.PreferencesGroup(title="What It May Use", margin_top=16, visible=False)
+        self.limits_shown = False
+        box.append(self.limits_group)
+        if size := self.m.get("resources"):
+            self.show_limits(size)
+        return scrolled(box)
+
+    def show_limits(self, size):
+        self.limits_shown = True
+        self.limits_group.set_visible(True)
+        if self.m.get("resources") and self.m.get("created"):
+            self.limits_group.set_description("A change counts from the next time Windows starts.")
+            self.spins = {}
+            for key, title, low, high in (("memory", "Memory, GB", 4, max(4, round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30))),
+                                          ("cpus", "Processor Cores", 1, os.cpu_count() or 1)):
+                spin = Adw.SpinRow.new_with_range(low, high, 1)
+                spin.set_title(title)
+                spin.set_subtitle(f"This computer has {high}")
+                spin.set_value(size[key])
+                spin.set_sensitive(not self.m.get("installing"))
+                spin.connect("notify::value", self.on_limits)
+                self.spins[key] = spin
+                self.limits_group.add(spin)
+        else:
+            self.limits_group.set_description("Set where this machine was made; lsw only shows it.")
+            for title, value in (("Memory", f"{size['memory']} GB"), ("Processor Cores", str(size["cpus"]))):
+                self.limits_group.add(Adw.ActionRow(title=title, subtitle=value, css_classes=["property"]))
+        if size.get("disk"):
+            self.limits_group.add(Adw.ActionRow(title="Disk, at Most", subtitle=f"{size['disk']} GB", css_classes=["property"]))
+
+    def on_limits(self, *_):
+        try:
+            self.m = lsw.set_limits(self.name, *(int(self.spins[k].get_value()) for k in ("memory", "cpus")))
+            self.window.load()
+        except lsw.Failure as e:
+            self.window.toast(str(e))
+
+    def show_resources(self, usage):
+        there = self.meter_box.get_visible()
+        self.no_usage.set_visible(not there)
+        live = there and not when(usage.get("time"))
+        self.usage_more.set_visible(live)
+        self.graph.queue_draw()
+        if not live or usage["programs"] == self.programs_shown:
+            return
+        self.programs_shown = usage["programs"]
+        names = {a["program"].split("\\")[-1].lower(): a for a in self.m.get("apps", [])}
+        self.programs.remove_all()
+        for file, mb in usage["programs"]:
+            app = names.get(file, {})
+            row = Adw.ActionRow(title=escape(app.get("name") or file.removesuffix(".exe")), title_lines=1)
+            row.add_prefix(icon_image(app.get("icon"), 24))
+            row.add_suffix(Gtk.Label(label=size_text(mb), css_classes=["numeric", "dim-label"]))
+            self.programs.append(row)
 
     def install_steps(self):
         group = Adw.PreferencesGroup(title="What Is Being Done", margin_top=16,
@@ -343,9 +500,15 @@ class MachineView(Adw.NavigationPage):
                 if value:
                     row = Adw.ActionRow(title=what, subtitle=escape(value), subtitle_selectable=True, css_classes=["property"])
                     group.add(row)
-            page.add(group)
-        size = m.get("resources") or {}
-        facts("Machine", [("Windows", lsw.VERSIONS.get(m.get("version"), "")), ("Runs in", KIND_LABELS[m["kind"]]),
+            if any(value for _, value in lines):
+                page.add(group)
+        size, said = m.get("resources") or {}, self.known()["facts"]
+        active = said.get("activated")
+        facts("Windows", [("Edition", lsw.windows_name(said) or lsw.VERSIONS.get(m.get("version"), "")),
+                          ("Version", f"{said['version']} (build {said.get('build', '?')})" if said.get("version") else ""),
+                          ("Activation", "" if active is None else "Activated" if active else "Not activated"),
+                          ("Updates", "" if said.get("restart") is None else "One waits for a restart" if said["restart"] else "None waits for a restart")])
+        facts("Machine", [("Runs in", KIND_LABELS[m["kind"]]),
                           ("Container", m.get("container")), ("Virtual machine", m.get("domain") if m["kind"] == "libvirt" else ""),
                           ("Memory", f"{size['memory']} GB" if size.get("memory") else ""), ("Processor cores", str(size.get("cpus") or "")),
                           ("Disk, at most", f"{size['disk']} GB" if size.get("disk") else "")])
@@ -371,7 +534,8 @@ class MachineView(Adw.NavigationPage):
                 self.show_status(status)
             elif error:
                 set_state(self.side_state, error, "state-bad")
-        background(lambda: machine_status(self.name, self.m), done)
+        fresh = self.page in ("overview", "resources")
+        background(lambda: machine_status(self.name, self.m, fresh), done)
 
     def show_status(self, status):
         self.status = status
@@ -383,8 +547,16 @@ class MachineView(Adw.NavigationPage):
         set_state(self.side_state, text, style)
         on = [] if style == "state-running" else ["pc-off"]
         self.small_picture.set_css_classes(on)
+        usage = status["details"]["usage"]
+        self.show_usage(usage)
+        if self.page == "resources":
+            self.show_resources(usage)
+            if status["limits"] and not self.limits_shown:
+                self.show_limits(status["limits"])
         if self.page != "overview":
             return
+        if self.care:
+            self.show_care()
         self.picture.set_css_classes(on)
         installing = bool(setup) and not setup["done"]
         if installing and setup["error"]:

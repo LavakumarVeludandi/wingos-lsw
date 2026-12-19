@@ -1,4 +1,5 @@
 #include "service.h"
+#include "bridgeproto.h"
 #include "client.h"
 #include "rail.h"
 #include "railwindow.h"
@@ -107,6 +108,11 @@ QString Service::Status()
 bool Service::Restore(uint id)
 {
     return m_rail->restore(id);
+}
+
+bool Service::RefreshDetails()
+{
+    return m_connected && m_client->bridge().send(bridgeproto::Details, "usage");
 }
 
 QString Service::Placements()

@@ -82,6 +82,8 @@ QT_QPA_PLATFORM=offscreen %ctest
 - Setting up Windows is new: where, how and how large, one question at a time, with the progress step by step
 - An installation can be cancelled; what it left behind is deleted
 - A warning before giving Windows more memory than is free
+- Resources: what Windows uses right now, and its memory and cores to change
+- About shows Windows' real version and whether it is activated; Overview lists what needs attention
 
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-26
 - The app is new: a start page with the apps used last, a search and every machine, and pages for each machine as in Windows' Settings

@@ -66,6 +66,9 @@ public Q_SLOTS:
     // as an int, which a double argument would not take.
     void Placed(const QString &key, double x, double y);
 
+    // Asks Windows what it uses now; the answer goes to lsw's details file.
+    bool RefreshDetails();
+
 Q_SIGNALS:
     void WindowAdded(qulonglong windowId, const QString &title);
     void WindowRemoved(qulonglong windowId);

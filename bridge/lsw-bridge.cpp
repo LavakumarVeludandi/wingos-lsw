@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <deque>
@@ -31,7 +32,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "31";
+constexpr char version[] = "32";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -39,7 +40,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
-                   Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25 };
+                   Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -139,6 +140,10 @@ void setTheme(bool dark);
 void sendDisks();
 void tunnel(uint8_t type, const std::string &payload);
 void closeTunnels();
+DWORD WINAPI detailsThread(void *arg);
+std::string utf8(const std::wstring &w);
+std::wstring lower(std::wstring s);
+uint64_t fileTime(const FILETIME &t);
 // The drag-out thread and what it is told (see "drags out").
 DWORD dragOutThread = 0;
 constexpr UINT probeMessage = WM_APP + 2;
@@ -163,6 +168,10 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     }
     if (type == Theme && (payload == "dark" || payload == "light")) {
         setTheme(payload == "dark");
+        return;
+    }
+    if (type == Details && (payload == "facts" || payload == "usage")) {
+        CloseHandle(CreateThread(nullptr, 0, detailsThread, new std::string(payload), 0, nullptr));
         return;
     }
     if (type == Disks) {
@@ -452,6 +461,147 @@ void serve(HANDLE channel)
         }
         buffer.erase(0, at);
     }
+}
+
+// ---------------------------------------------------------------- details
+
+// What this Windows is and what it uses, for the machine's pages in Linux.
+
+std::wstring windowsValue(const wchar_t *name)
+{
+    wchar_t text[200];
+    DWORD size = sizeof(text);
+    const LSTATUS r = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", name, RRF_RT_REG_SZ, nullptr, text, &size);
+    return r == ERROR_SUCCESS ? std::wstring(text) : std::wstring();
+}
+
+// 1 activated, 0 not, -1 unknown.
+int activated()
+{
+    struct Status {
+        GUID sku;
+        int status;  // SL_LICENSING_STATUS_LICENSED is 1.
+        DWORD grace;
+        DWORD graceDays;
+        HRESULT reason;
+        UINT64 validUntil;
+    };
+    const GUID windows = {0x55c92734, 0xd682, 0x4d71, {0x98, 0x3e, 0xd6, 0xec, 0x3f, 0x16, 0x05, 0x9f}};
+    HMODULE slc = LoadLibraryExW(L"slc.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!slc) {
+        return -1;
+    }
+    const auto open = reinterpret_cast<HRESULT(WINAPI *)(void **)>(reinterpret_cast<void *>(GetProcAddress(slc, "SLOpen")));
+    const auto close = reinterpret_cast<HRESULT(WINAPI *)(void *)>(reinterpret_cast<void *>(GetProcAddress(slc, "SLClose")));
+    const auto ask = reinterpret_cast<HRESULT(WINAPI *)(void *, const GUID *, const GUID *, const wchar_t *, UINT *, Status **)>(
+        reinterpret_cast<void *>(GetProcAddress(slc, "SLGetLicensingStatusInformation")));
+    int result = -1;
+    void *handle = nullptr;
+    if (open && close && ask && SUCCEEDED(open(&handle))) {
+        UINT count = 0;
+        Status *all = nullptr;
+        if (SUCCEEDED(ask(handle, &windows, nullptr, nullptr, &count, &all))) {
+            result = 0;
+            for (UINT i = 0; i < count; ++i) {
+                result = all[i].status == 1 ? 1 : result;
+            }
+            LocalFree(all);
+        }
+        close(handle);
+    }
+    FreeLibrary(slc);
+    return result;
+}
+
+// Between quotes in JSON; control characters have no place in these names.
+std::string quoted(const std::wstring &text)
+{
+    std::string out = "\"";
+    for (const char c : utf8(text)) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+        }
+        if ((unsigned char)c >= 0x20) {
+            out.push_back(c);
+        }
+    }
+    return out + "\"";
+}
+
+std::string facts()
+{
+    HKEY waiting = nullptr;
+    const bool restart = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired", 0,
+                                       KEY_READ | KEY_WOW64_64KEY, &waiting) == ERROR_SUCCESS;
+    if (waiting) {
+        RegCloseKey(waiting);
+    }
+    const int active = activated();
+    return "{\"facts\":{\"edition\":" + quoted(windowsValue(L"EditionID")) + ",\"version\":" + quoted(windowsValue(L"DisplayVersion"))
+        + ",\"build\":" + quoted(windowsValue(L"CurrentBuild")) + ",\"activated\":" + (active < 0 ? "null" : active ? "true" : "false")
+        + ",\"restart\":" + (restart ? "true" : "false") + "}}";
+}
+
+std::string usage()
+{
+    static uint64_t lastIdle = 0, lastAll = 0;
+    FILETIME idle, kernel, user;
+    GetSystemTimes(&idle, &kernel, &user);  // Kernel time has the idle time in it.
+    const uint64_t nowIdle = fileTime(idle), nowAll = fileTime(kernel) + fileTime(user);
+    const uint64_t all = nowAll - lastAll, rest = nowIdle - lastIdle;
+    const int cpu = lastAll && all ? int(100 - std::min<uint64_t>(100, rest * 100 / all)) : -1;
+    lastIdle = nowIdle;
+    lastAll = nowAll;
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    GlobalMemoryStatusEx(&memory);
+    ULARGE_INTEGER free{}, total{};
+    GetDiskFreeSpaceExW(L"C:\\", nullptr, &total, &free);
+    // This account's programs; Windows' own are part of the whole above.
+    std::map<std::wstring, uint64_t> programs;
+    HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W p{};
+    p.dwSize = sizeof(p);
+    for (BOOL more = list != INVALID_HANDLE_VALUE && Process32FirstW(list, &p); more; more = Process32NextW(list, &p)) {
+        if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p.th32ProcessID)) {
+            PROCESS_MEMORY_COUNTERS_EX counters{};
+            if (GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&counters), sizeof(counters))) {
+                programs[lower(p.szExeFile)] += counters.PrivateUsage;
+            }
+            CloseHandle(process);
+        }
+    }
+    if (list != INVALID_HANDLE_VALUE) {
+        CloseHandle(list);
+    }
+    std::vector<std::pair<uint64_t, std::wstring>> most;
+    for (const auto &[name, bytes] : programs) {
+        most.push_back({bytes, name});
+    }
+    std::sort(most.rbegin(), most.rend());
+    const auto mb = [](uint64_t bytes) { return std::to_string(bytes >> 20); };
+    std::string out = "{\"usage\":{\"cpu\":" + (cpu < 0 ? std::string("null") : std::to_string(cpu)) + ",\"memory\":" + mb(memory.ullTotalPhys - memory.ullAvailPhys)
+        + ",\"memoryTotal\":" + mb(memory.ullTotalPhys) + ",\"disk\":" + mb(total.QuadPart - free.QuadPart) + ",\"diskTotal\":" + mb(total.QuadPart) + ",\"programs\":[";
+    for (size_t i = 0; i < most.size() && i < 6; ++i) {
+        out += (i ? ",[" : "[") + quoted(most[i].second) + "," + mb(most[i].first) + "]";
+    }
+    return out + "]}}";
+}
+
+DWORD WINAPI detailsThread(void *arg)
+{
+    const std::unique_ptr<std::string> what(static_cast<std::string *>(arg));
+    if (*what == "facts") {
+        sendNow(Details, facts());
+        return 0;
+    }
+    static std::atomic_flag busy = ATOMIC_FLAG_INIT;  // One at a time: it keeps the last reading.
+    if (!busy.test_and_set()) {
+        const std::string now = usage();
+        busy.clear();
+        sendNow(Details, now);
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------- disks

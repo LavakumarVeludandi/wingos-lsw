@@ -285,6 +285,98 @@ class AppWindow(unittest.TestCase):
                          {"sound", "start_at_login", "pause_idle", "bridge", "isolated", "share_home"})
 
 
+class Limits(unittest.TestCase):
+    POD = {"kind": "podman", "container": "c", "created": True, "resources": {"memory": 6, "cpus": 4, "disk": 64}}
+
+    def apply(self, now, fail=None, there=()):
+        """Runs apply_limits with the container as it is now; returns what was done to it."""
+        from unittest import mock
+        done, there = [], set(there) | {"c"}
+
+        def run(cmd, what, env=None):
+            done.append(cmd[1])
+            if cmd[1] == fail:
+                raise lsw.Failure("no")
+            if cmd[1] == "rename":
+                there.discard(cmd[2])
+                there.add(cmd[3])
+            elif cmd[1] == "rm":
+                there.discard(cmd[-1])
+        with mock.patch.object(lsw, "limits", return_value=now), mock.patch.object(lsw, "run_or_fail", side_effect=run), \
+                mock.patch.object(lsw, "container_there", side_effect=lambda kind, name: name in there), \
+                mock.patch.object(lsw, "create_container", side_effect=lambda m: there.add("c")):
+            try:
+                return lsw.apply_limits(dict(self.POD)), done, there
+            except lsw.Failure:
+                return "failed", done, there
+
+    def test_unchanged_is_left_alone(self):
+        self.assertEqual(self.apply({"memory": 6, "cpus": 4}), (False, [], {"c"}))
+        self.assertEqual(self.apply({}), (False, [], {"c"}))  # Can't be told: nothing is touched.
+
+    def test_changed_is_made_again(self):
+        self.assertEqual(self.apply({"memory": 4, "cpus": 4}), (True, ["rename", "start", "rm"], {"c"}))
+
+    def test_one_that_does_not_start_comes_back(self):
+        self.assertEqual(self.apply({"memory": 4, "cpus": 4}, fail="start"), ("failed", ["rename", "start", "rm", "rename"], {"c"}))
+
+    def test_cut_short_earlier(self):
+        self.assertEqual(self.apply({"memory": 6, "cpus": 4}, there={"c-setup"}), (False, ["rm", "rename"], {"c"}))
+
+    def test_others_machines_are_never_touched(self):
+        from unittest import mock
+        with mock.patch.object(lsw, "limits") as look, mock.patch.object(lsw, "recover_container") as recover:
+            self.assertFalse(lsw.apply_limits({"kind": "docker", "container": "WinApps"}))
+            look.assert_not_called()
+            recover.assert_not_called()
+
+    def test_vm_definition(self):
+        text = ("<memory unit='KiB'>4194304</memory>\n<currentMemory unit='KiB'>4194304</currentMemory>\n<vcpu placement='static'>4</vcpu>"
+                "<topology sockets='1' dies='1' cores='4' threads='1'/>")
+        self.assertEqual(lsw.vm_with_limits(text, 8, 6), text.replace("4194304", "8388608").replace(">4<", ">6<").replace("cores='4'", "cores='6'"))
+
+    def test_set(self):
+        from unittest import mock
+        data = {"default": "pc", "machines": {"pc": {**self.POD, "resources": dict(self.POD["resources"])}, "other": {"kind": "docker", "container": "x"}}}
+        with mock.patch.object(lsw, "load", return_value=data), mock.patch.object(lsw, "save") as save:
+            self.assertEqual(lsw.set_limits("pc", 5, 1)["resources"], {"memory": 5, "cpus": 1, "disk": 64})
+            save.assert_called_once()
+            for name, memory, cpus in (("other", 5, 1), ("pc", 3, 1), ("pc", 5, 0), ("pc", 100000, 1)):
+                with self.assertRaises(lsw.Failure):
+                    lsw.set_limits(name, memory, cpus)
+
+
+class Details(unittest.TestCase):
+    def read(self, text):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "STATE", Path(d)):
+            if text is not None:
+                lsw.details_file("pc").write_text(text)
+            return lsw.details("pc")
+
+    def test_only_well_formed_values(self):
+        nothing = {"facts": {}, "usage": {"programs": []}}
+        for text in (None, "", "[]", "{", '{"facts": 3, "usage": {"cpu": 5}}'):
+            self.assertEqual(self.read(text), nothing)
+        said = self.read('{"facts": {"edition": 7, "build": "26200", "activated": false, "time": 5, "evil": 1},'
+                         ' "usage": {"cpu": true, "memory": 100, "time": 6, "programs": [["a.exe", 3], ["b", "x"], 4]}}')
+        self.assertEqual(said, {"facts": {"build": "26200", "activated": False, "time": 5}, "usage": {"memory": 100, "time": 6, "programs": [("a.exe", 3)]}})
+
+    def test_name(self):
+        self.assertEqual(lsw.windows_name({"edition": "Professional", "build": "26200"}), "Windows 11 Pro")
+        self.assertEqual(lsw.windows_name({"edition": "Core", "build": "19045"}), "Windows 10 Home")
+        self.assertEqual(lsw.windows_name({}), "")
+
+    def test_attention(self):
+        well = {"facts": {"activated": True, "restart": False}, "usage": {"disk": 50, "diskTotal": 100}}
+        self.assertEqual(lsw.attention({"kind": "podman"}, well), [])
+        ill = {"facts": {"activated": False, "restart": True}, "usage": {"disk": 95, "diskTotal": 100}}
+        self.assertEqual([k for k, _, _ in lsw.attention({"kind": "podman", "bridge": False}, ill)], ["disk", "activate", "restart", "bridge"])
+        unknown = {"facts": {"activated": None}, "usage": {}}
+        self.assertEqual(lsw.attention({"kind": "podman"}, unknown), [])  # Not known isn't "not activated".
+
+
 class InstallScreens(unittest.TestCase):
     def test_steps(self):
         steps = ["Starting", "Downloading Windows", "Checking the download", "Making the virtual machine", "Preparing the installation",

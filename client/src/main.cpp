@@ -41,6 +41,8 @@
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFile>
+#include <QStandardPaths>
+#include <QSaveFile>
 #include <QGuiApplication>
 #include <QStyleHints>
 #include <QDBusConnection>
@@ -330,6 +332,28 @@ static void syncApps(const QByteArray &payload, const QString &lsw, const QStrin
     process->closeWriteChannel();
 }
 
+// What Windows said of itself, with when it did, for lsw: the last of each
+// kind stays there after the connection.
+static void saveDetails(const QByteArray &payload, const QString &machine)
+{
+    const QJsonObject news = payload.size() < 16384 ? QJsonDocument::fromJson(payload).object() : QJsonObject();
+    const QString path = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + QStringLiteral("/lsw/details-%1.json").arg(machine);
+    QFile old(path);
+    QJsonObject all = old.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(old.readAll()).object() : QJsonObject();
+    for (const QString &kind : {QStringLiteral("facts"), QStringLiteral("usage")}) {
+        if (news.value(kind).isObject()) {
+            QJsonObject part = news.value(kind).toObject();
+            part.insert(QStringLiteral("time"), QDateTime::currentSecsSinceEpoch());
+            all.insert(kind, part);
+        }
+    }
+    QSaveFile file(path);
+    if (file.open(QIODevice::WriteOnly) && file.setPermissions(QFile::ReadOwner | QFile::WriteOwner)) {
+        file.write(QJsonDocument(all).toJson(QJsonDocument::Compact));
+        file.commit();
+    }
+}
+
 int main(int argc, char **argv)
 {
     QElapsedTimer clock;
@@ -516,6 +540,10 @@ int main(int argc, char **argv)
                 if (version >= 15 && (options.links == "on" || options.links == "off")) {
                     client.bridge().send(bridgeproto::Links, options.links.toUtf8());
                 }
+                if (version >= 32 && !options.listApps) {
+                    client.bridge().send(bridgeproto::Details, "facts");
+                    client.bridge().send(bridgeproto::Details, "usage");
+                }
                 if (version >= 31 && disks) {
                     disks->ask();
                 }
@@ -588,6 +616,8 @@ int main(int argc, char **argv)
                 w->alert(0);  // GNOME: "… is ready".
                 rail.noticeActivation(bridgeproto::u32At(payload, 0), true);
             }
+        } else if (type == bridgeproto::Details && !options.machine.isEmpty()) {
+            saveDetails(payload, options.machine);
         } else if (disks && type >= bridgeproto::Disks && type <= bridgeproto::TunnelClose) {
             disks->message(type, payload);
         } else if (type == bridgeproto::FoldersDone) {

@@ -168,6 +168,8 @@ def start_machine(m):
     if kind != "remote" and runtime_state(m)[0] == "paused":
         resume_machine(m)
         return
+    if apply_limits(m):
+        return
     if kind in ("docker", "podman"):
         cmd = [kind, "start", m["container"]]
     elif kind == "libvirt":
@@ -639,6 +641,60 @@ def recent_apps(data, limit=8):
     """(machine, app), the last opened first."""
     used = [(name, app) for name, m in data["machines"].items() for app in m.get("apps", []) if app.get("last_used")]
     return sorted(used, key=lambda x: -x[1]["last_used"])[:limit]
+
+
+def details_file(name):
+    return STATE / f"details-{name}.json"  # Written by lsw-client.
+
+
+def details(name):
+    """What Windows last said of itself: {"facts": {...}, "usage": {...}}, each with its "time", or {} for
+    what it never said. It comes from Windows: only values of the right kind are passed on."""
+    number, text, yes = (int, float), str, (bool, type(None))
+    kinds = {"facts": {"edition": text, "version": text, "build": text, "activated": yes, "restart": yes, "time": number},
+             "usage": {"cpu": number, "memory": number, "memoryTotal": number, "disk": number, "diskTotal": number, "programs": list, "time": number}}
+    try:
+        said = json.loads(details_file(name).read_text())
+    except (OSError, ValueError):
+        said = {}
+    out = {}
+    for part, keys in kinds.items():
+        values = said.get(part) if isinstance(said, dict) else None
+        out[part] = {k: v for k, v in (values if isinstance(values, dict) else {}).items()
+                     if k in keys and isinstance(v, keys[k]) and not (keys[k] is number and isinstance(v, bool))}
+        if "time" not in out[part]:
+            out[part] = {}
+    out["usage"]["programs"] = [(p[0][:60], p[1]) for p in out["usage"].get("programs", [])
+                                if isinstance(p, list) and len(p) == 2 and isinstance(p[0], str) and isinstance(p[1], int)]
+    return out
+
+
+def windows_name(facts):
+    """"Windows 11 Pro", from what Windows said; '' when it said nothing."""
+    build = facts.get("build", "")
+    if not build.isdigit():
+        return ""
+    edition = {"Professional": "Pro", "Core": "Home", "ProfessionalWorkstation": "Pro for Workstations", "EnterpriseS": "Enterprise LTSC",
+               "IoTEnterpriseS": "IoT Enterprise LTSC", "EnterpriseEval": "Enterprise (trial)"}.get(facts.get("edition"), facts.get("edition", ""))
+    if edition.startswith("Server"):
+        return "Windows Server"
+    # The registry of Windows 11 still says "Windows 10": the build tells.
+    return f"Windows {11 if int(build) >= 22000 else 10} {edition}".strip()
+
+
+def attention(m, known):
+    """What is worth doing something about, worst first: (key, title, what to do)."""
+    facts, usage = known["facts"], known["usage"]
+    out = []
+    if usage.get("diskTotal") and usage.get("disk", 0) > 0.9 * usage["diskTotal"]:
+        out.append(("disk", "Windows' Disk Is Nearly Full", f"{(usage['diskTotal'] - usage['disk']) / 1024:.0f} GB are left on C:"))
+    if facts.get("activated") is False:
+        out.append(("activate", "Windows Is Not Activated", "Enter your key or sign in, in Windows' own Settings"))
+    if facts.get("restart"):
+        out.append(("restart", "An Update Waits for a Restart", "Shut Windows down and start it again when it suits you"))
+    if not setting(m, "bridge") and m.get("kind") != "remote":
+        out.append(("bridge", "The Windows Helper Is Off", "New apps, drag and drop, links and these details need it"))
+    return out
 
 
 def window_app_id(machine_name, app):
@@ -1417,6 +1473,7 @@ def remove_machine(name):
     refresh_applications()
     forget_password(name)
     shutil.rmtree(ICONS / name, ignore_errors=True)
+    details_file(name).unlink(missing_ok=True)
     del data["machines"][name]
     if data["default"] == name:
         data["default"] = next(iter(data["machines"]), None)
@@ -1870,25 +1927,113 @@ def create_container(m, password=None):
 
 def finish_container(m):
     """The installed Windows in a container that doesn't know its password (anyone can read it there)."""
+    recover_container(m)
+    run_or_fail([m["kind"], "stop", "-t", "120", m["container"]], "restart Windows")
+    remake_container(m)
+    wait_for_rdp(m)
+
+
+def container_there(kind, name):
+    return subprocess.run([kind, "container", "inspect", name], capture_output=True).returncode == 0
+
+
+def recover_container(m):
+    """After remake_container() was cut short: back to the container as it was. The disk is a volume of its own."""
     kind, container = m["kind"], m["container"]
     old = f"{container}-setup"
-    def there(name):
-        return subprocess.run([kind, "container", "inspect", name], capture_output=True).returncode == 0
-    if there(old):
-        # Cut short last time: back to how it was. The disk is a volume of its own.
-        if there(container):
+    if container_there(kind, old):
+        if container_there(kind, container):
             run_or_fail([kind, "rm", "-f", container], "go on with the container")
         run_or_fail([kind, "rename", old, container], "go on with the container")
-    run_or_fail([kind, "stop", "-t", "120", container], "restart Windows")
+
+
+def remake_container(m):
+    """A stopped container made again as the machine is saved now, on the same disk, and started.
+    The old one stays until the new one runs, and comes back when it doesn't."""
+    kind, container = m["kind"], m["container"]
+    old = f"{container}-setup"
     run_or_fail([kind, "rename", container, old], "restart Windows")
     try:
         create_container(m)
+        run_or_fail([kind, "start", container], "restart Windows")
     except Failure:
-        run_or_fail([kind, "rename", old, container], "restart Windows")
+        recover_container(m)
         raise
-    run_or_fail([kind, "start", container], "restart Windows")
-    run_or_fail([kind, "rm", old], "remove the setup container")
-    wait_for_rdp(m)
+    run_or_fail([kind, "rm", old], "remove the old container")
+
+
+def limits(m):
+    """The memory (GB) and cores a container or a virtual machine lsw made has now; {} when that can't be told."""
+    if m["kind"] in ("docker", "podman"):
+        r = subprocess.run([m["kind"], "inspect", "--format", "{{json .Config.Env}}", m["container"]], text=True, capture_output=True)
+        try:
+            env = dict(e.partition("=")[::2] for e in json.loads(r.stdout) or [])
+        except ValueError:
+            return {}
+        memory, cpus = re.fullmatch(r"(\d+)G", env.get("RAM_SIZE", "")), env.get("CPU_CORES", "")
+        return {"memory": int(memory[1]), "cpus": int(cpus)} if memory and cpus.isdigit() else {}
+    if m["kind"] == "libvirt" and m.get("created"):
+        text = subprocess.run(["virsh", "-c", VM_URI, "dumpxml", "--inactive", m["domain"]], text=True, capture_output=True).stdout
+        memory, cpus = re.search(r"<memory unit='KiB'>(\d+)</memory>", text), re.search(r"<vcpu[^>]*>(\d+)</vcpu>", text)
+        return {"memory": round(int(memory[1]) / 2**20), "cpus": int(cpus[1])} if memory and cpus else {}
+    return {}
+
+
+def vm_with_limits(text, memory, cpus):
+    """A virtual machine's definition with another size."""
+    for pattern, value in ((r"(<memory unit='KiB'>)\d+", memory * 2**20), (r"(<currentMemory unit='KiB'>)\d+", memory * 2**20),
+                           (r"(<vcpu[^>]*>)\d+", cpus), (r"(<topology [^>]*cores=')\d+", cpus)):
+        text = re.sub(pattern, lambda found: f"{found[1]}{value}", text, count=1)
+    return text
+
+
+def apply_limits(m):
+    """Gives a stopped Windows that lsw made the size it was set to. True when that started it already."""
+    want = {k: int(v) for k, v in (m.get("resources") or {}).items() if k in ("memory", "cpus")}
+    if not m.get("created") or m.get("installing") or len(want) < 2:
+        return False
+    if m["kind"] != "libvirt":
+        recover_container(m)
+    now = limits(m)
+    if not now or now == want:
+        return False
+    if m["kind"] != "libvirt":
+        remake_container(m)
+        return True
+    r = subprocess.run(["virsh", "-c", VM_URI, "dumpxml", "--inactive", "--security-info", m["domain"]], text=True, capture_output=True)
+    with tempfile.NamedTemporaryFile("w", suffix=".xml") as f:  # Private to the user, as such files are made.
+        f.write(vm_with_limits(r.stdout, **want))
+        f.flush()
+        run_or_fail(["virsh", "-c", VM_URI, "define", f.name], "change the virtual machine's size")
+    return False
+
+
+def set_limits(name, memory, cpus):
+    """How much a Windows that lsw made may use, from its next start on."""
+    data = load()
+    name, m = machine(data, name)
+    if not m.get("created") or not m.get("resources"):
+        raise Failure(f"lsw did not install {name}: its size is changed where it was made.")
+    if m.get("installing"):
+        raise Failure("Windows is still being installed.")
+    total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    if not 4 <= int(memory) <= max(4, round(total)) or not 1 <= int(cpus) <= (os.cpu_count() or 1):
+        raise Failure(f"Windows can have 4 to {round(total)} GB and 1 to {os.cpu_count() or 1} cores here.")
+    m["resources"].update(memory=int(memory), cpus=int(cpus))
+    save(data)
+    return m
+
+
+def cmd_limits(a):
+    name, m = machine(load(), a.machine)
+    if a.memory or a.cpus:
+        size = m.get("resources") or {}
+        m = set_limits(name, a.memory or size.get("memory", 0), a.cpus or size.get("cpus", 0))
+    size = m.get("resources") or limits(m)
+    if not size:
+        raise Failure(f"How much {name} may use can't be told from here.")
+    note = " (from its next start)" if (a.memory or a.cpus) and runtime_state(m)[0] != "stopped" else ""
+    print(f"{name}: {size['memory']} GB of memory, {size['cpus']} cores{note}")
 
 
 def run_or_fail(cmd, what, env=None):
@@ -2597,6 +2742,11 @@ def main(argv=None):
     s = sub.add_parser("unmount-disks")  # lsw-client, as it ends
     s.add_argument("machine")
     s.set_defaults(func=cmd_unmount_disks)
+    s = sub.add_parser("limits", help="how much memory and how many cores a Windows may use")
+    s.add_argument("machine", nargs="?")
+    s.add_argument("--memory", type=int, help="GB")
+    s.add_argument("--cpus", type=int)
+    s.set_defaults(func=cmd_limits)
     s = sub.add_parser("find-apps", help="list the apps in a machine's Windows again")
     s.add_argument("machine", nargs="?")
     s.set_defaults(func=cmd_find_apps)

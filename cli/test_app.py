@@ -2,6 +2,7 @@
 """Clicks through the app's window with machines of its own. Needs GTK and a
 screen: skipped without. Run it on a hidden one (mutter --headless)."""
 
+import json
 import os
 import sys
 import tempfile
@@ -70,7 +71,7 @@ class AppTest(unittest.TestCase):
 
     def test_every_page_of_every_machine(self):
         for name in ("pc", "office"):
-            for page in ("overview", "apps", "sharing", "devices", "behaviour", "about"):
+            for page in ("overview", "apps", "resources", "sharing", "devices", "behaviour", "about"):
                 self.window.show_machine(name, page)
                 self.settle(0.1)
                 self.assertEqual((self.window.machine_page().name, self.window.machine_page().page), (name, page))
@@ -185,6 +186,42 @@ class AppTest(unittest.TestCase):
                 page.on_cancel()
             self.settle()
             cancel.assert_called_once_with("pc")
+
+    def test_details_and_attention(self):
+        import time
+        usage = {"cpu": 42, "memory": 3000, "memoryTotal": 8192, "disk": 63000, "diskTotal": 65536, "programs": [["word.exe", 620], ["dwm.exe", 40]]}
+        facts = {"edition": "Professional", "version": "25H2", "build": "26200", "activated": False, "restart": False}
+
+        def say(t):
+            self.lsw.details_file("pc").write_text(json.dumps({"facts": facts | {"time": t}, "usage": usage | {"time": t}}))
+        self.addCleanup(lambda: self.lsw.details_file("pc").unlink(missing_ok=True))
+        say(time.time())
+        self.window.show_machine("pc")
+        self.settle()
+        page = self.window.machine_page()
+        self.assertEqual(page.meters["cpu"][0].get_label(), "42%")
+        self.assertEqual([k for k, _, _ in page.cared], ["disk", "activate"])
+        page.go("resources")
+        self.settle()
+        self.assertTrue(page.usage_more.get_visible())
+        first = page.programs.get_row_at_index(0)
+        self.assertEqual(first.get_title(), "Word")  # The app's name, not its file's.
+        say(time.time() - 7200)
+        page.refresh()
+        self.settle()
+        self.assertFalse(page.usage_more.get_visible())  # Old: no graph, and how busy it was isn't shown.
+        self.assertEqual(page.meters["cpu"][0].get_label(), "–")
+        self.assertTrue(page.meter_age.get_visible())
+
+    def test_limits(self):
+        data = self.lsw.load()
+        data["machines"]["pc"]["resources"] = {"memory": 4, "cpus": 1, "disk": 64}
+        self.lsw.save(data)
+        self.window.show_machine("pc", "resources")
+        self.settle()
+        self.window.machine_page().spins["memory"].set_value(5)
+        self.settle()
+        self.assertEqual(self.saved()["pc"]["resources"], {"memory": 5, "cpus": 1, "disk": 64})
 
     def test_no_machines_at_all(self):
         self.lsw.save({"default": None, "machines": {}})
