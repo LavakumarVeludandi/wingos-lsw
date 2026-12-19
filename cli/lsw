@@ -1476,6 +1476,8 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdmi
 reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v DefaultPassword /t REG_SZ /d "" /f
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowOff" /f
 rem It sleeps and wakes with lsw, not by itself; its password doesn't run out.
+rem The machine's clock is UTC, whatever time zone Windows is in.
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation" /v RealTimeIsUniversal /t REG_DWORD /d 1 /f
 powercfg /hibernate off
 powercfg /change standby-timeout-ac 0
 powercfg /change monitor-timeout-ac 0
@@ -1772,7 +1774,8 @@ def wait_for_install(name, say):
 
 def resume_install(name, m):
     """Goes on with an installation that stopped (a restart, no network)."""
-    if m["kind"] != "libvirt" and runtime_state(m)[0] in ("stopped", "paused"):
+    state = runtime_state(m)[0]
+    if state == "paused" or (state == "stopped" and m["kind"] != "libvirt"):  # The worker starts a VM itself.
         start_machine(m)
     status_file(name).unlink(missing_ok=True)
     start_worker(name)
@@ -1947,7 +1950,7 @@ def vm_xml(m, folder, iso):
 <firmware><feature enabled='yes' name='secure-boot'/><feature enabled='yes' name='enrolled-keys'/></firmware></os>
 <features><acpi/><apic/><smm state='on'/><hyperv mode='passthrough'/></features>
 <cpu mode='host-passthrough'><topology sockets='1' cores='{int(resources['cpus'])}' threads='1'/></cpu>
-<clock offset='localtime'><timer name='hypervclock' present='yes'/><timer name='hpet' present='no'/></clock>
+<clock offset='utc'><timer name='hypervclock' present='yes'/><timer name='hpet' present='no'/></clock>
 <on_reboot>restart</on_reboot><on_crash>destroy</on_crash>
 <devices>
 <disk type='file' device='disk'><driver name='qemu' type='qcow2' discard='unmap'/><source file='{q(folder / "disk.qcow2")}'/><target dev='sda' bus='sata'/><boot order='1'/></disk>
