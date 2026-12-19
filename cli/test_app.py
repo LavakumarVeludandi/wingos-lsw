@@ -122,6 +122,70 @@ class AppTest(unittest.TestCase):
         self.assertIsNone(self.window.machine_page())
         self.assertEqual(list(self.window.home.states), ["office"])
 
+    def test_setup_here(self):
+        from lsw_app import setup
+        ready = {"podman": "Podman is not installed.", "docker": "", "libvirt": "Docker is not installed."}
+        with mock.patch.object(self.lsw, "local_way", side_effect=ready.get), mock.patch.object(self.lsw, "found_windows", return_value=[]), \
+                mock.patch.object(self.lsw, "install_windows") as install:
+            self.window.activate_action("win.setup", None)
+            self.window.nav.push(setup.WaysPage(self.window))
+            self.settle()
+            ways = self.window.nav.get_visible_page()
+            self.assertTrue(ways.ways["docker"]["card"].get_active())  # The first that is ready.
+            self.assertTrue(ways.button.get_sensitive())
+            ways.ways["podman"]["card"].set_active(True)
+            self.assertFalse(ways.button.get_sensitive())
+            self.assertIsNotNone(ways.ways["podman"]["install"])
+            ways.ways["docker"]["card"].set_active(True)
+            ways.on_button()
+            size = self.window.nav.get_visible_page()
+            with mock.patch.object(self.lsw, "memory_free", return_value=5.0):
+                size.spins["memory"].set_value(6)
+                size.check_memory()
+                self.assertTrue(size.warning.get_visible())
+            size.on_button()
+            self.settle()
+            self.assertEqual((install.call_args.kwargs["kind"], install.call_args.kwargs["resources"]["memory"]), ("docker", 6))
+
+    def test_setup_error_stays_on_the_page(self):
+        from lsw_app import setup
+        page = setup.SizePage(self.window, "podman")
+        self.window.nav.push(page)
+        with mock.patch.object(self.lsw, "install_windows", side_effect=self.lsw.Failure("No room")):
+            page.on_button()
+            self.settle()
+        self.assertIs(self.window.nav.get_visible_page(), page)
+        self.assertEqual(page.message.get_label(), "No room")
+        self.assertTrue(page.button.get_sensitive())
+
+    def test_another_pc_that_does_not_answer(self):
+        from lsw_app import setup
+        page = setup.ExistingPage(self.window, kind="remote")
+        self.window.nav.push(page)
+        page.host.set_text("far")
+        with mock.patch.object(self.lsw, "add_machine") as add:
+            page.on_button()
+            self.settle()
+            add.assert_not_called()
+            page.on_button()  # "Add Anyway".
+            self.settle()
+            self.assertEqual(add.call_args.kwargs["kind"], "remote")
+
+    def test_installing_shows_its_steps_and_can_be_cancelled(self):
+        data = self.lsw.load()
+        data["machines"]["pc"]["installing"] = True
+        self.lsw.save(data)
+        with mock.patch.object(self.lsw, "install_progress", return_value=(False, "Installing Windows", None)), mock.patch.object(self.lsw, "cancel_install") as cancel:
+            self.window.show_machine("pc")
+            self.settle()
+            page = self.window.machine_page()
+            self.assertEqual([m.get_icon_name() for _, m in page.steps],
+                             ["object-select-symbolic", "object-select-symbolic", "media-playback-start-symbolic", "content-loading-symbolic"])
+            with mock.patch("lsw_app.machine.ask", side_effect=lambda *a, **k: a[4]()):
+                page.on_cancel()
+            self.settle()
+            cancel.assert_called_once_with("pc")
+
     def test_no_machines_at_all(self):
         self.lsw.save({"default": None, "machines": {}})
         self.window.reload()

@@ -285,6 +285,38 @@ class AppWindow(unittest.TestCase):
                          {"sound", "start_at_login", "pause_idle", "bridge", "isolated", "share_home"})
 
 
+class InstallScreens(unittest.TestCase):
+    def test_steps(self):
+        steps = ["Starting", "Downloading Windows", "Checking the download", "Making the virtual machine", "Preparing the installation",
+                 "Installing Windows", "Finishing"]
+        self.assertEqual([lsw.install_step(s) for s in steps], [0, 0, 0, 1, 1, 2, 3])
+
+    def test_memory_free(self):
+        self.assertGreater(lsw.memory_free(), 0.1)
+
+    def test_cancel_stops_the_worker_then_deletes(self):
+        import subprocess, sys, tempfile
+        from unittest import mock
+        machines = {"default": "pc", "machines": {"pc": {"kind": "podman", "installing": True, "created": True}}}
+        # Stands in for the worker: holds the lock, with its process id in it.
+        code = ("import fcntl,os,sys,time; f=open(sys.argv[1],'a'); fcntl.flock(f,fcntl.LOCK_EX); f.truncate(0); f.write(str(os.getpid())); f.flush(); "
+                "print('up',flush=True); time.sleep(60)")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "STATE", Path(d)), mock.patch.object(lsw, "load", return_value=machines), \
+                mock.patch.object(lsw, "delete_windows") as delete, mock.patch.object(lsw, "forget_iso"):
+            with subprocess.Popen([sys.executable, "-c", code, str(Path(d) / "install-pc.lock"), "finish-install", "pc"], stdout=subprocess.PIPE) as worker:
+                worker.stdout.readline()
+                lsw.cancel_install("pc")
+                self.assertEqual(worker.wait(5), -15)
+            delete.assert_called_once_with("pc")
+
+    def test_cancel_leaves_a_finished_one(self):
+        from unittest import mock
+        with mock.patch.object(lsw, "load", return_value={"default": "pc", "machines": {"pc": {"kind": "podman"}}}), \
+                mock.patch.object(lsw, "delete_windows") as delete, self.assertRaises(lsw.Failure):
+            lsw.cancel_install("pc")
+        delete.assert_not_called()
+
+
 class VmNetwork(unittest.TestCase):
     def test_dns_of_this_computer(self):
         from unittest import mock

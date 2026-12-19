@@ -4,6 +4,7 @@
 from gi.repository import Adw, Gtk, Pango
 
 from .core import KIND_LABELS, app_tile, background, escape, heading, icon_image, lsw, machine_status, pc_picture, scrolled, set_state, state_text, tiles
+from .setup import welcome
 
 FOUND_AT_MOST = 30
 
@@ -28,14 +29,7 @@ class HomePage(Adw.NavigationPage):
             self.box.remove(child)
         self.states = {}
         if not data["machines"]:
-            status = Adw.StatusPage(title="Windows Apps, Right Here on Linux", vexpand=True,
-                                    description="Word, Photoshop and the rest open as normal windows. "
-                                                "Windows can run on this computer or on another PC.")
-            status.set_child(Gtk.Button(label="Set Up Windows", action_name="win.setup", css_classes=["pill", "suggested-action"], halign=Gtk.Align.CENTER))
-            picture = pc_picture(220)
-            picture.set_margin_top(24)
-            self.box.append(picture)
-            self.box.append(status)
+            self.box.append(welcome(self.window))
             return
 
         self.search = Gtk.SearchEntry(placeholder_text="Search apps" + (" on every machine" if len(data["machines"]) > 1 else ""))

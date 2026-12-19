@@ -1,242 +1,278 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Setting up a Windows: a new one here, or one that exists."""
+"""Setting up a Windows, one question at a time: where, how, how large; or one that exists."""
 
+import os
 from pathlib import Path
 
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: F401
+from gi.repository import Adw, GLib, Gtk
 
-from .core import KIND_LABELS, background, lsw
+from .core import KIND_LABELS, background, escape, heading, lsw, pc_picture, scrolled, set_state
 
-LOCAL_WAYS = (("podman", "Podman Container", "Light, and needs no administrator"),
-              ("docker", "Docker Container", "The same, with Docker"),
-              ("libvirt", "Virtual Machine", "A full PC of its own, as in virt-manager"))
+LOCAL_WAYS = (("podman", "Podman Container", "package-x-generic-symbolic", "Light, and needs no administrator."),
+              ("docker", "Docker Container", "package-x-generic-symbolic", "The same, for computers that use Docker already."),
+              ("libvirt", "Virtual Machine", "computer-symbolic", "A full PC of its own, with Secure Boot and TPM, for apps that look for them."))
+MEMORY_LEFT = 2  # GB this computer keeps for itself before a warning.
 
 
-class SetupDialog(Adw.Dialog):
-    """How do you want to run Windows? Then does it."""
+def card(title, text, icon, callback=None, extra=None):
+    """A large choice: a button, or a toggle where one of several is picked (no callback)."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    box.append(Gtk.Image(icon_name=icon, pixel_size=32, halign=Gtk.Align.START, css_classes=["accent"]))
+    box.append(Gtk.Label(label=title, xalign=0, css_classes=["title-4"], wrap=True))
+    box.append(Gtk.Label(label=text, xalign=0, css_classes=["dim-label"], wrap=True, max_width_chars=22, vexpand=True, valign=Gtk.Align.START))
+    if extra:
+        box.append(extra)
+    button = Gtk.Button(child=box) if callback else Gtk.ToggleButton(child=box)
+    button.set_css_classes(["card", "machine-card"])
+    if callback:
+        button.connect("clicked", lambda *_: callback())
+    return button
 
-    def __init__(self, window):
-        super().__init__(title="Set Up Windows", content_width=560, content_height=680)
-        self.window = window
-        self.nav = Adw.NavigationView()
-        self.set_child(self.nav)
-        page = Adw.PreferencesPage()
-        self.local = Adw.PreferencesGroup(title="On This Computer",
-                                          description="Windows is downloaded from Microsoft, installed and set up for you. Nothing to do but wait.")
-        self.local_rows = {}
-        for kind, title, subtitle in LOCAL_WAYS:
-            row = self.row(title, subtitle, lambda *_, k=kind: self.show_local(k))
-            self.local_rows[kind] = row
-            self.local.add(row)
-        page.add(self.local)
-        remote = Adw.PreferencesGroup(title="Somewhere Else")
-        remote.add(self.row("Another PC or a Server", "Windows Pro, Enterprise or Server, reached over the network", lambda *_: self.add_existing(kind="remote")))
-        page.add(remote)
-        self.existing = Adw.PreferencesGroup(title="Windows You Already Have Here")
-        if lsw.WINAPPS_CONF.exists() and not any(m.get("adopted") == "winapps" for m in window.data["machines"].values()):
-            self.existing.add(self.row("My WinApps Setup", "Uses its Windows, account and apps as they are", lambda *_: (self.close(), window.on_adopt())))
-        self.other = self.row("Another Container or Virtual Machine", "Enter its details yourself", lambda *_: self.add_existing())
-        self.existing.add(self.other)
-        page.add(self.existing)
-        self.push("How Do You Want to Run Windows?", page)
-        background(self.look_around, self.looked_around)
 
-    def row(self, title, subtitle, callback):
-        row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(subtitle), activatable=True)
+def cards(*children):
+    flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, min_children_per_line=1, max_children_per_line=len(children),
+                       column_spacing=12, row_spacing=12, vexpand=False, valign=Gtk.Align.START)
+    for child in children:
+        flow.append(child)
+        child.get_parent().set_focusable(False)  # The button inside takes the keyboard.
+    return flow
+
+
+def welcome(window):
+    """Where should Windows run? Also what the start page shows while there is no machine."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    hero = Adw.WrapBox(child_spacing=24, line_spacing=8, margin_bottom=12)
+    hero.append(pc_picture(200))
+    text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+    text.append(Gtk.Label(label="Windows Apps, Right Here on Linux", xalign=0, css_classes=["title-1"], wrap=True, max_width_chars=22))
+    text.append(Gtk.Label(label="Word, Photoshop and the rest open as normal windows. Where should Windows run?", xalign=0, wrap=True, max_width_chars=38))
+    hero.append(text)
+    box.append(hero)
+    box.append(cards(card("On This Computer", "Windows is downloaded from Microsoft, installed and set up for you. Nothing to do but wait.", "computer-symbolic",
+                          lambda: window.nav.push(WaysPage(window))),
+                     card("On Another PC", "Use the apps of an office PC, a server or a PC at home, over the network.", "network-workgroup-symbolic",
+                          lambda: window.nav.push(ExistingPage(window, kind="remote")))))
+    box.append(heading("Windows You Already Have Here"))
+    existing = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+    box.append(existing)
+
+    def add(title, subtitle, callback, at=-1):
+        row = Adw.ActionRow(title=escape(title), subtitle=escape(subtitle), activatable=True)
         row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
-        row.connect("activated", callback)
-        return row
+        row.connect("activated", lambda *_: callback())
+        existing.insert(row, at)
+    if lsw.WINAPPS_CONF.exists() and not any(m.get("adopted") == "winapps" for m in window.data["machines"].values()):
+        add("My WinApps Setup", "Uses its Windows, account and apps as they are", window.on_adopt)
+    add("Another Container or Virtual Machine", "Enter its details yourself", lambda: window.nav.push(ExistingPage(window)))
 
-    def push(self, title, child, end=None):
-        view = Adw.ToolbarView(content=child)
-        header = Adw.HeaderBar()
-        if end:
-            header.pack_end(end)
-        view.add_top_bar(header)
-        self.nav.push(Adw.NavigationPage(title=title, child=view))
+    def found(machines, error):
+        for f in machines or []:
+            add(f.get("container") or f["vm"], KIND_LABELS[f["kind"]], lambda f=f: window.nav.push(ExistingPage(window, **f)), 0)
+    background(lsw.found_windows, found)
+    return box
 
-    def look_around(self):
-        return {kind: lsw.local_way(kind) for kind, _, _ in LOCAL_WAYS}, lsw.found_windows()
 
-    def looked_around(self, result, error):
-        if error:
-            self.window.toast(error)
-            return
-        reasons, found = result
-        for kind, reason in reasons.items():
-            if reason:
-                self.local_rows[kind].set_subtitle(GLib.markup_escape_text(reason))
-        best = next((k for k in ("podman", "docker", "libvirt") if not reasons[k]), None)
-        if best:
-            self.local_rows[best].add_prefix(Gtk.Image(icon_name="starred-symbolic", tooltip_text="Recommended here"))
-        self.existing.remove(self.other)
-        for f in found:
-            what = f.get("container") or f["vm"]
-            self.existing.add(self.row(what, KIND_LABELS[f["kind"]], lambda *_, f=f: self.add_existing(**f)))
-        self.existing.add(self.other)
+class SetupPage(Adw.NavigationPage):
+    """A step: its content, and one button that leads on."""
 
-    def add_existing(self, **known):
-        self.close()
-        AddMachineDialog(self.window, **known).present(self.window)
+    def __init__(self, window, title, content, button=None, width=760):
+        super().__init__(title=title)
+        self.window = window
+        view = Adw.ToolbarView(content=scrolled(content, width))
+        view.add_top_bar(Adw.HeaderBar())
+        if button:
+            self.button = Gtk.Button(label=button, css_classes=["pill", "suggested-action"], halign=Gtk.Align.CENTER, margin_top=10, margin_bottom=14)
+            self.button.connect("clicked", self.on_button)
+            view.add_bottom_bar(self.button)
+        self.set_child(view)
 
-    # ---- a new Windows
 
-    def show_local(self, kind):
-        def checked(reason, error):
-            if reason or error:
-                self.show_missing(kind, reason or error)
-            else:
-                self.show_options(kind)
-        background(lambda: lsw.local_way(kind), checked)
+class WelcomePage(SetupPage):
+    def __init__(self, window):
+        super().__init__(window, "Add Windows", welcome(window))
 
-    def show_missing(self, kind, reason):
-        status = Adw.StatusPage(icon_name="dialog-warning-symbolic", title="Not Ready Yet", description=GLib.markup_escape_text(reason))
-        if "not installed" in reason and kind != "docker":
-            button = Gtk.Button(label="Install It", css_classes=["pill", "suggested-action"], halign=Gtk.Align.CENTER)
 
-            def done(_, error):
-                button.set_sensitive(True)
-                button.set_label("Install It")
-                if error:
-                    status.set_description(GLib.markup_escape_text(error))
-                else:
-                    self.nav.pop()
-                    self.show_local(kind)
+class WaysPage(SetupPage):
+    def __init__(self, window):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.append(Gtk.Label(label="How Should It Run?", xalign=0, css_classes=["title-1"], wrap=True))
+        box.append(Gtk.Label(label="All of them give you the same apps.", xalign=0, css_classes=["dim-label"], margin_bottom=8, wrap=True))
+        self.ways, first = {}, None
+        for kind, title, text, icon in ((k, t, d, i) for k, t, i, d in LOCAL_WAYS):
+            foot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            state = Gtk.Label(label="Checking this computer…", xalign=0, css_classes=["caption-heading", "state-off"], wrap=True, max_width_chars=22)
+            foot.append(state)
+            choice = card(title, text, icon, extra=foot)
+            choice.set_group(first)
+            first = first or choice
+            choice.connect("toggled", lambda *_: self.chosen())
+            self.ways[kind] = {"card": choice, "state": state, "foot": foot, "ready": False, "install": None}
+        box.append(cards(*(w["card"] for w in self.ways.values())))
+        super().__init__(window, "On This Computer", box, "Continue", 900)
+        self.button.set_sensitive(False)
+        self.look()
 
-            def install(*_):
-                button.set_sensitive(False)
-                button.set_label("Installing…")
-                background(lambda: lsw.install_packages(kind), done)
-            button.connect("clicked", install)
-            status.set_child(button)
-        self.push(dict((k, t) for k, t, _ in LOCAL_WAYS)[kind], status)
+    def look(self, then=None):
+        def done(reasons, error):
+            for kind, way in self.ways.items():
+                reason = error or reasons[kind]
+                way["ready"] = not reason
+                set_state(way["state"], reason or "Ready", "state-busy" if reason else "state-running")
+                if way["install"]:
+                    way["foot"].remove(way["install"])
+                    way["install"] = None
+                # Docker is the user's own to install: it runs as administrator.
+                if reason and "not installed" in reason and kind != "docker":
+                    install = Gtk.Button(label="Install It", halign=Gtk.Align.START)
+                    install.connect("clicked", self.on_install, kind)
+                    way["foot"].append(install)
+                    way["install"] = install
+            best = next((k for k in self.ways if self.ways[k]["ready"]), None)
+            if best and not any(w["card"].get_active() for w in self.ways.values()):
+                self.ways[best]["state"].set_label("Ready, recommended here")
+                self.ways[best]["card"].set_active(True)
+            if then and self.ways[then]["ready"]:
+                self.ways[then]["card"].set_active(True)
+            self.chosen()
+        background(lambda: {kind: lsw.local_way(kind) for kind in self.ways}, done)
 
-    def show_options(self, kind):
+    def chosen(self):
+        self.button.set_sensitive(any(w["card"].get_active() and w["ready"] for w in self.ways.values()))
+
+    def on_install(self, button, kind):
+        button.set_sensitive(False)
+        button.set_label("Installing…")
+
+        def done(_, error):
+            if error:
+                self.window.toast(error)
+            self.look(then=kind)
+        background(lambda: lsw.install_packages(kind), done)
+
+    def on_button(self, *_):
+        self.window.nav.push(SizePage(self.window, next(k for k, w in self.ways.items() if w["card"].get_active())))
+
+
+class SizePage(SetupPage):
+    def __init__(self, window, kind):
+        self.kind = kind
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.append(Gtk.Label(label="How Much May It Use?", xalign=0, css_classes=["title-1"], wrap=True))
         defaults = lsw.default_resources()
-        page = Adw.PreferencesPage()
-        group = Adw.PreferencesGroup(description="Windows runs without a licence at first. Enter yours in its Settings when it is ready.")
-        taken = self.window.data["machines"]
-        name = Adw.EntryRow(title="Name", text=next(n for n in ["windows"] + [f"windows{i}" for i in range(2, 99)] if n not in taken))
+        total = round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)
+        cores = max(os.cpu_count() or 2, 2)
+        size = Adw.PreferencesGroup(description="Chosen for this computer. The disk takes only the space Windows fills.")
+        self.spins = {}
+        for key, title, subtitle, low, high in (("memory", "Memory, GB", f"This computer has {total} GB", 4, max(total, 4)),
+                                                ("cpus", "Processor Cores", f"This computer has {cores}", 1, cores), ("disk", "Disk at Most, GB", "", 64, 4096)):
+            spin = Adw.SpinRow.new_with_range(low, high, 1)
+            spin.set_title(title)
+            spin.set_subtitle(subtitle)
+            spin.set_value(min(defaults[key], high))
+            size.add(spin)
+            self.spins[key] = spin
+        box.append(size)
+        self.warning = Gtk.Label(xalign=0, wrap=True, css_classes=["warning"], visible=False)
+        box.append(self.warning)
+        self.spins["memory"].connect("notify::value", lambda *_: self.check_memory())
+
+        taken = window.data["machines"]
+        name = next(n for n in ["windows"] + [f"windows{i}" for i in range(2, 99)] if n not in taken)
+        more = Adw.PreferencesGroup(title="Windows", description="It runs without a licence at first. Enter yours in its Settings when it is ready.")
         # A virtual machine gets Microsoft's plain Windows 11 Pro.
-        versions = ["11"] if kind == "libvirt" else list(lsw.VERSIONS)
-        version = Adw.ComboRow(title="Windows", model=Gtk.StringList.new([lsw.VERSIONS[v] for v in versions]))
-        for row in (name, version):
-            group.add(row)
-        account = Adw.PreferencesGroup(title="Windows Account", description="Leave the password empty for a random one. lsw signs in for you; it is kept in the keyring.")
-        user = Adw.EntryRow(title="User name", text="lsw")
-        password = Adw.PasswordEntryRow(title="Password (optional)")
-        account.add(user)
-        account.add(password)
-        size = Adw.PreferencesGroup(title="Size", description="Chosen for this computer. The disk takes only the space Windows uses.")
-        spins = {}
-        for key, title, low, high in (("memory", "Memory (GB)", 4, 256), ("cpus", "Processors", 1, max(os.cpu_count() or 2, 2)), ("disk", "Disk (GB)", 64, 4096)):
-            spins[key] = Adw.SpinRow.new_with_range(low, high, 1)
-            spins[key].set_title(title)
-            spins[key].set_value(defaults[key])
-            size.add(spins[key])
-        for g in (group, account, size):
-            page.add(g)
-        button = Gtk.Button(label="Install", css_classes=["suggested-action"])
-        message = Adw.Banner()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        box.append(message)
-        page.set_vexpand(True)
-        box.append(page)
+        self.versions = ["11"] if kind == "libvirt" else list(lsw.VERSIONS)
+        self.version = Adw.ComboRow(title="Version", model=Gtk.StringList.new([lsw.VERSIONS[v] for v in self.versions]), sensitive=len(self.versions) > 1)
+        self.name = Adw.EntryRow(title="Name Here", text=name)
+        account = Adw.ExpanderRow(title="Account in Windows", subtitle="Made for you; lsw signs in by itself")
+        self.user = Adw.EntryRow(title="User name", text="lsw")
+        self.password = Adw.PasswordEntryRow(title="Password (empty: a random one)")
+        account.add_row(self.user)
+        account.add_row(self.password)
+        for row in (self.version, self.name, account):
+            more.add(row)
+        box.append(more)
+        self.fields = box
+        self.message = Gtk.Label(xalign=0, wrap=True, visible=False)
+        box.append(self.message)
+        super().__init__(window, KIND_LABELS[kind], box, "Install Windows", 640)
+        self.check_memory()
 
-        def install(*_):
-            args = dict(name=name.get_text().strip(), kind=kind, user=user.get_text().strip(), password=password.get_text(),
-                        version=versions[version.get_selected()], resources={k: int(r.get_value()) for k, r in spins.items()},
-                        say=lambda text: GLib.idle_add(say, text))
-            button.set_sensitive(False)
-            page.set_sensitive(False)
+    def check_memory(self):
+        free, asked = lsw.memory_free(), int(self.spins["memory"].get_value())
+        tight = asked + MEMORY_LEFT > free
+        self.warning.set_visible(tight)
+        self.warning.set_label(f"Only {free:.0f} GB are free right now. Close some programs first, or give Windows less: "
+                               "when memory runs out, Linux ends programs.")
 
-            def done(_, error):
-                button.set_sensitive(True)
-                page.set_sensitive(True)
-                if error:
-                    say(error)
-                    return
-                self.close()
+    def say(self, text, error=False):
+        self.message.set_visible(True)
+        self.message.set_label(text)
+        self.message.set_css_classes(["error"] if error else ["dim-label"])
+        return False
+
+    def on_button(self, *_):
+        args = dict(name=self.name.get_text().strip(), kind=self.kind, user=self.user.get_text().strip(), password=self.password.get_text(),
+                    version=self.versions[self.version.get_selected()], resources={k: int(r.get_value()) for k, r in self.spins.items()},
+                    say=lambda text: GLib.idle_add(self.say, text))
+        self.button.set_sensitive(False)
+        self.fields.set_sensitive(False)
+        self.say("Getting ready…")
+
+        def done(_, error):
+            self.button.set_sensitive(True)
+            self.fields.set_sensitive(True)
+            if error:
+                self.say(error, True)
+            else:
                 self.window.reload(select=args["name"])
-                self.window.toast("Windows is being installed. You can close this window meanwhile.")
-            background(lambda: lsw.install_windows(**args), done)
-
-        def say(text):
-            message.set_title(GLib.markup_escape_text(text))
-            message.set_revealed(True)
-            return False
-        button.connect("clicked", install)
-        self.push(dict((k, t) for k, t, _ in LOCAL_WAYS)[kind], box, button)
+        background(lambda: lsw.install_windows(**args), done)
 
 
-class AddMachineDialog(Adw.Dialog):
-    """A Windows that exists already; what is known of it is filled in."""
+class ExistingPage(SetupPage):
+    """A Windows that exists already, here or on another PC; what is known of it is filled in."""
 
     def __init__(self, window, kind="docker", container="", vm="", uri="qemu:///system", host="127.0.0.1", port=3389, user=""):
-        super().__init__(title="Add a PC" if kind == "remote" else "Add a Machine", content_width=460)
-        self.window, self.uri = window, uri
-        self.unanswered = False
-        view = Adw.ToolbarView()
-        header = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
-        cancel = Gtk.Button(label="Cancel")
-        cancel.connect("clicked", lambda *_: self.close())
-        self.add_button = Gtk.Button(label="Add", css_classes=["suggested-action"])
-        self.add_button.connect("clicked", self.on_add)
-        header.pack_start(cancel)
-        header.pack_end(self.add_button)
-        view.add_top_bar(header)
-
-        page = Adw.PreferencesPage()
-        machine = Adw.PreferencesGroup(description="Where Windows runs. Containers and virtual machines start when an app opens.")
-        self.name = Adw.EntryRow(title="Name (like office or work-pc)")
-        self.kind = Adw.ComboRow(title="Kind", model=Gtk.StringList.new(list(KIND_LABELS.values())))
-        self.container = Adw.EntryRow(title="Container name")
-        self.vm = Adw.EntryRow(title="Virtual machine name")
-        self.host = Adw.EntryRow(title="Address", text="127.0.0.1")
-        self.port = Adw.SpinRow.new_with_range(1, 65535, 1)
-        self.port.set_title("Port")
-        self.port.set_value(3389)
-        for row in (self.name, self.kind, self.container, self.vm, self.host, self.port):
-            machine.add(row)
-        self.kind.set_selected(list(KIND_LABELS).index(kind))
-        self.container.set_text(container)
-        self.vm.set_text(vm)
-        self.host.set_text("" if kind == "remote" else host)
-        self.port.set_value(port)
-        self.name.set_text(lsw.slug(container or vm)[:32] if container or vm else "")
-        if kind == "remote":
-            self.kind.set_visible(False)
-            machine.set_description("The PC must allow Remote Desktop and single apps. The setup file does both: run it there once, as administrator.")
-            save_row = Adw.ActionRow(title="Setup File for That PC", subtitle="Save it, copy it there and run it")
+        self.uri, self.unanswered, self.remote = uri, False, kind == "remote"
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        box.append(Gtk.Label(label="Connect to Another PC" if self.remote else "A Windows You Have", xalign=0, css_classes=["title-1"], wrap=True))
+        if self.remote:
+            prepare = Adw.PreferencesGroup(title="Prepare That PC", description="It needs Windows Pro, Enterprise, Education or Server.")
+            row = Adw.ActionRow(title="Setup File", subtitle="Copy it to that PC and run it there once. It turns on what is needed and shows the PC's address.")
             save = Gtk.Button(label="Save…", valign=Gtk.Align.CENTER)
             save.connect("clicked", self.on_save_script)
-            save_row.add_suffix(save)
-            machine.add(save_row)
+            row.add_suffix(save)
+            prepare.add(row)
+            box.append(prepare)
+        place = Adw.PreferencesGroup(title="Its Address" if self.remote else "Where It Runs",
+                                     description=None if self.remote else "Containers and virtual machines start when an app opens.")
+        self.kinds = ["remote"] if self.remote else [k for k in KIND_LABELS if k != "remote"]
+        self.kind = Adw.ComboRow(title="Kind", model=Gtk.StringList.new([KIND_LABELS[k] for k in self.kinds]), visible=not self.remote)
+        self.kind.set_selected(self.kinds.index(kind))
+        self.container = Adw.EntryRow(title="Container name", text=container)
+        self.vm = Adw.EntryRow(title="Virtual machine name", text=vm)
+        self.host = Adw.EntryRow(title="Address", text="" if self.remote else host)
+        self.port = Adw.SpinRow.new_with_range(1, 65535, 1)
+        self.port.set_title("Port")
+        self.port.set_value(port)
+        self.name = Adw.EntryRow(title="Name here, like office or work-pc", text=lsw.slug(container or vm)[:32] if container or vm else "")
+        for row in (self.kind, self.container, self.vm, self.host, self.port, self.name):
+            place.add(row)
         self.kind.connect("notify::selected", lambda *_: self.update_kind())
-
-        account = Adw.PreferencesGroup(title="Windows Account", description="The password is kept in the keyring.")
+        account = Adw.PreferencesGroup(title="Your Account There", description="The password is kept in the keyring.")
         self.user = Adw.EntryRow(title="User name", text=user)
         self.password = Adw.PasswordEntryRow(title="Password")
         self.domain = Adw.EntryRow(title="Domain (if any)")
-        for row in (self.user, self.password, self.domain):
+        self.share = Adw.SwitchRow(title="Share My Home Folder", subtitle="Windows can read and change everything in it, keys included. Only for machines you trust.")
+        for row in (self.user, self.password, self.domain, self.share):
             account.add(row)
-
-        sharing = Adw.PreferencesGroup(title="Sharing")
-        self.share = Adw.SwitchRow(title="Share My Home Folder",
-                                   subtitle="Windows can read and change everything in it, keys included. Only for machines you trust.")
-        sharing.add(self.share)
-
-        for group in (machine, account, sharing):
-            page.add(group)
-        view.set_content(page)
-        self.set_child(view)
+        box.append(place)
+        box.append(account)
+        self.fields = box
+        super().__init__(window, "Another PC" if self.remote else "Add a Machine", box, "Connect" if self.remote else "Add", 640)
         self.update_kind()
 
-    def kind_value(self):
-        return list(KIND_LABELS)[self.kind.get_selected()]
-
     def update_kind(self):
-        kind = self.kind_value()
+        kind = self.kinds[self.kind.get_selected()]
         self.container.set_visible(kind in ("docker", "podman"))
         self.vm.set_visible(kind == "libvirt")
 
@@ -252,30 +288,28 @@ class AddMachineDialog(Adw.Dialog):
                 self.window.toast(f"Could not save it: {e}")
         Gtk.FileDialog(initial_name="windows-setup.bat").save(self.window, None, chosen)
 
-    def on_add(self, *_):
-        args = dict(name=self.name.get_text().strip(), kind=self.kind_value(), host=self.host.get_text().strip(),
+    def on_button(self, *_):
+        args = dict(name=self.name.get_text().strip(), kind=self.kinds[self.kind.get_selected()], host=self.host.get_text().strip(),
                     port=int(self.port.get_value()), user=self.user.get_text().strip(), password=self.password.get_text(),
                     domain=self.domain.get_text().strip(), container=self.container.get_text().strip(),
                     vm=self.vm.get_text().strip(), uri=self.uri, share_home=self.share.get_active())
-        self.add_button.set_sensitive(False)
-
-        def done(added, error):
-            self.add_button.set_sensitive(True)
-            if error:
-                self.window.toast(error)
-                return
-            if not added:
-                # It may just be off: said once, then it's theirs to decide.
-                self.unanswered = True
-                self.add_button.set_label("Add Anyway")
-                self.window.toast(f"No Remote Desktop answers at {args['host']}:{args['port']}. Is the PC on, and has the setup file run there?")
-                return
-            self.close()
-            self.window.reload(select=args["name"])
+        self.button.set_sensitive(False)
 
         def work():
-            if args["kind"] == "remote" and not self.unanswered and args["host"] and not lsw.port_open(args, timeout=4):
+            if self.remote and not self.unanswered and args["host"] and not lsw.port_open(args, timeout=4):
                 return False
             lsw.add_machine(**args)
             return True
+
+        def done(added, error):
+            self.button.set_sensitive(True)
+            if error:
+                self.window.toast(error)
+            elif added:
+                self.window.reload(select=args["name"])
+            else:
+                # It may just be off: said once, then it's theirs to decide.
+                self.unanswered = True
+                self.button.set_label("Add Anyway")
+                self.window.toast(f"No Remote Desktop answers at {args['host']}:{args['port']}. Is the PC on, and has the setup file run there?")
         background(work, done)

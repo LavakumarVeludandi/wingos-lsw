@@ -5,10 +5,10 @@ import os
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from .core import CSS, KIND_LABELS, background, escape, lsw
+from .core import CSS, background, escape, lsw
 from .home import HomePage
 from .machine import MachineView
-from .setup import AddMachineDialog, SetupDialog
+from .setup import ExistingPage, SizePage, WaysPage, WelcomePage
 
 APP_ID = "org.wingos.lsw.App"
 REFRESH_SECONDS = 3
@@ -29,7 +29,7 @@ class Window(Adw.ApplicationWindow):
         self.narrow.connect("apply", lambda *_: self.on_narrow(True))
         self.narrow.connect("unapply", lambda *_: self.on_narrow(False))
         action = Gio.SimpleAction.new("setup", None)
-        action.connect("activate", lambda *_: SetupDialog(self).present(self))
+        action.connect("activate", lambda *_: self.nav.push(WelcomePage(self)))
         self.add_action(action)
         self.data = {"default": None, "machines": {}}
         self.load()
@@ -63,7 +63,7 @@ class Window(Adw.ApplicationWindow):
             self.home.fill()
             return
         view = MachineView(self, name, page)
-        self.nav.replace([self.home, view]) if self.machine_page() else self.nav.push(view)
+        self.nav.push(view) if self.nav.get_visible_page() is self.home else self.nav.replace([self.home, view])
 
     def reload(self, select=None):
         """After machines came or went. The page shown stays, if its machine does."""
@@ -155,14 +155,10 @@ class App(Adw.Application):
         if env("LSW_APP_SHOT_DARK"):
             Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         page = env("LSW_APP_SHOT_PAGE", "home")
-        if page in ("setup", *KIND_LABELS):
-            if page == "remote":
-                AddMachineDialog(window, kind="remote").present(window)
-            else:
-                setup = SetupDialog(window)
-                setup.present(window)
-                if page in KIND_LABELS:
-                    setup.show_local(page)
+        steps = {"setup": lambda: WelcomePage(window), "ways": lambda: WaysPage(window), "size": lambda: SizePage(window, "podman"),
+                 "remote": lambda: ExistingPage(window, kind="remote")}
+        if page in steps:
+            window.nav.push(steps[page]())
         elif page != "home" and window.data["machines"]:
             window.show_machine(window.data["default"] or next(iter(window.data["machines"])), page)
         GLib.timeout_add(2500, self.save_shot, window, env("LSW_APP_SHOT"))

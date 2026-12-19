@@ -60,6 +60,7 @@ CSS = """
 .state-running { color: @success_color; } .state-busy { color: @warning_color; }
 .state-off { opacity: .7; } .state-bad { color: @error_color; }
 .pc-off { opacity: .45; }
+button.machine-card:checked { box-shadow: 0 0 0 3px @accent_color; }
 """
 
 
@@ -222,10 +223,10 @@ def scrolled(child, width=880):
     return Gtk.ScrolledWindow(child=clamp, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
 
 
-def ask(window, title, body, label, work):
+def ask(window, title, body, label, work, keep="Cancel"):
     """Asks before something that can't be taken back."""
     dialog = Adw.AlertDialog(heading=title, body=body)
-    dialog.add_response("cancel", "Cancel")
+    dialog.add_response("cancel", keep)
     dialog.add_response("go", label)
     dialog.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
     dialog.connect("response", lambda _, response: work() if response == "go" else None)

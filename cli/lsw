@@ -1897,6 +1897,23 @@ def run_or_fail(cmd, what, env=None):
         raise Failure(f"Could not {what}: {(r.stderr.strip() or 'no reason given').splitlines()[-1]}")
 
 
+INSTALL_STEPS = ("Download Windows from Microsoft", "Prepare the machine", "Install Windows", "Set up sharing and find its apps")
+
+
+def install_step(step):
+    """Which of INSTALL_STEPS a step reported by the installation belongs to."""
+    for i, words in enumerate((("Starting", "Download", "Check"), ("Making", "Prepar"), ("Installing",), ("Finishing", "Ready"))):
+        if step.startswith(words):
+            return i
+    return 0
+
+
+def memory_free():
+    """GB of this computer's memory that programs can still have."""
+    found = re.search(r"^MemAvailable:\s+(\d+) kB", Path("/proc/meminfo").read_text(), re.MULTILINE)
+    return int(found[1]) / 2**20 if found else 0.0
+
+
 def progress_of(log):
     """(step, percent or None) from what the container has printed."""
     log = re.sub(r"\x1b\[[0-9;]*m", "", log)
@@ -2010,7 +2027,7 @@ def start_worker(name):
 def worker_lock(name):
     """The lock its worker holds, or None while one runs."""
     STATE.mkdir(parents=True, exist_ok=True)
-    f = open(STATE / f"install-{name}.lock", "w")
+    f = open(STATE / f"install-{name}.lock", "a")  # Not emptied: the worker's process id is in it.
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -2218,9 +2235,7 @@ def finish_vm(name, m):
     for target in ("sdb", "sdc"):
         run_or_fail(["virsh", "-c", VM_URI, "change-media", m["domain"], target, "--eject", "--live", "--config", "--force"], "take the setup discs out")
     (VMS / name / "setup.iso").unlink(missing_ok=True)
-    others = load()["machines"]
-    if not any(o.get("installing") and o["kind"] == "libvirt" for n, o in others.items() if n != name):
-        shutil.rmtree(DATA / "lsw" / "iso", ignore_errors=True)
+    forget_iso(name)
 
 
 def cmd_finish_install(a):
@@ -2228,6 +2243,9 @@ def cmd_finish_install(a):
     lock = worker_lock(name)
     if lock is None or not m.get("installing"):
         return
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
     try:
         if m["kind"] == "libvirt":
             if runtime_state(m)[0] == "unknown":
@@ -2267,6 +2285,38 @@ def cmd_finish_install(a):
     except (Failure, OSError) as e:
         set_status(name, "Stopped", error=str(e))
         raise
+
+
+def cancel_install(name):
+    """Stops an installation and deletes what there is of it."""
+    name, m = machine(load(), name)
+    if not m.get("installing"):
+        raise Failure(f"{name} is installed already.")
+    lock = worker_lock(name)
+    if lock is None:
+        try:
+            pid = int((STATE / f"install-{name}.lock").read_text())
+            words = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            if b"finish-install" in words and name.encode() in words:
+                os.kill(pid, signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+        for _ in range(50):
+            time.sleep(0.2)
+            if lock := worker_lock(name):
+                break
+        else:
+            raise Failure("The installation doesn't stop. Try again in a moment.")
+    lock.close()
+    delete_windows(name)
+    forget_iso(name)
+
+
+def forget_iso(name):
+    """Deletes the downloaded Windows, unless another machine is being made from it."""
+    others = load()["machines"]
+    if not any(o.get("installing") and o["kind"] == "libvirt" for n, o in others.items() if n != name):
+        shutil.rmtree(DATA / "lsw" / "iso", ignore_errors=True)
 
 
 def delete_windows(name):

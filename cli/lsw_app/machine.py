@@ -2,6 +2,7 @@
 """One machine: a sidebar of pages, as in Windows' Settings."""
 
 import shlex
+import time
 
 from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
@@ -22,6 +23,7 @@ class MachineView(Adw.NavigationPage):
         self.status = None
         self.busy = False
         self.found_apps = False
+        self.download = None
 
         self.split = Adw.NavigationSplitView(min_sidebar_width=210, max_sidebar_width=260)
         sidebar = Adw.ToolbarView()
@@ -110,6 +112,10 @@ class MachineView(Adw.NavigationPage):
         hero.append(text)
         box.append(hero)
 
+        self.steps = []
+        if self.m.get("installing"):
+            box.append(self.install_steps())
+            return scrolled(box)
         pinned = [a for a in self.m.get("apps", []) if a.get("pinned")][:PINNED_AT_MOST]
         recent = [a for n, a in lsw.recent_apps({"machines": {self.name: self.m}})]
         if not self.m.get("apps"):
@@ -128,6 +134,43 @@ class MachineView(Adw.NavigationPage):
             shared.add(row)
         box.append(shared)
         return scrolled(box)
+
+    def install_steps(self):
+        group = Adw.PreferencesGroup(title="What Is Being Done", margin_top=16,
+                                     description="You can close this window; you are told when Windows is ready.")
+        for title in lsw.INSTALL_STEPS:
+            row = Adw.ActionRow(title=title)
+            mark = Gtk.Image(icon_name="content-loading-symbolic", css_classes=["dim-label"])
+            row.add_prefix(mark)
+            group.add(row)
+            self.steps.append((row, mark))
+        cancel = Gtk.Button(label="Cancel Installation…", halign=Gtk.Align.CENTER, css_classes=["pill"], margin_top=16)
+        cancel.connect("clicked", self.on_cancel)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(group)
+        box.append(cancel)
+        return box
+
+    def show_steps(self, setup):
+        if setup["error"]:
+            return
+        now = lsw.install_step(setup["step"])
+        for i, (row, mark) in enumerate(self.steps):
+            mark.set_from_icon_name("object-select-symbolic" if i < now else "media-playback-start-symbolic" if i == now else "content-loading-symbolic")
+            mark.set_css_classes(["success"] if i < now else ["accent"] if i == now else ["dim-label"])
+            row.set_subtitle("" if i != now else self.time_left(setup["percent"]) if setup["percent"] is not None
+                             else "Usually about 15 minutes" if now == 2 else "")
+
+    def time_left(self, percent):
+        """Only for the download, from how fast it has gone while this was open."""
+        at = time.monotonic()
+        if self.download is None or percent < self.download[1]:
+            self.download = (at, percent)
+        seconds, done = at - self.download[0], percent - self.download[1]
+        if done < 3 or seconds < 10:
+            return f"{percent}%"
+        minutes = round(seconds / done * (100 - percent) / 60)
+        return f"{percent}%, " + (f"about {minutes} minute{'' if minutes == 1 else 's'} left" if minutes else "less than a minute left")
 
     def go(self, key):
         self.list.select_row(self.list.get_row_at_index([k for k, _, _ in PAGES].index(key)))
@@ -346,12 +389,12 @@ class MachineView(Adw.NavigationPage):
         installing = bool(setup) and not setup["done"]
         if installing and setup["error"]:
             text = setup["error"]
-        elif installing:
-            text += " This takes a while; you can close this window."
-        elif status["other"]:
+        elif not installing and status["other"]:
             other = self.window.data["machines"].get(status["other"], {})
             text += f". {lsw.label(status['other'], other)} is connected now; one at a time"
         set_state(self.state_label, text, style)
+        if installing and self.steps:
+            self.show_steps(setup)
         self.progress.set_visible(installing and not setup["error"])
         if installing and setup["percent"] is not None:
             self.progress.set_fraction(setup["percent"] / 100)
@@ -452,6 +495,12 @@ class MachineView(Adw.NavigationPage):
             lsw.start_machine(self.m)
             lsw.wait_for_rdp(self.m)
         self.act(work, "Starting Windows…")
+
+    def on_cancel(self, *_):
+        def work():
+            self.window.toast("Stopping the installation…")
+            background(lambda: lsw.cancel_install(self.name), self.gone)
+        ask(self.window, "Cancel the Installation?", "What has been downloaded and installed so far is deleted.", "Cancel Installation", work, keep="Go On")
 
     def on_stop(self, *_):
         def work():
