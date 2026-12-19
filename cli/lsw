@@ -307,6 +307,7 @@ def windows_args(args):
 
 def run(name, m, program, args, title=None, app=None):
     if app:
+        note_opened(name, app["id"])
         program, title = app["program"], title or app["name"]
     exe, app_id, stem = program_parts(program)
     if app:
@@ -592,6 +593,50 @@ def find_app(m, app_id):
         if app["id"] == app_id:
             return app
     raise Failure(f"No app '{app_id}' on this machine. 'lsw apps' lists them.")
+
+
+def label(name, m):
+    """The machine's name as shown; the real one is in containers, the keyring and app entries."""
+    return m.get("label") or name
+
+
+def set_label(name, text):
+    data = load()
+    name, m = machine(data, name)
+    text = " ".join(text.split())[:60]
+    if text and text != name:
+        m["label"] = text
+    else:
+        m.pop("label", None)
+    save(data)
+    return m
+
+
+def set_pinned(name, app_id, on):
+    data = load()
+    name, m = machine(data, name)
+    app = find_app(m, app_id)
+    if on:
+        app["pinned"] = True
+    else:
+        app.pop("pinned", None)
+    save(data)
+    return m
+
+
+def note_opened(name, app_id):
+    """For Recently used; an app or machine gone meanwhile is nobody's problem."""
+    data = load()
+    app = next((a for a in data["machines"].get(name, {}).get("apps", []) if a["id"] == app_id), None)
+    if app:
+        app["last_used"] = int(time.time())
+        save(data)
+
+
+def recent_apps(data, limit=8):
+    """(machine, app), the last opened first."""
+    used = [(name, app) for name, m in data["machines"].items() for app in m.get("apps", []) if app.get("last_used")]
+    return sorted(used, key=lambda x: -x[1]["last_used"])[:limit]
 
 
 def window_app_id(machine_name, app):

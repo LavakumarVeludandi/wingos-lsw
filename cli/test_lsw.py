@@ -266,6 +266,47 @@ class StartMenu(unittest.TestCase):
             self.assertEqual(lsw.sync_apps("pc", m, []), ([], []))
 
 
+class RecentAndPinned(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        patch = mock.patch.object(lsw, "CONFIG", Path(self.dir.name) / "machines.json")
+        patch.start()
+        self.addCleanup(patch.stop)
+        lsw.save({"default": "pc", "machines": {"pc": {"kind": "podman", "apps": [
+            {"id": f"a{i}", "name": f"App {i}", "program": f"C:\\a{i}.exe"} for i in range(10)]}}})
+
+    def test_recent_newest_first(self):
+        from unittest import mock
+        for i in range(10):
+            with mock.patch.object(lsw.time, "time", return_value=1000 + i):
+                lsw.note_opened("pc", f"a{i}")
+        self.assertEqual([app["id"] for _, app in lsw.recent_apps(lsw.load())], [f"a{i}" for i in range(9, 1, -1)])
+        lsw.note_opened("pc", "gone")
+        lsw.note_opened("nowhere", "a1")
+
+    def test_never_opened_is_not_recent(self):
+        self.assertEqual(lsw.recent_apps(lsw.load()), [])
+
+    def test_pin(self):
+        self.assertTrue(lsw.find_app(lsw.set_pinned("pc", "a1", True), "a1")["pinned"])
+        self.assertNotIn("pinned", lsw.find_app(lsw.set_pinned("pc", "a1", False), "a1"))
+
+    def test_label(self):
+        self.assertEqual(lsw.label("pc", lsw.load()["machines"]["pc"]), "pc")
+        self.assertEqual(lsw.label("pc", lsw.set_label("pc", "  My   Windows ")), "My Windows")
+        self.assertEqual(lsw.label("pc", lsw.set_label("pc", " ")), "pc")
+
+    def test_opening_notes_the_app(self):
+        from unittest import mock
+        app = lsw.load()["machines"]["pc"]["apps"][3]
+        with mock.patch.object(lsw, "desktop_open", return_value=True), self.assertRaises(lsw.Failure):
+            lsw.run("pc", {}, None, [], app=app)
+        self.assertEqual([a["id"] for _, a in lsw.recent_apps(lsw.load())], ["a3"])
+
+
 class Disks(unittest.TestCase):
     def test_switch(self):
         self.assertTrue(lsw.setting({"kind": "podman"}, "disks"))
@@ -316,7 +357,7 @@ class StoreApps(unittest.TestCase):
         from unittest import mock
         sent = []
         with mock.patch.object(lsw, "desktop_open", return_value=False), mock.patch.object(lsw, "client_running", return_value=True), \
-                mock.patch.object(lsw, "connected_machine", return_value="pc"), \
+                mock.patch.object(lsw, "connected_machine", return_value="pc"), mock.patch.object(lsw, "note_opened"), \
                 mock.patch.object(lsw, "gdbus", side_effect=lambda *a: sent.append(a) or "(true,)"):
             app = {"id": "calculator", "name": "Calculator", "program": self.CALC}
             lsw.run("pc", {}, None, [], app=app)
