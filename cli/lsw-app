@@ -458,8 +458,8 @@ class MachinePage(Adw.NavigationPage):
             search_group.add(self.search)
             page.add(search_group)
         titles = {"winapps": ("Apps", "Set up in WinApps. The grid button puts an app in the app grid."),
-                  "": ("Apps", None), "found": ("Other Programs", "Found installed on the machine.")}
-        for source in ("winapps", "", "found"):
+                  "": ("Apps", None), "start": ("Start Menu", "What Windows' Start menu has; new apps appear by themselves."), "found": ("Other Programs", "Found installed on the machine.")}
+        for source in ("winapps", "", "start", "found"):
             chosen = [a for a in apps if a.get("source", "") == source]
             if not chosen:
                 continue
@@ -471,7 +471,12 @@ class MachinePage(Adw.NavigationPage):
                 self.app_rows.append((row, group, app))
             page.add(group)
         if not apps:
-            page.add(Adw.PreferencesGroup(title="Apps", description="No apps saved for this machine yet. Open programs by name above."))
+            group = Adw.PreferencesGroup(title="Apps", description="No apps listed for this machine yet.")
+            find = Gtk.Button(label="Find Apps in Windows", halign=Gtk.Align.START, css_classes=["pill", "suggested-action"],
+                              sensitive=not m.get("installing"))
+            find.connect("clicked", self.on_find_apps)
+            group.add(find)
+            page.add(group)
 
         view.set_content(page)
         self.set_child(view)
@@ -634,6 +639,15 @@ class MachinePage(Adw.NavigationPage):
         background(work, done)
 
     # ---- actions
+
+    def on_find_apps(self, button):
+        button.set_sensitive(False)
+        button.set_label("Asking Windows… this takes a minute")
+
+        def done(count, error):
+            self.window.toast(error or f"{count} apps found")
+            self.window.reload(select=self.name)
+        background(lambda: lsw.find_apps(self.name, self.m), done)
 
     def open_app(self, app):
         self.act(lambda: lsw.run(self.name, self.m, None, [], app=app), f"Opening {app['name']}…")

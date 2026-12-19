@@ -367,6 +367,40 @@ def run(name, m, program, args, title=None, app=None):
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
 
 
+def find_apps(name, m):
+    """Connects once, without opening anything, for the list of apps in Windows; the client saves it (sync-apps)."""
+    if desktop_open(name):
+        raise Failure(f"The whole Windows desktop of '{name}' is open: close it first, Windows has one session per account.")
+    if connected_machine() == name:
+        raise Failure(f"'{name}' is in use: its apps are listed by themselves in a moment.")
+    if not setting(m, "bridge"):
+        raise Failure("The list comes from lsw's helper in Windows, which is switched off for this machine.")
+    setup = bridge_setup(name, m)
+    if setup is None:
+        raise Failure("lsw-bridge.exe is missing: reinstall lsw.")
+    binary, password = client_binary(), lookup_password(name)
+    make_ready(name, m)
+    STATE.mkdir(parents=True, exist_ok=True)
+    # /app turns single windows on; --list-apps takes the program out again.
+    lines = connection_lines(m) + ["/app:program:explorer.exe"] + setup[1] + [f"/p:{password}"]
+    with open(STATE / f"client-{name}.log", "ab") as log:
+        proc = subprocess.Popen([binary, "--list-apps", "--machine", name, "--lsw", str(Path(__file__).resolve()), *setup[0], "/args-from:stdin"],
+                                stdin=subprocess.PIPE, stdout=log, stderr=log, env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        try:
+            proc.communicate(("\n".join(lines) + "\n").encode(), timeout=120)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            proc.wait()
+    if proc.returncode:
+        raise Failure(f"Windows did not send its list of apps. 'lsw logs {name}' may show why.")
+    return len(machine(load(), name)[1].get("apps", []))
+
+
+def cmd_find_apps(a):
+    name, m = machine(load(), a.machine)
+    print(f"{name}: {find_apps(name, m)} apps.")
+
+
 def make_ready(name, m):
     """Starts or wakes the machine, and waits until Windows answers."""
     if m.get("installing"):
@@ -1051,6 +1085,8 @@ def add_shortcut(machine_name, m, app, refresh=True):
     lsw = os.path.realpath(__file__)
     exec_line = " ".join(desktop_quote(x) for x in (lsw, "run", "-m", machine_name, "--app", app["id"])) + (" %F" if app.get("mime") else "")
     name = app["name"].replace("\n", " ")
+    if machine_name != (load().get("default") or machine_name):
+        name += f" ({machine_name})"  # Two machines can have the same app.
     lines = ["[Desktop Entry]", "Type=Application", f"Name={name}", f"Comment=Windows app on {machine_name}",
              f"Exec={exec_line}", f"Icon={app.get('icon') or 'application-x-executable'}",
              f"StartupWMClass={window_app_id(machine_name, app)}", "Categories=Utility;X-Windows;", "Keywords=Windows;", f"X-LSW-Machine={machine_name}"]
@@ -2059,6 +2095,10 @@ def cmd_finish_install(a):
         set_status(name, "Finishing")
         time.sleep(20)  # Its last lines: the firewall, and signing out.
         finish_vm(name, m) if m["kind"] == "libvirt" else finish_container(m)
+        try:
+            find_apps(name, {k: v for k, v in machine(load(), name)[1].items() if k != "installing"})
+        except (Failure, OSError) as e:  # Windows works all the same; the app has a button for it.
+            print(f"lsw: no list of apps yet: {e}", file=sys.stderr)
         data = load()
         if name in data["machines"]:
             data["machines"][name].pop("installing", None)
@@ -2340,6 +2380,9 @@ def main(argv=None):
     s = sub.add_parser("sync-apps")  # lsw-client, with the helper's list on stdin
     s.add_argument("machine")
     s.set_defaults(func=cmd_sync_apps)
+    s = sub.add_parser("find-apps", help="list the apps in a machine's Windows again")
+    s.add_argument("machine", nargs="?")
+    s.set_defaults(func=cmd_find_apps)
     sub.add_parser("autostart").set_defaults(func=cmd_autostart)  # at login
     s = sub.add_parser("force-quit", help="end a frozen Windows app")
     s.add_argument("-m", "--machine")

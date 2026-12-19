@@ -57,6 +57,7 @@
 #include <QTimer>
 
 #include <cmath>
+#include <functional>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -111,6 +112,8 @@ struct Options {
     bool fromStdin = false;
     // Signs in and leaves the session ready, disconnected, for the next app.
     bool prepareSession = false;
+    // Waits for the helper's app list, has lsw save it, and disconnects.
+    bool listApps = false;
     // The whole desktop in one window (desktopwindow.h).
     bool desktop = false;
     QList<QByteArray> freerdp;
@@ -149,6 +152,8 @@ Options parse(int argc, char **argv)
             o.fromStdin = true;
         } else if (a == "--prepare-session") {
             o.prepareSession = true;
+        } else if (a == "--list-apps") {
+            o.listApps = true;
         } else if (a == "--desktop") {
             o.desktop = true;
         } else if (a.startsWith("--")) {
@@ -282,7 +287,7 @@ private:
 
 // Windows' Start menu, from the helper: lsw adds new apps to the app grid
 // and takes out the ones uninstalled.
-static void syncApps(const QByteArray &payload, const QString &lsw, const QString &machine)
+static void syncApps(const QByteArray &payload, const QString &lsw, const QString &machine, const std::function<void(int)> &done)
 {
     QList<bridgeproto::App> apps;
     if (!bridgeproto::parseApps(payload, apps)) {
@@ -304,10 +309,14 @@ static void syncApps(const QByteArray &payload, const QString &lsw, const QStrin
         list.append(o);
     }
     auto *process = new QProcess;
-    QObject::connect(process, &QProcess::finished, process, &QObject::deleteLater);
-    QObject::connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError e) {
+    QObject::connect(process, &QProcess::finished, process, [process, done](int code) {
+        process->deleteLater();
+        done(code);
+    });
+    QObject::connect(process, &QProcess::errorOccurred, process, [process, done](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) {
             process->deleteLater();
+            done(1);
         }
     });
     process->setProcessChannelMode(QProcess::ForwardedChannels);
@@ -343,10 +352,11 @@ int main(int argc, char **argv)
     Tray tray(&client);
     LoadingView::setMachineName(options.machine);
     std::optional<MachineMenu> machineMenu;
-    if (!options.machine.isEmpty() && !options.lsw.isEmpty() && !options.prepareSession) {
+    if (!options.machine.isEmpty() && !options.lsw.isEmpty() && !options.prepareSession && !options.listApps) {
         machineMenu.emplace(&client, options.machine, options.lsw);
     }
-    if (!service.registerOnBus()) {
+    // Listing apps opens none: lsw must not send any to it.
+    if (!options.listApps && !service.registerOnBus()) {
         qInfo("lsw-client: org.wingos.lsw.Client is not available on the session bus");
     }
 
@@ -398,6 +408,7 @@ int main(int argc, char **argv)
     });
     QObject::connect(&client, &Client::connectionBack, &app, [&] { bridgeAsked = false; });
     int helperRunning = 0;
+    int listed = -1;  // --list-apps: how saving the list went.
     struct {
         QPointer<RailWindow> window;
         QPoint at;
@@ -564,7 +575,14 @@ int main(int argc, char **argv)
             // A launcher's real program may still be putting up its window.
             QTimer::singleShot(2000, &rail, [&rail, token] { rail.update(token, QStringLiteral("ended"), {}, -1, {}); });
         } else if (type == bridgeproto::AppList && !options.lsw.isEmpty() && !options.machine.isEmpty()) {
-            syncApps(payload, options.lsw, options.machine);
+            syncApps(payload, options.lsw, options.machine, [&](int code) {
+                if (options.listApps) {
+                    qInfo("lsw-client: Windows' apps are listed; disconnecting");
+                    listed = code;
+                    client.stop();
+                    QTimer::singleShot(2000, &app, [code] { QCoreApplication::exit(code); });
+                }
+            });
         }
     });
     // Files dropped on a Windows app: linked into a new folder of the drop
@@ -674,7 +692,9 @@ int main(int argc, char **argv)
     });
 
     bool quitting = false;
-    if (options.prepareSession) {
+    if (options.listApps) {
+        client.setPrepareOnly(true);
+    } else if (options.prepareSession) {
         client.setPrepareOnly(true);
         // Windows has started the session's shell and sent its windows: the
         // session is ready. Leaving it disconnected (not signed out) keeps it
@@ -694,7 +714,7 @@ int main(int argc, char **argv)
             qWarning("lsw-client: Windows refused the account (%s)", qPrintable(error));
         }
         quitting = true;
-        QCoreApplication::exit(error.isEmpty() ? 0 : authFailed ? 2 : 1);
+        QCoreApplication::exit(listed >= 0 ? listed : options.listApps && !authFailed ? 1 : error.isEmpty() ? 0 : authFailed ? 2 : 1);
     });
 
     auto begin = [&](const QList<QByteArray> &args) {

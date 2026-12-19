@@ -282,6 +282,12 @@ class StoreApps(unittest.TestCase):
             # A list without any Store app is a failed scan of them.
             self.assertEqual(lsw.sync_apps("pc", m, [exe]), ([], []))
 
+    def test_app_window_shows_every_source(self):
+        # Apps the app window has no group for would be missing from it.
+        text = (Path(lsw.__file__).parent / "lsw-app").read_text()
+        for source in ("winapps", "start", "found"):
+            self.assertRegex(text, rf'for source in \(.*"{source}"')
+
     def test_started_through_explorer(self):
         from unittest import mock
         sent = []
