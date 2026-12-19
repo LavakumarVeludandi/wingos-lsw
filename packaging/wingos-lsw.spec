@@ -83,6 +83,7 @@ QT_QPA_PLATFORM=offscreen %ctest
 - Apps can be pinned, and machines given a name of your own
 - An installation cut short before Windows' first screen goes on by itself
 - A virtual machine whose network ended gets it back by itself
+- Virtual machines find names on the internet where this computer has a DNS service of its own
 
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-25
 - Windows' disks in Files, through the connection itself

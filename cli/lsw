@@ -2153,6 +2153,15 @@ def network_socket(m):
     return Path(os.environ.get("XDG_RUNTIME_DIR") or STATE) / "lsw" / f"{m['domain']}.net"
 
 
+def own_dns():
+    """passt's option for a DNS service of this computer's own (systemd-resolved, dnsmasq), which it leaves out by itself."""
+    try:
+        servers = re.findall(r"^nameserver\s+(\d+\.\d+\.\d+\.\d+)\s*$", Path("/etc/resolv.conf").read_text(), re.MULTILINE)
+    except OSError:
+        servers = []
+    return ["--dns-host", servers[0]] if servers and servers[0].startswith("127.") else []
+
+
 def start_vm_network(m):
     """Starts passt for a virtual machine lsw made; returns its process id. It ends with the machine.
 
@@ -2165,7 +2174,7 @@ def start_vm_network(m):
     port = f"127.0.0.1/{int(m['port'])}:3389"
     # 192.0.2.53 is nobody's address: passt sends what Windows asks it to this computer's DNS.
     run_or_fail(["passt", "--quiet", "--one-off", "--socket", str(path), "--pid", str(pid), "--no-map-gw", "--dns", "192.0.2.53",
-                 "--dns-forward", "192.0.2.53", "-t", port, "-u", port], "start the network")
+                 "--dns-forward", "192.0.2.53", *own_dns(), "-t", port, "-u", port], "start the network")
     return int(pid.read_text())
 
 

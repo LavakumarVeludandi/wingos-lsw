@@ -286,6 +286,13 @@ class AppWindow(unittest.TestCase):
 
 
 class VmNetwork(unittest.TestCase):
+    def test_dns_of_this_computer(self):
+        from unittest import mock
+        for text, want in (("nameserver 127.0.0.53\n", ["--dns-host", "127.0.0.53"]), ("# x\nnameserver 192.168.2.1\nnameserver 127.0.0.1\n", []),
+                           ("nameserver ::1\n", []), ("", [])):
+            with mock.patch.object(lsw.Path, "read_text", return_value=text):
+                self.assertEqual(lsw.own_dns(), want)
+
     def test_started_again_only_when_gone(self):
         import tempfile
         from unittest import mock
