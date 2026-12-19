@@ -271,6 +271,14 @@ class Disks(unittest.TestCase):
         self.assertTrue(lsw.setting({"kind": "podman"}, "disks"))
         self.assertFalse(lsw.setting({"kind": "remote"}, "disks"))
 
+    def test_firewall_comes_before_the_looser_policy(self):
+        lines = lsw.install_bat().decode().split("\r\n")
+        at = [next(i for i, l in enumerate(lines) if what in l) for what in
+              ("allprofiles state on", "no remote administration", "LocalAccountTokenFilterPolicy", ":nodisks")]
+        self.assertEqual(at, sorted(at))
+        for i in at[:2]:
+            self.assertEqual(lines[i + 1], "if errorlevel 1 goto nodisks")
+
     def test_not_mounted_when_isolated_or_off(self):
         from unittest import mock
         for m in ({"kind": "podman", "isolated": True}, {"kind": "podman", "disks": False}):

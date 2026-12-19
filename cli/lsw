@@ -1608,6 +1608,8 @@ net accounts /maxpwage:unlimited
 rem Its disks in Linux's Files: the administrator may open C$, through lsw's
 rem tunnel only. From the network, file sharing and remote administration are
 rem shut (the firewall leaves connections from this Windows to itself alone).
+netsh advfirewall set allprofiles state on
+if errorlevel 1 goto nodisks
 netsh advfirewall firewall add rule name="WingOS: no remote administration" dir=in action=block protocol=TCP localport=135,139,445,5985,5986
 if errorlevel 1 goto nodisks
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f
