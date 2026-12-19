@@ -201,8 +201,8 @@ class SizePage(SetupPage):
         free, asked = lsw.memory_free(), int(self.spins["memory"].get_value())
         tight = asked + MEMORY_LEFT > free
         self.warning.set_visible(tight)
-        self.warning.set_label(f"Only {free:.0f} GB are free right now. Close some programs first, or give Windows less: "
-                               "when memory runs out, Linux ends programs.")
+        less = ", or give Windows less" if asked > self.spins["memory"].get_adjustment().get_lower() else ""
+        self.warning.set_label(f"Only {free:.0f} GB are free right now. Close some programs first{less}: when memory runs out, Linux ends programs.")
 
     def say(self, text, error=False):
         self.message.set_visible(True)

@@ -144,6 +144,10 @@ class AppTest(unittest.TestCase):
                 size.spins["memory"].set_value(6)
                 size.check_memory()
                 self.assertTrue(size.warning.get_visible())
+                self.assertIn("less", size.warning.get_label())
+                size.spins["memory"].set_value(4)
+                self.assertNotIn("less", size.warning.get_label())  # 4 GB is the least it can have.
+                size.spins["memory"].set_value(6)
             size.on_button()
             self.settle()
             self.assertEqual((install.call_args.kwargs["kind"], install.call_args.kwargs["resources"]["memory"]), ("docker", 6))
