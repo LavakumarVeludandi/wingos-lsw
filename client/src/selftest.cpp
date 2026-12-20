@@ -6,6 +6,7 @@
 #include "rail.h"
 #include "railwindow.h"
 
+#include <chrono>
 #include <QCoreApplication>
 #include <QDropEvent>
 #include <QMimeData>
@@ -290,4 +291,13 @@ void startSelfTest(Rail *rail, Client *client)
         // Long enough for the app to finish drawing and take the keyboard.
         search->start(500);
     });
+}
+
+void testFrame(QPaintDevice *shown, quint32 window, const char *how)
+{
+    static const QString folder = qEnvironmentVariable("LSW_TEST_FRAMES");
+    if (const auto *image = folder.isEmpty() ? nullptr : dynamic_cast<QImage *>(shown)) {
+        const qint64 now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        image->copy().save(QStringLiteral("%1/%2-%3-%4.bmp").arg(folder).arg(now).arg(window, 8, 16, QLatin1Char('0')).arg(QLatin1String(how)), "BMP");
+    }
 }

@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        50%{?dist}
+Release:        51%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -80,6 +80,12 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-51
+- Windows are drawn whole: no more missing strips after resizing, snapping, restoring or opening
+- Resizing shows finished pictures only; maximising and restoring no longer show black
+- Windows draws sixty pictures a second instead of thirty, once it has been restarted
+- The loading window stays until the app has something to show; permission prompts no longer black out the screen
+
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-50
 - The tray menu is short: pinned and last used apps with their icons, all apps, the desktop, settings and disconnecting
 

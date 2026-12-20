@@ -37,6 +37,9 @@ QList<Monitor> arrange(QList<Monitor> screens);
 // else the one it overlaps most, else the nearest. -1 for no monitors.
 int at(const QList<Monitor> &layout, const QRect &frame);
 int named(const QList<Monitor> &layout, const QString &name);
+// The frame moved, if it has to be, to be wholly on a monitor: Windows never
+// draws what is past its desktop's edge. One too big starts at the corner.
+QRect inside(const QList<Monitor> &layout, int monitor, QRect frame);
 // The monitor a window on Windows' desktop covers the whole of, as a full
 // screen window does; -1 when it covers none.
 int covered(const QList<Monitor> &layout, const QRect &frame);

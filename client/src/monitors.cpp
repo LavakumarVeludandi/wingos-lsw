@@ -196,6 +196,16 @@ int covered(const QList<Monitor> &layout, const QRect &frame)
     return -1;
 }
 
+QRect inside(const QList<Monitor> &layout, int monitor, QRect frame)
+{
+    if (monitor >= 0 && monitor < layout.size()) {
+        const QRect m = layout[monitor].rect;
+        frame.moveTo(std::max(m.left(), std::min(frame.left(), m.left() + m.width() - frame.width())),
+                     std::max(m.top(), std::min(frame.top(), m.top() + m.height() - frame.height())));
+    }
+    return frame;
+}
+
 QRect workArea(const Monitor &monitor, const QRectF &area)
 {
     const QRectF screen(monitor.logical);

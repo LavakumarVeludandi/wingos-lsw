@@ -1214,7 +1214,8 @@ void Rail::syncPosition(RailWindow *w)
         return;
     }
     bool ok = false;
-    const QPoint remote = toRemote(w->localPosition(), w->screen(), &ok);
+    const QRect at(toRemote(w->localPosition(), w->screen(), &ok), w->frame().size());
+    const QPoint remote = monitors::inside(m_layout, monitors::at(m_layout, at), at).topLeft();
     if (!ok || (remote - w->frame().topLeft()).manhattanLength() <= 2) {
         return;
     }

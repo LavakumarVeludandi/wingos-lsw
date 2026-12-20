@@ -19,4 +19,8 @@ class Client;
 void startSelfTest(Rail *rail, Client *client);
 // LSW_TEST_DROP: that file dropped in the middle of the whole desktop, LSW_TEST_DROP_AFTER ms from now.
 // LSW_TEST_COPY: that file copied here then; in app windows once the one with LSW_TEST_TITLE shows.
+// LSW_TEST_FRAMES: a folder for every picture a window here is given, as <microseconds>-<window>-<how>.bmp.
+#include <QtGlobal>
+class QPaintDevice;
+void testFrame(QPaintDevice *shown, quint32 window, const char *how);
 void startDesktopSelfTest(DesktopWindow *window);

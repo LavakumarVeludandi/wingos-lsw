@@ -39,7 +39,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "44";
+constexpr char version[] = "45";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -3042,6 +3042,20 @@ void useClientTimeZone()
     }
 }
 
+// Remote Desktop draws thirty pictures a second unless told otherwise; sixty
+// make resizing and scrolling smooth. Windows reads this when it starts.
+void drawSixtyPictures()
+{
+    const wchar_t key[] = L"SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations";
+    const DWORD wanted = 15;
+    DWORD now = 0, size = sizeof(now);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"DWMFRAMEINTERVAL", RRF_RT_REG_DWORD, nullptr, &now, &size) == ERROR_SUCCESS) {
+        return;  // Set already, perhaps by the user to something else.
+    }
+    const LSTATUS r = RegSetKeyValueW(HKEY_LOCAL_MACHINE, key, L"DWMFRAMEINTERVAL", REG_DWORD, &wanted, sizeof(wanted));
+    say(r == ERROR_SUCCESS ? "sixty pictures a second from Windows' next start" : "pictures a second: Windows needs an administrator for that");
+}
+
 // Windows flashes a taskbar button when an app wants attention; there is no
 // taskbar here, so Linux is told instead. Shell messages need a top-level
 // window (never shown).
@@ -3966,6 +3980,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     }
     watchAttention();
     useClientTimeZone();
+    drawSixtyPictures();
     CloseHandle(CreateThread(nullptr, 0, notificationsThread, nullptr, 0, nullptr));
     connectedEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CloseHandle(CreateThread(nullptr, 0, copiedLoop, nullptr, 0, &copiedThread));

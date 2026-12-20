@@ -171,6 +171,8 @@ private:
     // A frame from Windows while a move to another monitor is under way;
     // true when the window here keeps its size meanwhile.
     bool followFrame();
+    // Asks Windows for this frame, kept on the monitor the window is on.
+    void askFrame(const QRect &frame);
     // Asks for a render on the compositor's next frame, once per frame.
     void scheduleRender();
 
@@ -238,11 +240,35 @@ private:
     // Being resized here, by these sides.
     Qt::Edges m_resizing;
     QSize m_resizeAsked;
+    // The size the desktop wants it, and the one last sent to Windows. The
+    // window itself keeps the size of the picture it has until the next.
+    QSize m_resizeWanted;
+    QSize m_resizeSent;
+    QSize m_fitted;
     QTimer m_resizeWait;
     QList<EdgeStrip *> m_edges;
     void beginResize(Qt::Edges edges);
     void resizeStep();
     void resizeAnswered();
+    // Windows resizes a window before its app has painted the new part, which
+    // is black until then: such a picture is passed over for a moment.
+    bool unpainted();
+    // All one colour: a window its app has not drawn anything in yet.
+    bool blank() const;
+    bool m_waitsBlank = false;
+    QElapsedTimer m_leftFullScreen;
+    void takePicture();
+    QSize m_shown;  // The size of the last picture taken, in Windows' pixels.
+    // While resizing, the picture is copied, looked at and drawn from the
+    // copy: Windows may have put the next size in its place by then.
+    QImage m_taken;
+    bool m_blackRight = false;
+    bool m_blackBottom = false;
+    QTimer m_unpaintedWait;
+    bool m_fittingEdges = false;
+    // Drawn whole since it last changed size: nothing new to see when the
+    // desktop only wants an answer.
+    bool m_drawnWhole = false;
     void endResize();
     void updateEdges();
     QPoint m_pressRemote;
@@ -292,6 +318,9 @@ private:
     void beginCrossing(const QSize &expected);
     // The size this window went back to from maximised, until Windows has it too.
     QSize m_restoreSize;
+    // Windows gave it another size and has not drawn it yet: the window here
+    // takes that size together with the picture.
+    bool m_sizeWaits = false;
     // Quiet for a moment after the last frame: the app has rescaled.
     QTimer m_followSettle;
     QTimer m_screenSettle;

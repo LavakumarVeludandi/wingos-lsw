@@ -149,6 +149,19 @@ private Q_SLOTS:
 
     // A 52 unit taskbar along the bottom of each screen: Windows keeps the
     // same strip clear, in each monitor's own pixels.
+    void insideItsMonitor()
+    {
+        Monitor a, b;
+        a.rect = QRect(0, 0, 1600, 1000);
+        b.rect = QRect(1600, 0, 1920, 1080);
+        const QList<Monitor> two{a, b};
+        QCOMPARE(monitors::inside(two, 0, QRect(200, 150, 700, 500)), QRect(200, 150, 700, 500));
+        QCOMPARE(monitors::inside(two, 0, QRect(207, 150, 1431, 894)), QRect(169, 106, 1431, 894));
+        QCOMPARE(monitors::inside(two, 1, QRect(1500, -20, 700, 500)), QRect(1600, 0, 700, 500));
+        QCOMPARE(monitors::inside(two, 0, QRect(50, 50, 1700, 1100)), QRect(0, 0, 1700, 1100));
+        QCOMPARE(monitors::inside(two, -1, QRect(-5, 0, 10, 10)), QRect(-5, 0, 10, 10));
+    }
+
     void workAreaLessTaskbar()
     {
         const auto l = monitors::arrange({screen("DP-1", QRect(0, 0, 1920, 1080), 1.0, QSize(1920, 1080)),

@@ -20,6 +20,8 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSApp
 reg add "%policy%" /v fAllowUnlistedRemotePrograms /t REG_DWORD /d 1 /f >nul || set ok=0
 rem The session shows Linux's time zone.
 reg add "%policy%" /v fEnableTimeZoneRedirection /t REG_DWORD /d 1 /f >nul || set ok=0
+rem Sixty pictures a second, not thirty (from Windows' next start).
+reg add "%ts%\WinStations" /v DWMFRAMEINTERVAL /t REG_DWORD /d 15 /f >nul
 rem Windows 11's snap bar has no place in single windows.
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v EnableSnapBar /t REG_DWORD /d 0 /f >nul
 
