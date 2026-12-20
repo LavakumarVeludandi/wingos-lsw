@@ -887,8 +887,13 @@ class StoreApps(unittest.TestCase):
             self.assertIn("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", sent[0][4])
             self.assertEqual(sent[1][1], lsw.gvariant_string("explorer.exe"))
             self.assertEqual(sent[1][2], lsw.gvariant_string(self.CALC))
-            with self.assertRaises(lsw.Failure):
-                lsw.run("pc", {}, None, ["/tmp/x"], app=app)
+            # Files go through the helper: these apps take no command line.
+            with mock.patch.object(lsw, "windows_file", side_effect=lambda a, name, m: a.replace("/tmp", "\\\\tsclient\\tmp")):
+                lsw.run("pc", {}, None, ["/tmp/a b"], app=app)
+                self.assertEqual(sent[3][1], lsw.gvariant_string("\\\\tsclient\\lsw-setup\\lsw-bridge.exe"))
+                self.assertEqual(sent[3][2], lsw.gvariant_string('--open-store Microsoft.WindowsCalculator_8wekyb3d8bbwe!App "\\\\tsclient\\tmp/a b"'))
+                with self.assertRaises(lsw.Failure):
+                    lsw.run("pc", {"bridge": False}, None, ["/tmp/x"], app=app)
 
 
 class StartAtLogin(unittest.TestCase):

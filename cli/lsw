@@ -341,9 +341,11 @@ def run(name, m, program, args, title=None, app=None):
     icon = (app or {}).get("icon", "")
     image = re.split(r"[\\/]", exe)[-1]
     if STORE_APP.fullmatch(program):
-        if args:
-            raise Failure(f"{title} is a Store app: it opens without files. Open the file from inside it.")
-        exe, image, args = "explorer.exe", program.split("\\")[-1], [program]
+        image = program.split("\\")[-1]
+        if args and not setting(m, "bridge"):
+            raise Failure(f"{title} is a Store app: opening files with it needs lsw's helper in Windows, which is switched off for this machine.")
+        # Such an app takes no command line: the helper hands it the files.
+        exe, args = ("\\\\tsclient\\lsw-setup\\lsw-bridge.exe", ["--open-store", image, *args]) if args else ("explorer.exe", [program])
     if desktop_open(name):
         raise Failure(f"The whole Windows desktop of '{name}' is open, and Windows has one session per account: "
                       "open the app there, or close the desktop to have apps in their own windows.")

@@ -12,7 +12,7 @@ The rest can be done from the Linux side over RDP.
 |---|---|---|---|
 | Windows apps sit beside Mac apps, no Windows desktop | The same, as Wayland windows | Works | |
 | Each app has its own Dock icon and can be kept there | Dash, pin to dash | Works | |
-| All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Works: the helper sends the Start menu; new apps get an entry (in a "Windows" folder on GNOME) and a notification, uninstalled ones go. Store apps too, by their id; they open without files | |
+| All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Works: the helper sends the Start menu; new apps get an entry (in a "Windows" folder on GNOME) and a notification, uninstalled ones go. Store apps too, by their id | |
 | Opening an app starts or resumes Windows first | The same | Works: a stopped machine is started, a paused one resumed | |
 | Windows tray icons in the Mac menu bar | Top bar | Works, with their menus and messages; not yet seen on a real desktop | |
 | Windows Start menu from the menu bar icon | Top bar icon listing the apps | Works while connected | |
@@ -20,7 +20,7 @@ The rest can be done from the Linux side over RDP.
 | Force quit a frozen app | From the dash menu | Works: Force Quit in each app's dash menu; a window that closed here but not in Windows has its program ended too | |
 | Move windows between Spaces | Workspaces | Works: the app goes on running, and doesn't pull you back | |
 | The mouse pointer is the host's own | Yes, by what its users report | Works for Windows' 14 standard pointers; one an app draws itself is shown as it is | |
-| Presentations on two screens | Yes | Works with a stand-in for PowerPoint: slides on one screen, presenter view on the other, and swapping them | |
+| Presentations on two screens | Yes | Works: slides on one screen, presenter view on the other, and swapping them; confirmed by the user in PowerPoint | |
 | Full-screen apps go full screen | The same | Works, on any monitor | |
 | Apps follow each screen's scale | The same | Works, also in the middle of a drag, with a fade once Windows has drawn the app anew; measured on GNOME with 100%, 125%, 150% and 200% | An app that does not support it is scaled by Windows and looks soft |
 
@@ -38,7 +38,7 @@ The rest can be done from the Linux side over RDP.
 
 | Parallels on a Mac | On GNOME | lsw today | Needs |
 |---|---|---|---|
-| "Open With" a Windows app; make it the default for a type | Files, "Open With" | Works for every app: the helper says which files each one opens. A file outside the shared folders has its folder lent until Windows next connects, said in a notification. Never takes a type from the app that opens it now. Store apps open without files | |
+| "Open With" a Windows app; make it the default for a type | Files, "Open With" | Works for every app: the helper says which files each one opens. A file outside the shared folders has its folder lent until Windows next connects, said in a notification. Never takes a type from the app that opens it now. Store apps too (tested: Photos, Paint, Media Player), through the helper | |
 | Share chosen folders, read-only if wanted | The same | Works: any folders (`lsw share`, or + in the app); read-only with `--read-only` or the lock button, through a read-only view (fuse-overlayfs). Windows is told a delete worked though nothing changed | |
 | Desktop, Documents, Pictures, Downloads are the same folders on both sides | The same | Built, a switch (Same Folders as Linux, off by default): Windows' Documents, Pictures, Music and Videos point at the Linux ones after their files move over; off points them back. Downloads and Desktop stay Windows' own, so downloads keep Windows' internet mark. All of a folder moves or nothing does | |
 | Windows' disks in Finder | In Files' sidebar | Works while connected (Windows' Disks in Files, on by default except for remote PCs): Windows' own file sharing, carried by the helper, so nothing is opened to the network. With Podman and Docker over an encrypted connection of its own (about 50-125 MB/s both ways); otherwise, or when that fails, through the Remote Desktop connection (about 30 MB/s in, 3-5 out). Needs an administrator account in Windows, and GNOME's Files (gvfs) | |

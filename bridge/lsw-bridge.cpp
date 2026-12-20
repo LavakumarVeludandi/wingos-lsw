@@ -39,7 +39,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "43";
+constexpr char version[] = "44";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1331,11 +1331,34 @@ void scanStoreApps(std::map<std::wstring, FoundApp> &found)
 }
 
 // The program a kind of file opens with, lower case; "" when that is unclear.
+// A Store app's kinds name the app by its id, as the list of apps does.
 std::wstring programOf(const wchar_t *kind)
 {
+    wchar_t id[256];
+    DWORD bytes = sizeof(id);
+    if (RegGetValueW(HKEY_CLASSES_ROOT, (std::wstring(kind) + L"\\Application").c_str(), L"AppUserModelID", RRF_RT_REG_SZ, nullptr, id, &bytes) == ERROR_SUCCESS && wcschr(id, L'!')) {
+        return lower(std::wstring(L"shell:AppsFolder\\") + id);
+    }
     wchar_t program[MAX_PATH * 2];
     DWORD size = MAX_PATH * 2;
     return AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_EXECUTABLE, kind, L"open", program, &size) == S_OK ? lower(program) : L"";
+}
+
+// All kinds an extension (".png") may open with, besides its own.
+std::vector<std::wstring> otherKinds(const std::wstring &ext)
+{
+    std::vector<std::wstring> kinds;
+    wchar_t kind[256];
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, (ext + L"\\OpenWithProgids").c_str(), 0, KEY_READ, &key) == ERROR_SUCCESS) {
+        for (DWORD n = 0, length = 256; n < 64 && RegEnumValueW(key, n, kind, &length, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS; ++n, length = 256) {
+            if (kind[0]) {
+                kinds.push_back(kind);
+            }
+        }
+        RegCloseKey(key);
+    }
+    return kinds;
 }
 
 // Which files programs say they open, for Linux's "Open With": a line each,
@@ -1361,15 +1384,8 @@ std::string appTypes()
         if (RegGetValueW(HKEY_CLASSES_ROOT, ext, nullptr, RRF_RT_REG_SZ, nullptr, kind, &bytes) == ERROR_SUCCESS && kind[0]) {
             kinds.push_back(kind);
         }
-        HKEY key = nullptr;
-        if (RegOpenKeyExW(HKEY_CLASSES_ROOT, (std::wstring(ext) + L"\\OpenWithProgids").c_str(), 0, KEY_READ, &key) == ERROR_SUCCESS) {
-            for (DWORD n = 0, length = 256; n < 64 && RegEnumValueW(key, n, kind, &length, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS; ++n, length = 256) {
-                if (kind[0]) {
-                    kinds.push_back(kind);
-                }
-            }
-            RegCloseKey(key);
-        }
+        const std::vector<std::wstring> others = otherKinds(ext);
+        kinds.insert(kinds.end(), others.begin(), others.end());
         for (const std::wstring &k : kinds) {
             const auto known = programs.find(k);
             const std::wstring program = known != programs.end() ? known->second : (programs[k] = programOf(k.c_str()));
@@ -1391,6 +1407,57 @@ std::string appTypes()
         out += '\n';
     }
     return out;
+}
+
+// As Explorer's "Open with" does: for classic programs in a Store package (Paint).
+bool openAsKind(const std::wstring &app, const wchar_t *file)
+{
+    for (const std::wstring &kind : otherKinds(PathFindExtensionW(file))) {
+        if (programOf(kind.c_str()) == app) {
+            SHELLEXECUTEINFOW run{};
+            run.cbSize = sizeof(run);
+            run.fMask = SEE_MASK_CLASSNAME | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+            run.lpClass = kind.c_str();
+            run.lpFile = file;
+            run.nShow = SW_SHOWNORMAL;
+            return ShellExecuteExW(&run);
+        }
+    }
+    return false;
+}
+
+// Opens files with a Store app, by its id. These take no command line: Windows
+// hands them the files, and only of the kinds they say they open.
+int openWithStoreApp(const wchar_t *id, int count, wchar_t **files)
+{
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    std::vector<PIDLIST_ABSOLUTE> items;
+    for (int i = 0; i < count; ++i) {
+        if (const PIDLIST_ABSOLUTE item = ILCreateFromPathW(files[i])) {
+            items.push_back(item);
+        }
+    }
+    IShellItemArray *all = nullptr;
+    IApplicationActivationManager *apps = nullptr;
+    HRESULT r = int(items.size()) == count ? SHCreateShellItemArrayFromIDLists(UINT(items.size()), const_cast<PCIDLIST_ABSOLUTE_ARRAY>(items.data()), &all) : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    if (SUCCEEDED(r)) {
+        r = CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&apps));
+    }
+    if (SUCCEEDED(r)) {
+        CoAllowSetForegroundWindow(apps, nullptr);
+        DWORD pid = 0;
+        r = apps->ActivateForFile(id, all, nullptr, &pid);
+    }
+    if (FAILED(r) && all && std::all_of(files, files + count, [&](const wchar_t *f) { return openAsKind(lower(std::wstring(L"shell:AppsFolder\\") + id), f); })) {
+        r = S_OK;
+    }
+    say("files opened with a Store app, result ", std::to_string(r).c_str());
+    if (FAILED(r)) {
+        wchar_t why[512] = L"";
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, DWORD(r), 0, why, 512, nullptr);
+        MessageBoxW(nullptr, (std::wstring(L"This app can't open the file.\n\n") + why).c_str(), L"WingOS", MB_OK | MB_ICONWARNING);
+    }
+    return SUCCEEDED(r) ? 0 : 1;
 }
 
 // The AppList payload (client/src/bridgeproto.h, parseApps).
@@ -3849,6 +3916,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         return uninstall();
     }
     if (argv && argc > 2) {
+        if (wcscmp(argv[1], L"--open-store") == 0 && argc > 3) {
+            return openWithStoreApp(argv[2], argc - 3, argv + 3);
+        }
         if (wcscmp(argv[1], L"--open-in-linux") == 0) {
             return askHelper(OpenLinuxFile, argv[2]);
         }
