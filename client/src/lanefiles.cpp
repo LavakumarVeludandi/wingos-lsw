@@ -81,12 +81,12 @@ QByteArray LentFiles::list()
     QByteArray out;
     QStringList taken;
     int seen = 0;
-    const auto add = [&](const QFileInfo &f, const QString &as) {
+    const auto add = [&](const QFileInfo &f, const QString &real, const QString &as) {
         // Nothing else has contents: a pipe would never end.
         if (!f.isDir() && !f.isFile()) {
             return true;
         }
-        m_paths.append(f.canonicalFilePath());
+        m_paths.append(real);
         out += (f.isDir() ? "D\t0\t" : "F\t" + QByteArray::number(f.size()) + '\t') + QByteArray::number(f.lastModified().toSecsSinceEpoch()) + '\t' + as.toUtf8() + '\n';
         return m_paths.size() <= most;
     };
@@ -101,7 +101,7 @@ QByteArray LentFiles::list()
             continue;
         }
         taken.append(name);
-        if (!add(top, name)) {
+        if (!add(top, root, name)) {
             return {};
         }
         if (!top.isDir()) {
@@ -116,13 +116,15 @@ QByteArray LentFiles::list()
             }
             // A linked folder isn't entered: it could be the whole disk, and
             // one from in here is copied where it really is.
+            // Where it is gets looked up once: serve() opens that and no other.
             const QFileInfo entry = it.fileInfo();
-            if (entry.isSymLink() && (entry.isDir() || !entry.canonicalFilePath().startsWith(root + u'/'))) {
+            const QString real = entry.canonicalFilePath();
+            if ((entry.isSymLink() && entry.isDir()) || !real.startsWith(root + u'/')) {
                 continue;
             }
             QStringList parts = dir.relativeFilePath(it.filePath()).split(u'/');
             std::transform(parts.begin(), parts.end(), parts.begin(), windowsName);
-            if (!add(it.fileInfo(), name + u'\\' + parts.join(u'\\'))) {
+            if (!add(entry, real, name + u'\\' + parts.join(u'\\'))) {
                 return {};
             }
         }
