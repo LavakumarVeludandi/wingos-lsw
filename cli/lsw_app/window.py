@@ -7,7 +7,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from .core import CSS, background, escape, lsw
 from .home import HomePage
-from .machine import MachineView
+from .machine import PAGES, MachineView
 from .setup import ExistingPage, SizePage, WaysPage, WelcomePage
 
 APP_ID = "org.wingos.lsw.App"
@@ -132,7 +132,15 @@ class Window(Adw.ApplicationWindow):
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+
+    def do_command_line(self, line):
+        """lsw-app [MACHINE [PAGE]]: the tray menu opens a machine's page, also in a window that is open already."""
+        self.do_activate()
+        where = line.get_arguments()[1:3]
+        if where and (len(where) < 2 or where[1] in [p[0] for p in PAGES]):
+            self.get_active_window().show_machine(*where)
+        return 0
 
     def do_activate(self):
         window = self.get_active_window()

@@ -15,7 +15,7 @@ The rest can be done from the Linux side over RDP.
 | All Windows apps found by Spotlight and in a Dock folder; new installs appear by themselves | Activities search, app grid folder | Works: the helper sends the Start menu; new apps get an entry (in a "Windows" folder on GNOME) and a notification, uninstalled ones go. Store apps too, by their id | |
 | Opening an app starts or resumes Windows first | The same | Works: a stopped machine is started, a paused one resumed | |
 | Windows tray icons in the Mac menu bar | Top bar | Works, with their menus and messages; a switch for each machine (Windows' Tray Icons, on by default) | |
-| Windows Start menu from the menu bar icon | Top bar icon listing the apps | Works while connected | |
+| Windows Start menu from the menu bar icon | Top bar icon with the apps used most | Works while connected: pinned and last used apps, at most six, and the way to all of them | |
 | Dock icon bounces when an app wants attention | "Window is ready" / urgent mark | Works: a window Windows flashes is marked in GNOME ("… is ready") | |
 | Force quit a frozen app | From the dash menu | Works: Force Quit in each app's dash menu; a window that closed here but not in Windows has its program ended too | |
 | Move windows between Spaces | Workspaces | Works: the app goes on running, and doesn't pull you back | |

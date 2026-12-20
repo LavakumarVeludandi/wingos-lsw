@@ -1,8 +1,10 @@
 #include "machinemenu.h"
 #include "client.h"
 
+#include <QBuffer>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -15,18 +17,35 @@ namespace
 {
 constexpr int titleId = 1;
 constexpr int allAppsId = 2;
-constexpr int lswId = 3;
+constexpr int settingsId = 3;
 constexpr int disconnectId = 4;
 constexpr int desktopId = 5;
 constexpr int separatorId = 10;
-// The menu travels over D-Bus whole.
-constexpr qsizetype maxApps = 1000;
+// The menu travels over D-Bus whole, its pictures too.
+constexpr qint64 largestIcon = 64 * 1024;
 
 MenuNode item(int id, QString label, bool enabled = true)
 {
     // An underscore marks the key that picks an entry.
     label.replace(u'_', QStringLiteral("__"));
     return {id, {{QStringLiteral("label"), label}, {QStringLiteral("enabled"), enabled}, {QStringLiteral("visible"), true}}, {}};
+}
+
+// A picture as menus take it: a PNG. Not every Qt reads SVG; GNOME does itself.
+QByteArray picture(const QString &path)
+{
+    QFile file(path);
+    if (path.isEmpty() || file.size() > largestIcon || !file.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    const QByteArray data = file.readAll();
+    if (const QImage image = data.startsWith("\x89PNG") ? QImage() : QImage::fromData(data); !image.isNull()) {
+        QByteArray png;
+        QBuffer buffer(&png);
+        image.scaled(48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(&buffer, "PNG");
+        return png;
+    }
+    return data;
 }
 
 MenuNode separator(int n)
@@ -45,17 +64,17 @@ MachineMenu::MachineMenu(Client *client, const QString &machine, const QString &
     m_item.setTip(QStringLiteral("Windows apps: %1").arg(machine));
     m_item.setIconName(QStringLiteral("org.wingos.lsw.App"));
     refresh();
-    m_item.menuObject().setEntries(entries(m_machine, m_apps));
+    m_item.menuObject().setEntries(entries(m_title, m_apps));
     // Apps added while it was closed are there when it opens.
     m_item.menuObject().beforeShown = [this] {
         if (!refresh()) {
             return false;
         }
-        m_item.menuObject().setEntries(entries(m_machine, m_apps));
+        m_item.menuObject().setEntries(entries(m_title, m_apps));
         return true;
     };
     connect(&m_item.menuObject(), &TrayMenu::clicked, this, &MachineMenu::clicked);
-    connect(&m_item, &TrayItem::open, this, &MachineMenu::openLsw);
+    connect(&m_item, &TrayItem::open, this, [this] { openLsw(QStringLiteral("apps")); });
     connect(client, &Client::connected, this, [this] { m_item.show(); });
 }
 
@@ -66,32 +85,36 @@ QList<MachineMenu::App> MachineMenu::apps(const QByteArray &json, const QString 
     for (const QJsonValue &value : list) {
         const QJsonObject app = value.toObject();
         const QString id = app.value(QStringLiteral("id")).toString();
-        if (!id.isEmpty() && out.size() < maxApps) {
-            out.append({id, app.value(QStringLiteral("name")).toString(id), false, int(out.size())});
+        const bool pinned = app.value(QStringLiteral("pinned")).toBool();
+        const qint64 used = app.value(QStringLiteral("last_used")).toInteger();
+        if (!id.isEmpty() && (pinned || used > 0)) {
+            out.append({id, app.value(QStringLiteral("name")).toString(id), app.value(QStringLiteral("icon")).toString(), pinned, used, int(out.size())});
         }
     }
-    std::stable_sort(out.begin(), out.end(), [](const App &a, const App &b) { return a.name.compare(b.name, Qt::CaseInsensitive) < 0; });
-    return out;
+    std::stable_sort(out.begin(), out.end(), [](const App &a, const App &b) {
+        if (a.pinned != b.pinned) {
+            return a.pinned;
+        }
+        return a.pinned ? a.name.compare(b.name, Qt::CaseInsensitive) < 0 : a.lastUsed > b.lastUsed;
+    });
+    return out.first(std::min(out.size(), mostApps));
 }
 
-QList<MenuNode> MachineMenu::entries(const QString &machine, const QList<App> &apps)
+QList<MenuNode> MachineMenu::entries(const QString &title, const QList<App> &apps)
 {
-    QList<MenuNode> top{item(titleId, machine, false)};
-    MenuNode all = item(allAppsId, QStringLiteral("All apps"));
-    all.properties.insert(QStringLiteral("children-display"), QStringLiteral("submenu"));
+    QList<MenuNode> top{item(titleId, title, false), separator(0)};
     for (const App &app : apps) {
-        const int id = firstApp + 2 * app.number;
-        if (app.pinned) {
-            top.append(item(id, app.name));
+        MenuNode node = item(firstApp + app.number, app.name);
+        if (const QByteArray icon = picture(app.icon); !icon.isEmpty()) {
+            node.properties.insert(QStringLiteral("icon-data"), icon);
         }
-        // One entry, one id: an app at the top is in the list under another.
-        all.children.append(item(id + 1, app.name));
+        top.append(node);
     }
     if (!apps.isEmpty()) {
-        top.append(all);
+        top.append(separator(1));
     }
-    top << separator(0) << item(desktopId, QStringLiteral("Whole Windows Desktop")) << item(lswId, QStringLiteral("Machines and apps…"))
-        << item(disconnectId, QStringLiteral("Disconnect"));
+    top << item(allAppsId, QStringLiteral("All Apps…")) << item(desktopId, QStringLiteral("Whole Windows Desktop"))
+        << item(settingsId, QStringLiteral("Settings…")) << separator(2) << item(disconnectId, QStringLiteral("Disconnect"));
     return top;
 }
 
@@ -101,37 +124,40 @@ bool MachineMenu::refresh()
     if (!file.open(QIODevice::ReadOnly)) {
         return false;
     }
-    QList<App> now = apps(file.readAll(), m_machine);
-    // The ones in the app grid are the ones wanted at hand.
-    const QString shortcuts = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/applications/lsw-%1-%2.desktop");
+    const QByteArray json = file.readAll();
+    QList<App> now = apps(json, m_machine);
     for (App &app : now) {
-        app.pinned = QFileInfo::exists(shortcuts.arg(m_machine, app.id));
         app.number = *m_numbers.tryEmplace(app.id, int(m_numbers.size())).iterator;
     }
-    if (now == m_apps) {
+    const QString label = QJsonDocument::fromJson(json).object().value(QStringLiteral("machines")).toObject().value(m_machine).toObject().value(QStringLiteral("label")).toString();
+    const QString title = label.isEmpty() ? m_machine : label;
+    if (now == m_apps && title == m_title) {
         return false;
     }
     m_apps = now;
+    m_title = title;
     return true;
 }
 
 void MachineMenu::clicked(int id)
 {
-    if (id == lswId) {
-        openLsw();
+    if (id == allAppsId) {
+        openLsw(QStringLiteral("apps"));
+    } else if (id == settingsId) {
+        openLsw(QStringLiteral("overview"));
     } else if (id == desktopId) {
         QProcess::startDetached(m_command, {QStringLiteral("desktop"), m_machine});
     } else if (id == disconnectId) {
         m_client->stop();
     } else if (id >= firstApp) {
-        const QString app = m_numbers.key((id - firstApp) / 2);
+        const QString app = m_numbers.key(id - firstApp);
         if (!app.isEmpty()) {
             QProcess::startDetached(m_command, {QStringLiteral("run"), QStringLiteral("-m"), m_machine, QStringLiteral("--app"), app});
         }
     }
 }
 
-void MachineMenu::openLsw()
+void MachineMenu::openLsw(const QString &page)
 {
-    QProcess::startDetached(QFileInfo(m_command).path() + QStringLiteral("/lsw-app"), {});
+    QProcess::startDetached(QFileInfo(m_command).path() + QStringLiteral("/lsw-app"), {m_machine, page});
 }

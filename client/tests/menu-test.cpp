@@ -7,40 +7,42 @@ class MenuTest : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
-    void appsByName()
+    void pinnedThenLastUsed()
     {
-        const QByteArray json = R"({"machines":{"pc":{"apps":[{"id":"z","name":"zip"},{"id":"w","name":"Word"},{"name":"no id"},{"id":"a"}]},"other":{"apps":[{"id":"x","name":"x"}]}}})";
-        const auto apps = MachineMenu::apps(json, QStringLiteral("pc"));
-        QCOMPARE(apps.size(), 3);
-        QCOMPARE(apps[0].name, QStringLiteral("a"));
-        QCOMPARE(apps[1].id, QStringLiteral("w"));
-        QCOMPARE(apps[2].id, QStringLiteral("z"));
+        const QByteArray json = R"({"machines":{"pc":{"apps":[{"id":"never","name":"Never"},{"id":"old","name":"Old","last_used":5},{"id":"new","name":"New","last_used":9},
+            {"id":"z","name":"zip","pinned":true},{"id":"w","name":"Word","pinned":true,"last_used":1},{"name":"no id","pinned":true}]},"other":{"apps":[{"id":"x","pinned":true}]}}})";
+        QStringList ids;
+        for (const auto &app : MachineMenu::apps(json, QStringLiteral("pc"))) {
+            ids << app.id;
+        }
+        QCOMPARE(ids, QStringList({"w", "z", "new", "old"}));
         QVERIFY(MachineMenu::apps("not json", QStringLiteral("pc")).isEmpty());
         QVERIFY(MachineMenu::apps(json, QStringLiteral("gone")).isEmpty());
     }
 
+    void staysShort()
+    {
+        QByteArray list;
+        for (int i = 0; i < 100; ++i) {
+            list += (i ? "," : "") + QByteArray(R"({"pinned":true,"id":"a)") + QByteArray::number(i) + "\"}";
+        }
+        const auto apps = MachineMenu::apps("{\"machines\":{\"pc\":{\"apps\":[" + list + "]}}}", QStringLiteral("pc"));
+        QCOMPARE(apps.size(), MachineMenu::mostApps);
+    }
+
     void everyEntryHasItsOwnId()
     {
-        const auto top = MachineMenu::entries(QStringLiteral("my_pc"), {{QStringLiteral("a"), QStringLiteral("A"), true, 1}, {QStringLiteral("b"), QStringLiteral("B"), false, 0}});
+        const auto top = MachineMenu::entries(QStringLiteral("my_pc"), {{QStringLiteral("a"), QStringLiteral("A"), {}, true, 0, 1}, {QStringLiteral("b"), QStringLiteral("B"), {}, false, 3, 0}});
         QSet<int> ids;
-        int count = 0;
         for (const MenuNode &n : top) {
             ids << n.id;
-            ++count;
-            for (const MenuNode &c : n.children) {
-                ids << c.id;
-                ++count;
-            }
+            QVERIFY(n.children.isEmpty());
         }
-        QCOMPARE(ids.size(), count);
+        QCOMPARE(ids.size(), top.size());
         QCOMPARE(top[0].properties.value(QStringLiteral("label")).toString(), QStringLiteral("my__pc"));
-        // Pinned first, then all of them.
-        QCOMPARE(top[1].id, MachineMenu::firstApp + 2);
-        QCOMPARE(top[2].children.size(), 2);
-        // No apps, no empty list.
-        for (const MenuNode &n : MachineMenu::entries(QStringLiteral("pc"), {})) {
-            QVERIFY(n.children.isEmpty() && !n.properties.contains(QStringLiteral("children-display")));
-        }
+        QCOMPARE(top[2].id, MachineMenu::firstApp + 1);
+        // No apps: no second line right under the first.
+        QCOMPARE(MachineMenu::entries(QStringLiteral("pc"), {}).size(), top.size() - 3);
     }
 };
 
