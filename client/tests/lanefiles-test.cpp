@@ -142,6 +142,39 @@ private Q_SLOTS:
         QVERIFY(LentFiles({{"tree", dir.filePath("tree")}}).list().isEmpty());
     }
 
+    void aListMadeAnewHasNewFiles()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("tree/a"), "1");
+        LentFiles lent({{"tree", dir.filePath("tree")}});
+        QCOMPARE(lent.list().count('\n'), 2);
+        write(dir.filePath("tree/b"), "2");
+        QCOMPARE(lent.list().count('\n'), 2);
+        QCOMPARE(lent.list(true).count('\n'), 3);
+    }
+
+    void onlyACopyUnderWayMayBeFinished()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("a"), "first");
+        for (const bool reading : {true, false}) {
+            LentFiles lent({{"a", dir.filePath("a")}});
+            int pair[2];
+            socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+            std::thread there([&] { lent.serve(pair[1]); });
+            qint64 size = 0;
+            if (reading) {
+                ask(pair[0], LentFiles::listNumber, 0, size);
+            }
+            lent.replaced();
+            const QByteArray got = ask(pair[0], reading ? 0 : LentFiles::listNumber, 0, size);
+            QCOMPARE(size, reading ? 5 : -1);
+            QCOMPARE(got, reading ? QByteArray("first") : QByteArray());
+            close(pair[0]);
+            there.join();
+        }
+    }
+
     void aDragOutArrivesWhole()
     {
         QTemporaryDir dir;

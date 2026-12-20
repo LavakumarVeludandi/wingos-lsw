@@ -15,6 +15,7 @@ add_library(lsw-engine STATIC
     ${LSW_ENGINE_DIR}/src/client.cpp ${LSW_ENGINE_DIR}/src/client.h
     ${LSW_ENGINE_DIR}/src/bridge.cpp ${LSW_ENGINE_DIR}/src/bridge.h ${LSW_ENGINE_DIR}/src/bridgeproto.h
     ${LSW_ENGINE_DIR}/src/clipboard.cpp ${LSW_ENGINE_DIR}/src/clipboard.h
+    ${LSW_ENGINE_DIR}/src/lanefiles.cpp ${LSW_ENGINE_DIR}/src/lanefiles.h
     ${LSW_ENGINE_DIR}/src/keymap.cpp ${LSW_ENGINE_DIR}/src/keymap.h
     ${LSW_ENGINE_DIR}/src/input.cpp ${LSW_ENGINE_DIR}/src/input.h
     ${LSW_ENGINE_DIR}/src/desktop.cpp ${LSW_ENGINE_DIR}/src/desktop.h

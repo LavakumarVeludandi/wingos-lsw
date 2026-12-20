@@ -11,6 +11,8 @@
 #include <freerdp/client/cliprdr.h>
 
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <mutex>
 
 // Copy and paste between Windows apps and the desktop: text, pictures and
@@ -22,7 +24,10 @@
 // What is in the files moves only when they are pasted. FreeRDP's file
 // context does that part: files copied in Windows show up in a folder of
 // their own (FUSE) that reads them from Windows, and Windows reads files
-// copied here through the clipboard channel, those and no others.
+// copied here through the clipboard channel, those and no others. With a
+// fast lane lsw-bridge puts its own copy of these in Windows' clipboard,
+// read over that (lend).
+class LentFiles;
 class QMimeData;
 
 class Clipboard : public QObject
@@ -73,6 +78,13 @@ Q_SIGNALS:
     // HTML for lsw-bridge to add to Windows' copy of the desktop's one.
     void htmlForWindows(quint64 textHash, const QByteArray &windowsHtml);
 
+public:
+    // Offers files copied here over the fast lane too, and returns the number
+    // (bridgeproto::ClipFiles), or 0 when it can't. Files only, or with their names as text.
+    std::function<quint32(const std::shared_ptr<LentFiles> &, const QString &text)> lend;
+    // The fast lane is there now: files copied before it was are offered again.
+    void laneReady();
+
 private:
     static UINT monitorReady(CliprdrClientContext *context, const CLIPRDR_MONITOR_READY *ready);
     static UINT serverCapabilities(CliprdrClientContext *context, const CLIPRDR_CAPABILITIES *caps);
@@ -84,7 +96,7 @@ private:
 
     // On the GUI thread.
     void announce(bool afterDrop = false);
-    bool offer(QList<CLIPRDR_FORMAT> formats);
+    bool offer(QList<CLIPRDR_FORMAT> formats, const std::shared_ptr<LentFiles> &lent = {});
     void offerAnswered(bool ok);
     void replaceOffer();
     void fetchNext();
@@ -148,4 +160,7 @@ private:
     std::atomic<quint64> m_given = 0;
     // When the files Windows was given stopped being what is offered.
     std::atomic<qint64> m_replaced = 0;
+    // What is offered over the fast lane, until something else is.
+    std::mutex m_lentLock;
+    std::shared_ptr<LentFiles> m_lent;
 };

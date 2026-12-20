@@ -10,6 +10,7 @@
 #include <QDropEvent>
 #include <QMimeData>
 #include <QCoreApplication>
+#include <QClipboard>
 #include <QDir>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -57,8 +58,19 @@ void key(QWindow *w, int evdev, bool down)
 }
 }
 
+static void copyHere(const QString &file)
+{
+    auto *files = new QMimeData;
+    files->setUrls({QUrl::fromLocalFile(file)});
+    files->setText(file);
+    QGuiApplication::clipboard()->setMimeData(files);
+}
+
 void startDesktopSelfTest(DesktopWindow *window)
 {
+    if (const QString copied = qEnvironmentVariable("LSW_TEST_COPY"); !copied.isEmpty()) {
+        QTimer::singleShot(qEnvironmentVariableIntValue("LSW_TEST_DROP_AFTER"), window, [=] { copyHere(copied); });
+    }
     const QString dropped = qEnvironmentVariable("LSW_TEST_DROP");
     if (dropped.isEmpty()) {
         return;
@@ -141,6 +153,16 @@ void startSelfTest(Rail *rail, Client *client)
                 if (w && w->title().contains(target, Qt::CaseInsensitive)) {
                     qInfo("lsw-client: test: force quit, process %u", rail->pidOf(id));
                     Q_EMIT rail->closeStalled(id, rail->pidOf(id), QString());
+                }
+            });
+        });
+    }
+    // LSW_TEST_COPY: that file or folder copied here, as a file manager does, once that window shows.
+    if (const QString copied = qEnvironmentVariable("LSW_TEST_COPY"); !target.isEmpty() && !copied.isEmpty()) {
+        QObject::connect(rail, &Rail::windowShown, rail, [=](quint32 id) {
+            QTimer::singleShot(1500, rail, [=] {
+                if (RailWindow *w = rail->window(id); w && w->title().contains(target, Qt::CaseInsensitive)) {
+                    copyHere(copied);
                 }
             });
         });

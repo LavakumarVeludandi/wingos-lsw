@@ -280,6 +280,18 @@ std::function<void(const LentFiles::Files &)> lendOver(std::optional<Lane> &lane
     };
 }
 
+// The same for files copied here, until something else is (Clipboard::lend).
+std::function<quint32(const std::shared_ptr<LentFiles> &, const QString &)> lendCopied(std::optional<Lane> &lane, Bridge &bridge, const int &helper)
+{
+    return [&lane, &bridge, &helper](const std::shared_ptr<LentFiles> &lent, const QString &text) -> quint32 {
+        if (helper < 42 || !lane || !lane->ready()) {
+            return 0;
+        }
+        const quint32 number = lane->serve([lent](int fd) { lent->serve(fd); });
+        return bridge.send(bridgeproto::ClipFiles, bridgeproto::u32(number) + text.left(64 * 1024).toUtf8()) ? number : 0;
+    };
+}
+
 // Reads the arguments (password last) from standard input, keeps the
 // window's title out of them, and runs until the window closes or the
 // session ends.
@@ -325,6 +337,9 @@ int runDesktop(QGuiApplication &app, const Options &options)
             lane.emplace(window.client(), options.lane, options.laneAddress == QLatin1String("gateway") ? QString() : options.laneAddress);
         }
         int helper = 0;
+        if (Clipboard *clipboard = window.client()->clipboard()) {
+            clipboard->lend = lendCopied(lane, window.client()->bridge(), helper);
+        }
         QElapsedTimer open;
         open.start();
         QObject::connect(window.client(), &Client::bridgeMessage, &app, [&](quint8 type, const QByteArray &payload) {
@@ -337,9 +352,12 @@ int runDesktop(QGuiApplication &app, const Options &options)
                 if (lane) {
                     lane->closeAll();
                     // Later, as for the app windows: an old helper may still be leaving.
-                    QTimer::singleShot(2000, window.client(), [&lane, &helper] {
+                    QTimer::singleShot(2000, window.client(), [&lane, &helper, &window] {
                         if (helper >= 39 && !lane->ready()) {
                             lane->offer();
+                        }
+                        if (Clipboard *clipboard = window.client()->clipboard()) {
+                            clipboard->laneReady();
                         }
                     });
                 }
@@ -710,6 +728,9 @@ int main(int argc, char **argv)
                 if (version >= 36 && lane && !lane->ready()) {
                     lane->offer();
                 }
+                if (lane && client.clipboard()) {
+                    client.clipboard()->laneReady();
+                }
                 if (version >= 31 && disks) {
                     disks->ask();
                 }
@@ -850,6 +871,7 @@ int main(int argc, char **argv)
         QObject::connect(client.clipboard(), &Clipboard::htmlForWindows, &app, [&client](quint64 hash, const QByteArray &html) {
             client.bridge().send(bridgeproto::ClipHtml, bridgeproto::withHash(hash, html));
         });
+        client.clipboard()->lend = lendCopied(lane, client.bridge(), helperRunning);
     }
 
     // Pause when idle: nothing on screen for a while ends the connection, so

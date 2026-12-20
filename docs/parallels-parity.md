@@ -28,7 +28,7 @@ The rest can be done from the Linux side over RDP.
 
 | Parallels on a Mac | On GNOME | lsw today | Needs |
 |---|---|---|---|
-| Copy and paste files, both ways | The same | Works | |
+| Copy and paste files, both ways | The same | Works. From Linux over the encrypted fast lane (Podman: 512 MB in 4.8 s, 3 s of that Explorer starting; 16.6 s without it). From Windows over the Remote Desktop connection, about 60 MB/s | The fast lane from Windows; many small files take as long as before, mostly in Explorer |
 | Copy and paste pictures | The same | Works | |
 | Copy and paste formatted text | The same | RTF (office apps) works; HTML (browsers) works both ways with `lsw-bridge` running in Windows | Helper installed by hand for now |
 | Drag files onto a Windows app | The same | A true drop at the point, as from Explorer, through lsw-bridge: pictures, videos, any file or folder, linked not copied, and on the whole Windows desktop too. Onto Explorer and the desktop, Explorer copies straight from Linux over the encrypted fast lane with its own progress window (Podman: 512 MB in 1.4 s, 2,000 small files in 24 s, most of it Explorer's own work). Other apps need a path: large videos are copied into Windows over the fast lane first (512 MB in 1 s), and all else is read over the Remote Desktop connection (2 to 9 MB/s measured), so that what an app saves reaches the file in Linux. So is every drop when there is no fast lane. On the fast lane, links in a dropped folder to other folders, or out of it, are left out. Without the helper, a paste into the window | |

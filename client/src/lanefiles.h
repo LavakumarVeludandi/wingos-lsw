@@ -8,12 +8,15 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
 #include <mutex>
 
 // Files dropped on Windows: it may read these and what is in them, nothing
-// else: links in a folder to other folders, or out of it, are left out. It asks with a u32 number and a u64 offset, and gets an i64 size (-1:
+// else: links in a folder to other folders, or out of it, are left out. It asks
+// with a u32 number and a u64 offset, and gets an i64 size (-1:
 // can't) and that many bytes. Number 0xffffffff is the list: a line each, F
 // or D, size, time changed (s), path, with tabs between; line n is number n.
+// Asked for with offset 1 it is made anew, and the numbers are those of it.
 class LentFiles
 {
 public:
@@ -25,14 +28,19 @@ public:
     explicit LentFiles(const Files &files) : m_files(files) {}
     void serve(int fd);
     // Empty when there are more than `most`.
-    QByteArray list();
+    QByteArray list(bool anew = false);
+    // Something else was copied since: only a copy Windows is in the middle
+    // of may still be finished, and not for ever.
+    void replaced();
     // A name Windows takes: its forbidden characters become _.
     static QString windowsName(QString name);
 
 private:
     QString path(quint32 number);
+    bool open() const;
 
     const Files m_files;
+    std::atomic<qint64> m_replaced = 0, m_lastRead = 0;
     std::mutex m_lock;
     QByteArray m_list;
     QList<QString> m_paths;

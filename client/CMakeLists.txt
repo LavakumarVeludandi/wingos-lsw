@@ -46,7 +46,7 @@ qt_add_executable(lsw-client
     src/wayland.cpp src/wayland.h
     src/screens.cpp src/screens.h
     src/disks.cpp src/disks.h
-    src/lane.cpp src/lane.h src/lanecipher.h src/lanefiles.cpp src/lanefiles.h
+    src/lane.cpp src/lane.h src/lanecipher.h
     ${PROTOCOL_SOURCES}
 )
 target_include_directories(lsw-client PRIVATE ${CMAKE_CURRENT_BINARY_DIR})

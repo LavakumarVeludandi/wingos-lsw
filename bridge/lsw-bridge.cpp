@@ -29,6 +29,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <mutex>
 #include <deque>
 #include <vector>
 #include <string>
@@ -38,7 +39,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "41";
+constexpr char version[] = "42";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -47,7 +48,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
                    Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27,
-                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32 };
+                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -147,6 +148,11 @@ void forceQuit(uint32_t pid, const std::string &storeApp);
 DWORD WINAPI linuxAppsThread(void *arg);
 void setTheme(bool dark);
 void sendDisks();
+void copiedInLinuxNow(const std::string &payload);
+// Puts Linux's copied files on the clipboard over the fast lane (copiedLoop).
+DWORD WINAPI copiedLoop(void *);
+DWORD copiedThread = 0;
+constexpr UINT copiedMessage = WM_APP + 4;
 void tunnel(uint8_t type, const std::string &payload);
 void closeTunnels();
 void setLane(const std::string &payload);
@@ -160,6 +166,7 @@ DWORD dragOutThread = 0;
 constexpr UINT probeMessage = WM_APP + 2;
 std::atomic<uint32_t> dragLane{0};  // Where that drag's files go over the fast lane.
 uint32_t numberAt(const std::string &in, size_t at);
+std::string withNumber(uint32_t number, const std::string &rest);
 constexpr UINT endMessage = WM_APP + 3;
 
 void handle(HANDLE, uint8_t type, const std::string &payload)
@@ -172,6 +179,10 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     if (type == DropFiles && payload.size() > 8 && payload.size() < 1024 * 1024) {
         CloseHandle(CreateThread(nullptr, 0, dropThread, new std::pair<std::string, std::string>(payload, laneFiles), 0, nullptr));
         laneFiles.clear();
+        return;
+    }
+    if (type == ClipFiles && payload.size() >= 4 && payload.size() < 512 * 1024) {
+        copiedInLinuxNow(payload);
         return;
     }
     // The list itself is in \\tsclient\lsw-setup\linux-apps.
@@ -387,6 +398,7 @@ LRESULT CALLBACK listen(HWND window, UINT message, WPARAM w, LPARAM l)
         }
         if (copiedInLinux()) {
             addPending();
+            PostThreadMessageW(copiedThread, copiedMessage, 0, 0);
         } else {
             sendCopy();
         }
@@ -439,6 +451,7 @@ DWORD WINAPI channelThread(void *)
             say("connected");
             serve(file);
             closeTunnels();
+            copiedInLinuxNow({});
         } else {
             say("the channel can't be read, error ", std::to_string(GetLastError()).c_str());
         }
@@ -1615,6 +1628,7 @@ struct LentFiles {
     std::vector<File> files;
     std::unique_ptr<LaneLink> spare;  // Between two files.
     DWORD lastRead = GetTickCount();
+    std::set<uint32_t> unread;  // Files not read to their end since the list was made.
 
     // A connection that is about to send a file from `from` on, `left` bytes of it.
     std::unique_ptr<LaneLink> ask(uint32_t number, uint64_t from, int64_t &left)
@@ -1632,10 +1646,20 @@ struct LentFiles {
         return nullptr;
     }
 
-    bool list()
+    // Files copied in Linux can be pasted again later, with others in their
+    // folder by then. Not while a paste may still read by the numbers of this list.
+    bool mayRenew() const
     {
+        const size_t all = size_t(std::count_if(files.begin(), files.end(), [](const File &f) { return !f.folder; }));
+        return unread.empty() || unread.size() == all || GetTickCount() - lastRead > 10 * 60 * 1000;
+    }
+
+    // Keeps the one it has when it can't be had.
+    bool list(bool anew = false)
+    {
+        std::vector<File> found;
         int64_t size = 0;
-        auto link = ask(0xffffffff, 0, size);
+        auto link = ask(0xffffffff, anew ? 1 : 0, size);
         if (!link || size > 64 * 1024 * 1024) {
             return false;
         }
@@ -1653,10 +1677,20 @@ struct LentFiles {
             if (f.path.size() >= MAX_PATH) {
                 return false;  // Longer than a drag can name.
             }
-            files.push_back(std::move(f));
+            found.push_back(std::move(f));
             at = end + 1;
         }
-        return !files.empty();
+        if (found.empty()) {
+            return false;
+        }
+        files = std::move(found);
+        unread.clear();
+        for (uint32_t i = 0; i < files.size(); ++i) {
+            if (!files[i].folder) {
+                unread.insert(i);
+            }
+        }
+        return true;
     }
 };
 
@@ -1664,7 +1698,7 @@ struct LentFiles {
 class LentStream : public IStream
 {
 public:
-    LentStream(std::shared_ptr<LentFiles> from, uint32_t number) : m_from(std::move(from)), m_number(number) {}
+    LentStream(std::shared_ptr<LentFiles> from, uint32_t number) : m_from(std::move(from)), m_number(number), m_size(m_from->files[number].size) {}
     virtual ~LentStream()
     {
         if (m_link && m_link->ok && m_left == 0) {
@@ -1705,6 +1739,9 @@ public:
         m_from->lastRead = GetTickCount();
         m_left -= n;
         m_at += n;
+        if (m_left == 0) {
+            m_from->unread.erase(m_number);
+        }
         if (got) {
             *got = n;
         }
@@ -1712,7 +1749,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER by, DWORD origin, ULARGE_INTEGER *now) override
     {
-        const int64_t to = by.QuadPart + (origin == STREAM_SEEK_CUR ? int64_t(m_at) : origin == STREAM_SEEK_END ? int64_t(m_from->files[m_number].size) : 0);
+        const int64_t to = by.QuadPart + (origin == STREAM_SEEK_CUR ? int64_t(m_at) : origin == STREAM_SEEK_END ? int64_t(m_size) : 0);
         if (to < 0) {
             return STG_E_INVALIDFUNCTION;
         }
@@ -1729,7 +1766,7 @@ public:
     {
         *about = {};
         about->type = STGTY_STREAM;
-        about->cbSize.QuadPart = m_from->files[m_number].size;
+        about->cbSize.QuadPart = m_size;
         about->grfMode = STGM_READ;
         return S_OK;
     }
@@ -1745,6 +1782,7 @@ public:
 private:
     std::shared_ptr<LentFiles> m_from;
     uint32_t m_number;
+    uint64_t m_size;
     std::unique_ptr<LaneLink> m_link;
     uint64_t m_at = 0;
     int64_t m_left = 0;
@@ -1757,6 +1795,8 @@ class LentData : public IDataObject, public IDataObjectAsyncCapability
 {
 public:
     explicit LentData(std::shared_ptr<LentFiles> from) : m_from(std::move(from)) {}
+    // For the clipboard, with the text copied with the files.
+    LentData(std::shared_ptr<LentFiles> from, std::wstring text) : m_from(std::move(from)), m_text(std::move(text)), m_copied(true) {}
     virtual ~LentData() = default;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override
     {
@@ -1796,7 +1836,21 @@ public:
             out->pstm = new LentStream(m_from, uint32_t(want->lindex));
             return S_OK;
         }
+        if (want->cfFormat == CF_UNICODETEXT) {
+            const size_t bytes = (m_text.size() + 1) * sizeof(wchar_t);
+            out->hGlobal = GlobalAlloc(GHND, bytes);
+            if (!out->hGlobal) {
+                return E_OUTOFMEMORY;
+            }
+            out->tymed = TYMED_HGLOBAL;
+            std::memcpy(GlobalLock(out->hGlobal), m_text.c_str(), bytes);
+            GlobalUnlock(out->hGlobal);
+            return S_OK;
+        }
         const bool names = want->cfFormat == group();
+        if (names && m_copied && m_from->mayRenew()) {
+            m_from->list(true);
+        }
         const size_t size = names ? sizeof(FILEGROUPDESCRIPTORW) + (m_from->files.size() - 1) * sizeof(FILEDESCRIPTORW) : sizeof(DWORD);
         out->hGlobal = GlobalAlloc(GHND, size);
         if (!out->hGlobal) {
@@ -1819,7 +1873,8 @@ public:
                 std::wcsncpy(d.cFileName, f.path.c_str(), MAX_PATH - 1);
             }
         } else {
-            *static_cast<DWORD *>(at) = DROPEFFECT_COPY;
+            // The others say no with a zero, or only have to be there.
+            *static_cast<DWORD *>(at) = want->cfFormat == effect() ? DROPEFFECT_COPY : 0;
         }
         GlobalUnlock(out->hGlobal);
         return S_OK;
@@ -1832,7 +1887,8 @@ public:
         if (want->cfFormat == contents()) {
             return want->tymed & TYMED_ISTREAM ? S_OK : DV_E_TYMED;
         }
-        if (want->cfFormat == group() || want->cfFormat == effect()) {
+        const std::vector<CLIPFORMAT> all = formats();
+        if (std::find(all.begin(), all.end(), want->cfFormat) != all.end()) {
             return want->tymed & TYMED_HGLOBAL ? S_OK : DV_E_TYMED;
         }
         return DV_E_FORMATETC;
@@ -1842,10 +1898,11 @@ public:
         if (way != DATADIR_GET) {
             return E_NOTIMPL;
         }
-        const FORMATETC all[] = {{group(), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
-                                 {contents(), nullptr, DVASPECT_CONTENT, -1, TYMED_ISTREAM},
-                                 {effect(), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}};
-        return SHCreateStdEnumFmtEtc(UINT(std::size(all)), all, out);
+        std::vector<FORMATETC> all{{contents(), nullptr, DVASPECT_CONTENT, -1, TYMED_ISTREAM}};
+        for (const CLIPFORMAT format : formats()) {
+            all.push_back({format, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL});
+        }
+        return SHCreateStdEnumFmtEtc(UINT(all.size()), all.data(), out);
     }
     HRESULT STDMETHODCALLTYPE SetData(FORMATETC *, STGMEDIUM *, BOOL) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC *, STGMEDIUM *) override { return E_NOTIMPL; }
@@ -1886,14 +1943,110 @@ private:
     static CLIPFORMAT group() { return CLIPFORMAT(RegisterClipboardFormatW(L"FileGroupDescriptorW")); }
     static CLIPFORMAT contents() { return CLIPFORMAT(RegisterClipboardFormatW(L"FileContents")); }
     static CLIPFORMAT effect() { return CLIPFORMAT(RegisterClipboardFormatW(L"Preferred DropEffect")); }
+    // All but the contents.
+    std::vector<CLIPFORMAT> formats() const
+    {
+        std::vector<CLIPFORMAT> all{group(), effect()};
+        if (m_copied) {
+            // lsw-client isn't to take it for a copy made in Windows; and it
+            // is to stay out of Windows' clipboard history and cloud.
+            for (const wchar_t *name : {L"lsw-lent", L"CanIncludeInClipboardHistory", L"CanUploadToCloudClipboard"}) {
+                all.push_back(CLIPFORMAT(RegisterClipboardFormatW(name)));
+            }
+            if (!m_text.empty()) {
+                all.push_back(CF_UNICODETEXT);
+            }
+        }
+        return all;
+    }
 
     std::shared_ptr<LentFiles> m_from;
+    std::wstring m_text;
+    bool m_copied = false;
     std::atomic<ULONG> m_refs{1};
 };
 
 HWND windowAt(const int32_t *point)
 {
     return GetAncestor(WindowFromPoint({point[0], point[1]}), GA_ROOT);
+}
+
+// The files last copied in Linux (ClipFiles): number and text. None: 0.
+std::mutex copiedLock;
+uint32_t copiedNumber = 0;
+std::wstring copiedText;
+
+void copiedInLinuxNow(const std::string &payload)
+{
+    {
+        std::lock_guard lock(copiedLock);
+        copiedNumber = payload.size() >= 4 ? numberAt(payload, 0) : 0;
+        copiedText = payload.size() > 4 ? wide(payload.substr(4)) : std::wstring();
+    }
+    PostThreadMessageW(copiedThread, copiedMessage, 0, 0);
+}
+
+// rdpclip's copy of them reads over the Remote Desktop connection. Once both
+// that and the number have come, in either order, ours takes its place.
+void lendCopied()
+{
+    static LentData *given = nullptr;
+    std::unique_lock lock(copiedLock);
+    const uint32_t number = copiedNumber;
+    const std::wstring text = copiedText;
+    lock.unlock();
+    if (!number) {
+        // Nobody is there to read from any more.
+        if (given && OleIsCurrentClipboard(given) == S_OK) {
+            OleSetClipboard(nullptr);
+        }
+        return;
+    }
+    const UINT mark = RegisterClipboardFormatA(("lsw-files-" + std::to_string(number % 16)).c_str());
+    const auto there = [&] { return IsClipboardFormatAvailable(mark) && copiedInLinux(); };
+    if (!there()) {
+        return;
+    }
+    const auto from = std::make_shared<LentFiles>();
+    from->id = withNumber(number, "");
+    if (!from->list()) {
+        say("the copied files aren't on the fast lane");
+        return;
+    }
+    if (!there()) {
+        return;  // Something else was copied meanwhile.
+    }
+    auto *data = new LentData(from, text);
+    HRESULT done = E_FAIL;
+    for (int i = 0; i < 10 && FAILED(done = OleSetClipboard(data)); ++i) {
+        Sleep(30);  // Another program has it open.
+    }
+    if (FAILED(done)) {
+        data->Release();
+        say("the clipboard can't be set, error ", std::to_string(done).c_str());
+        return;
+    }
+    if (given) {
+        given->Release();
+    }
+    given = data;
+    say("copied files are on the fast lane, files ", std::to_string(from->files.size()).c_str());
+}
+
+// Whoever pastes them reads through this thread.
+DWORD WINAPI copiedLoop(void *)
+{
+    OleInitialize(nullptr);
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (!m.hwnd && m.message == copiedMessage) {
+            lendCopied();
+        } else {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    return 0;
 }
 
 // Whether it is Explorer or the desktop, which take files that are not on a
@@ -3646,6 +3799,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     useClientTimeZone();
     CloseHandle(CreateThread(nullptr, 0, notificationsThread, nullptr, 0, nullptr));
     connectedEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    CloseHandle(CreateThread(nullptr, 0, copiedLoop, nullptr, 0, &copiedThread));
     CloseHandle(CreateThread(nullptr, 0, channelThread, nullptr, 0, nullptr));
     CloseHandle(CreateThread(nullptr, 0, appsThread, nullptr, 0, nullptr));
     CloseHandle(CreateThread(nullptr, 0, dragOutLoop, nullptr, 0, &dragOutThread));

@@ -1,10 +1,12 @@
 #include "clipboard.h"
 #include "bridgeproto.h"
+#include "lanefiles.h"
 
 #include <QBuffer>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QMimeData>
@@ -48,6 +50,8 @@ constexpr quint32 ownHtmlFormat = 0xC0F2;
 char htmlFormatName[] = "HTML Format";
 constexpr quint32 ownRtfFormat = 0xC0F3;
 char rtfFormatName[] = "Rich Text Format";
+// Names the files for lsw-bridge (bridgeproto::copiedMark).
+constexpr quint32 ownLentFormat = 0xC0F4;
 // What Linux apps call RTF; the first is the usual one.
 const QStringList rtfTypes{QStringLiteral("text/rtf"), QStringLiteral("application/rtf"), QStringLiteral("text/richtext")};
 // On what this client puts on the desktop's clipboard, so it is not offered
@@ -294,6 +298,12 @@ UINT Clipboard::serverCapabilities(CliprdrClientContext *context, const CLIPRDR_
 UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FORMAT_LIST *list)
 {
     auto *self = ::self(context);
+    // lsw-bridge's own copy of what was copied here: that stays what is offered.
+    if (std::any_of(list->formats, list->formats + list->numFormats, [](const CLIPRDR_FORMAT &f) { return f.formatName && std::strcmp(f.formatName, bridgeproto::lentMark) == 0; })) {
+        CLIPRDR_FORMAT_LIST_RESPONSE response = {};
+        response.common.msgFlags = CB_RESPONSE_OK;
+        return context->ClientFormatListResponse(context, &response);
+    }
     // The files Windows offered before are gone, whatever this list holds.
     const bool filesWork = cliprdr_file_context_notify_new_server_format_list(self->m_files) == CHANNEL_RC_OK
         && cliprdr_file_context_has_local_support(self->m_files);
@@ -759,7 +769,32 @@ void Clipboard::announce(bool afterDrop)
     if (debugging()) {
         qInfo("clipboard: the desktop has %s", qPrintable(mime ? mime->formats().join(u' ') : QString()));
     }
-    (void)offer(formats);
+    std::shared_ptr<LentFiles> lent;
+    QByteArray lentMark;
+    if (lend && !formats.isEmpty() && std::all_of(formats.cbegin(), formats.cend(), [](const CLIPRDR_FORMAT &f) { return f.formatId == ownFilesFormat || f.formatId == cfUnicodeText; })
+        && formats.first().formatId == ownFilesFormat) {
+        LentFiles::Files files;
+        for (const QUrl &url : mime->urls()) {
+            if (url.isLocalFile() && url.host().isEmpty()) {
+                const QString path = QDir::cleanPath(url.toLocalFile());
+                files.append({QFileInfo(path).fileName(), path});
+            }
+        }
+        lent = std::make_shared<LentFiles>(files);
+        if (const quint32 number = lend(lent, mime->hasText() ? mime->text() : QString())) {
+            lentMark = bridgeproto::copiedMark(number);
+            formats.append({ownLentFormat, lentMark.data()});
+        }
+    }
+    (void)offer(formats, lent);
+}
+
+void Clipboard::laneReady()
+{
+    const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+    if (mime && mime->hasUrls()) {
+        announce();
+    }
 }
 
 bool Clipboard::mayRead(quint64 given, quint64 offered, qint64 lastRead, qint64 replaced, qint64 now)
@@ -773,6 +808,11 @@ void Clipboard::replaceOffer()
         m_replaced = QDateTime::currentMSecsSinceEpoch();
     }
     ++m_offers;
+    std::lock_guard lock(m_lentLock);
+    if (m_lent) {
+        m_lent->replaced();
+        m_lent.reset();
+    }
 }
 
 bool Clipboard::offerDrop(const QList<QUrl> &urls)
@@ -813,7 +853,7 @@ void Clipboard::offerAnswered(bool ok)
     }
 }
 
-bool Clipboard::offer(QList<CLIPRDR_FORMAT> formats)
+bool Clipboard::offer(QList<CLIPRDR_FORMAT> formats, const std::shared_ptr<LentFiles> &lent)
 {
     std::lock_guard lock(m_lock);
     if (!m_context || !m_ready) {
@@ -824,6 +864,10 @@ bool Clipboard::offer(QList<CLIPRDR_FORMAT> formats)
     list.numFormats = UINT32(formats.size());
     list.formats = formats.data();
     replaceOffer();
+    {
+        std::lock_guard lentLock(m_lentLock);
+        m_lent = lent;
+    }
     // What Windows had copied is replaced by this.
     (void)cliprdr_file_context_notify_new_client_format_list(m_files);
     if (debugging()) {

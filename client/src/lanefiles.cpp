@@ -71,12 +71,25 @@ QString LentFiles::windowsName(QString name)
     return name;
 }
 
-QByteArray LentFiles::list()
+void LentFiles::replaced()
+{
+    m_replaced = QDateTime::currentMSecsSinceEpoch();
+}
+
+// As Clipboard::mayRead, for files read the other way.
+bool LentFiles::open() const
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    return m_replaced == 0 || (now - m_lastRead < 10000 && now - m_replaced < 15 * 60 * 1000);
+}
+
+QByteArray LentFiles::list(bool anew)
 {
     std::lock_guard guard(m_lock);
-    if (!m_list.isEmpty()) {
+    if (!anew && !m_list.isEmpty()) {
         return m_list;
     }
+    m_list.clear();
     m_paths.clear();
     QByteArray out;
     QStringList taken;
@@ -145,15 +158,22 @@ void LentFiles::serve(int fd)
     while (readAll(fd, ask, sizeof(ask))) {
         const quint32 number = qFromLittleEndian<quint32>(ask);
         const qint64 from = qFromLittleEndian<qint64>(ask + 4);
+        if (!open()) {
+            if (!sendSize(fd, -1)) {
+                break;
+            }
+            continue;
+        }
+        m_lastRead = QDateTime::currentMSecsSinceEpoch();
         if (number == listNumber) {
-            const QByteArray all = list();
+            const QByteArray all = list(from == 1);
             if (!sendSize(fd, all.isEmpty() ? -1 : all.size()) || !sendAll(fd, all.constData(), size_t(all.size()))) {
                 break;
             }
             continue;
         }
         const QByteArray name = QFile::encodeName(path(number));
-        int file = open(name.constData(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        int file = ::open(name.constData(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         // Still the file that was listed, not a link put in its way since.
         if (file >= 0 && QFile::encodeName(QFile::symLinkTarget(QStringLiteral("/proc/self/fd/%1").arg(file))) != name) {
             close(file);
@@ -176,6 +196,7 @@ void LentFiles::serve(int fd)
             const ssize_t n = read(file, block.data(), size_t(std::min<qint64>(left, qint64(block.size()))));
             ok = n > 0 && sendAll(fd, block.data(), size_t(n));  // Shorter than it was: cut off, so it isn't taken for whole.
             left -= n;
+            m_lastRead = QDateTime::currentMSecsSinceEpoch();
         }
         close(file);
         if (!ok) {

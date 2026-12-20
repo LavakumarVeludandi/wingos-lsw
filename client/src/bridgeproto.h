@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 41;
+inline constexpr int helperVersion = 42;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -123,7 +123,20 @@ enum Type : quint8 {
     // Client to helper, before a DropFiles or a DragProbe: a u32 number to
     // connect over the lane for, where that one's files go (lanefiles.h).
     LaneFiles = 32,
+    // Client to helper: the files just copied here. A u32 number to read them
+    // for over the lane (lanefiles.h), then the text copied with them (UTF-8).
+    // The copy Windows gets over Remote Desktop has a format copiedMark(number):
+    // the helper puts its own in place of that one, with the format lentMark,
+    // which the client pays no attention to when Windows offers it.
+    ClipFiles = 33,
 };
+
+inline constexpr char lentMark[] = "lsw-lent";
+// A few names used in turn: Windows never forgets one.
+inline QByteArray copiedMark(quint32 number)
+{
+    return "lsw-files-" + QByteArray::number(number % 16);
+}
 
 // A readable name from Windows' notification app id: "Outlook" from
 // Microsoft.Office.OUTLOOK.EXE.15, "Powershell" from ...\powershell.exe.
