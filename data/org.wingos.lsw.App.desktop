@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Windows Apps
-GenericName=WingOS – Linux Subsystem for Windows
+Name=WingOS-LSW
+GenericName=Windows Apps
 Comment=Windows machines and their apps
 Exec=lsw-app %f
 MimeType=application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-dos-executable;application/x-msi;
 Icon=org.wingos.lsw.App
 Categories=System;
-Keywords=Windows;RDP;RemoteApp;WinApps;VM;
+Keywords=Windows;Windows Apps;WingOS;LSW;RDP;RemoteApp;WinApps;VM;
 StartupNotify=true

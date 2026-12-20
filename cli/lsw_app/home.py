@@ -11,7 +11,7 @@ FOUND_AT_MOST = 30
 
 class HomePage(Adw.NavigationPage):
     def __init__(self, window):
-        super().__init__(title="Windows Apps", tag="home")
+        super().__init__(title="WingOS-LSW", tag="home")
         self.window = window
         self.states = {}
         view = Adw.ToolbarView()

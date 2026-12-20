@@ -24,7 +24,7 @@ It is part of WingOS and also works on its own on any Wayland desktop.
   menu there to open apps or disconnect
 - Per machine: sound, microphone, printers and which folders Windows sees;
   pausing Windows when it isn't used
-- Windows Apps, a GTK app: recently used and pinned apps, a search over every
+- WingOS-LSW, a GTK app: recently used and pinned apps, a search over every
   machine, and pages for each one, as in Windows' Settings: what it is, what it
   uses, what it shares, and what needs attention
 - Windows installed by itself, in a container or a virtual machine
@@ -42,7 +42,7 @@ What is missing, and what Parallels does that lsw doesn't yet:
 |---|---|
 | `client/` | `lsw-client`, the RDP client (C++, Qt 6, FreeRDP 3) |
 | `cli/lsw` | The `lsw` command: machines, apps, starting and connecting (Python, standard library only) |
-| `cli/lsw-app`, `cli/lsw_app/` | Windows Apps, the GTK 4 / libadwaita app |
+| `cli/lsw-app`, `cli/lsw_app/` | WingOS-LSW, the GTK 4 / libadwaita app |
 
 ## Installing
 
@@ -70,7 +70,7 @@ ctest --test-dir build
 sudo cmake --install build
 ```
 
-Windows Apps then appears in the app grid. The first time, it asks how you
+WingOS-LSW then appears in the app grid. The first time, it asks how you
 want to run Windows and sets that up:
 
 - **On this computer:** a virtual machine (libvirt, as in virt-manager), a
@@ -114,12 +114,12 @@ never on a command line.
 
 ## Windows programs and installers
 
-Open an `.exe` or `.msi` from your file manager with **Windows Apps** (or run
+Open an `.exe` or `.msi` from your file manager with **WingOS-LSW** (or run
 `lsw open setup.exe`): it asks which Windows gets it, the default one chosen,
 copies it there and opens it. Windows' own checks and permission prompts apply,
 and what it installs appears in the app grid. To have a double click do this
 instead of starting Wine or Bottles, switch on *Open .exe and .msi Files* in
-Settings, the gear at the bottom left of Windows Apps. The copies are in
+Settings, the gear at the bottom left of WingOS-LSW. The copies are in
 Windows' temporary folder; those older than a day go the next time.
 
 ## Opening files with Windows apps

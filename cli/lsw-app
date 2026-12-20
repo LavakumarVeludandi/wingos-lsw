@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Windows Apps. The app itself is the lsw_app package."""
+"""WingOS-LSW. The app itself is the lsw_app package."""
 
 import os
 import sys

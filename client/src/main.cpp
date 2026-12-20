@@ -631,7 +631,7 @@ int main(int argc, char **argv)
     QObject::connect(&hidden, &QTimer::timeout, &app, [] {
         QDBusMessage notify = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
                                                              QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
-        notify << QStringLiteral("Windows Apps") << 0u << QStringLiteral("org.wingos.lsw.App") << QStringLiteral("Windows is waiting for you")
+        notify << QStringLiteral("WingOS-LSW") << 0u << QStringLiteral("org.wingos.lsw.App") << QStringLiteral("Windows is waiting for you")
                << QStringLiteral("It asks for permission on its own screen, which app windows can't show. Answer it on the Windows desktop.") << QStringList()
                << QVariantMap() << -1;
         QDBusConnection::sessionBus().asyncCall(notify);

@@ -40,7 +40,7 @@ if %ok%==1 (
 if /i "%~1"=="/quiet" exit /b
 echo.
 if %ok%==1 (
-    echo Done. On Linux, add this PC in Windows Apps with this address:
+    echo Done. On Linux, add this PC in WingOS-LSW with this address:
     echo.
     echo     %COMPUTERNAME%
     for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /c:"IPv4"') do echo    %%a

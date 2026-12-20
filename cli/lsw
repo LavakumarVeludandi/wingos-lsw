@@ -95,7 +95,7 @@ def idle_minutes():
 def machine(data, name):
     name = name or data["default"]
     if not name:
-        raise Failure("No Windows yet. Open Windows Apps to set one up, or run 'lsw install' (or 'lsw add' for one you have).")
+        raise Failure("No Windows yet. Open WingOS-LSW to set one up, or run 'lsw install' (or 'lsw add' for one you have).")
     if name not in data["machines"]:
         raise Failure(f"No machine named '{name}'. 'lsw machines' lists them.")
     return name, data["machines"][name]
@@ -1488,12 +1488,12 @@ APP_ENTRY = "org.wingos.lsw.App.desktop"
 
 
 def opens_programs():
-    """Whether .exe and .msi files open with Windows Apps."""
+    """Whether .exe and .msi files open with WingOS-LSW."""
     return set(mime_defaults(PROGRAM_TYPES).values()) == {APP_ENTRY}
 
 
 def set_opens_programs(on):
-    """Opens .exe and .msi files with Windows Apps, or again with what opened them before (Wine, Bottles)."""
+    """Opens .exe and .msi files with WingOS-LSW, or again with what opened them before (Wine, Bottles)."""
     if on:
         before = {t: a for t, a in mime_defaults(PROGRAM_TYPES).items() if a and a != APP_ENTRY}
         if before:
@@ -1509,8 +1509,8 @@ def set_opens_programs(on):
             " if apps: apps[0].set_as_default_for_type(t)\n else: left+=1\nsys.exit(3 if left else 0)")
     r = subprocess.run(["/usr/bin/python3", "-I", "-c", code, APP_ENTRY], input=json.dumps(wanted), text=True, capture_output=True, cwd="/")
     if r.returncode:
-        raise Failure("Windows Apps has no entry in the app grid: 'lsw install-desktop' adds it." if on else
-                      "No other app here opens some of these files, so they stay with Windows Apps." if r.returncode == 3 else
+        raise Failure("WingOS-LSW has no entry in the app grid: 'lsw install-desktop' adds it." if on else
+                      "No other app here opens some of these files, so they stay with WingOS-LSW." if r.returncode == 3 else
                       "Linux would not change what opens these files.")
 
 
@@ -1642,7 +1642,7 @@ def ensure_app_folder():
 
 def notify(title, body):
     if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "--app-name=Windows Apps", "--icon=org.wingos.lsw.App", title, body], capture_output=True)
+        subprocess.run(["notify-send", "--app-name=WingOS-LSW", "--icon=org.wingos.lsw.App", title, body], capture_output=True)
 
 
 def cmd_sync_apps(a):
@@ -1793,10 +1793,10 @@ def install_desktop():
     for old in (APPLICATIONS / "org.lsw.App.desktop", icon_dir / "org.lsw.App.svg"):
         old.unlink(missing_ok=True)
     (APPLICATIONS / "org.wingos.lsw.App.desktop").write_text(
-        "[Desktop Entry]\nType=Application\nName=Windows Apps\nGenericName=WingOS – Linux Subsystem for Windows\n"
+        "[Desktop Entry]\nType=Application\nName=WingOS-LSW\nGenericName=Windows Apps\n"
         "Comment=Windows machines and their apps\n"
         f"Exec={desktop_quote(str(here / 'lsw-app'))} %f\nMimeType={';'.join(PROGRAM_TYPES)};\nIcon=org.wingos.lsw.App\nCategories=System;\n"
-        "Keywords=Windows;RDP;RemoteApp;WinApps;VM;\nStartupNotify=true\nDBusActivatable=false\n")
+        "Keywords=Windows;Windows Apps;WingOS;LSW;RDP;RemoteApp;WinApps;VM;\nStartupNotify=true\nDBusActivatable=false\n")
     (APPLICATIONS / "lsw.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=WingOS – Linux Subsystem for Windows\nIcon=org.wingos.lsw.App\n"
         f"Exec={desktop_quote(os.path.realpath(__file__))}\nNoDisplay=true\n")
@@ -1805,13 +1805,13 @@ def install_desktop():
 
 def cmd_install_desktop(a):
     keeping_defaults(PROGRAM_TYPES, install_desktop)
-    print("Added 'Windows Apps' to the app grid.")
+    print("Added 'WingOS-LSW' to the app grid.")
 
 
 def cmd_machines(a):
     data = load()
     if not data["machines"]:
-        print("No Windows yet. Open Windows Apps to set one up, or run 'lsw install' (or 'lsw add' for one you have).")
+        print("No Windows yet. Open WingOS-LSW to set one up, or run 'lsw install' (or 'lsw add' for one you have).")
         return
     for name, m in data["machines"].items():
         target = m.get("container") or m.get("domain") or ""
@@ -2884,7 +2884,7 @@ def cmd_finish_install(a):
             data["machines"][name].pop("installing", None)
             save(data)
         status_file(name).unlink(missing_ok=True)
-        notify(f"{name} is ready", "Windows is installed. Open its apps from Windows Apps.")
+        notify(f"{name} is ready", "Windows is installed. Open its apps from WingOS-LSW.")
     except (Failure, OSError) as e:
         set_status(name, "Stopped", error=str(e))
         raise
@@ -3264,7 +3264,7 @@ def main(argv=None):
     s = sub.add_parser("remove", help="forget a machine (the machine itself is not touched)")
     s.add_argument("machine")
     s.set_defaults(func=cmd_remove)
-    sub.add_parser("install-desktop", help="add the Windows Apps app to the app grid").set_defaults(func=cmd_install_desktop)
+    sub.add_parser("install-desktop", help="add WingOS-LSW to the app grid").set_defaults(func=cmd_install_desktop)
     for cmd, f, h in (("status", cmd_status, "is it running, is it connected"), ("start", cmd_start, "start a machine"),
                       ("stop", cmd_stop, "disconnect and shut a machine down"), ("password", cmd_password, "change the saved password"),
                       ("logs", cmd_logs, "the client's log")):

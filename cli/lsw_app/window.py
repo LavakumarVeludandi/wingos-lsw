@@ -19,7 +19,7 @@ NARROW = "max-width: 640sp"
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Windows Apps", default_width=1000, default_height=720, width_request=360, height_request=300)
+        super().__init__(application=app, title="WingOS-LSW", default_width=1000, default_height=720, width_request=360, height_request=300)
         self.toasts = Adw.ToastOverlay()
         self.nav = Adw.NavigationView()
         self.toasts.set_child(self.nav)
