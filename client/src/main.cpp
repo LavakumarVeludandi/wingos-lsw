@@ -305,9 +305,12 @@ int runDesktop(QGuiApplication &app, const Options &options)
         QObject::connect(window.client(), &Client::bridgeMessage, &app, [&](quint8 type, const QByteArray &payload) {
             if (type == bridgeproto::Hello) {
                 helper = payload.toInt();
+                window.setPointerNames(helper >= 38);
                 qInfo("lsw-client: lsw-bridge %d is running on the Windows desktop", helper);
                 // An older one changes itself for a newer one installed meanwhile.
                 window.client()->bridge().send(bridgeproto::Hello, QByteArray::number(bridgeproto::helperVersion));
+            } else if (type == bridgeproto::Pointer && payload.size() == 5) {
+                window.pointerNamed(payload);
             } else if (type == bridgeproto::DropDone && payload.size() == 1) {
                 qInfo("lsw-client: %s", payload[0] ? "Windows took the drop" : "nothing there took the drop");
                 if (!payload[0]) {
@@ -646,6 +649,7 @@ int main(int argc, char **argv)
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
             helperRunning = payload.toInt();
+            rail.setPointerNames(helperRunning >= 38);
             rail.setNotificationsForwarded(helperRunning >= 29 && !options.isolated);
             // A little later: right after an upgrade the old helper may still
             // hold the channel and swallow what is sent now.
@@ -687,6 +691,8 @@ int main(int argc, char **argv)
             }
         } else if (type == bridgeproto::ClipHtml && payload.size() > 8 && client.clipboard() && !options.isolated) {
             client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
+        } else if (type == bridgeproto::Pointer && payload.size() == 5) {
+            rail.pointerNamed(payload);
         } else if (type == bridgeproto::DropDone && payload.size() == 1) {
             qInfo("lsw-client: %s", payload[0] ? "the app took the drop" : "nothing there took the drop");
             if (!payload[0]) {

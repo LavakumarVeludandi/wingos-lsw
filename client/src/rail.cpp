@@ -195,17 +195,23 @@ Rail::Rail(Client *client, double scale, QObject *parent)
                                           QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("ActionInvoked"), this,
                                           SLOT(notificationAction(uint, QString)));
     connect(client, &Client::pointerImage, this, [this](const QImage &image, const QPoint &hotspot) {
-        m_pointerImage = image;
-        m_pointerHotspot = hotspot;
-        setPointer();
+        // Windows draws it for the monitor it is on there, which is the
+        // monitor of the window it is over.
+        const QByteArray ask = m_pointer.setImage(image, hotspot, m_pointerScale > 0 ? m_pointerScale : m_scale);
+        if (m_pointerNames) {
+            m_client->bridge().send(bridgeproto::Pointer, ask);
+        }
+        setCursorAll(m_pointer.cursor());
     });
     connect(client, &Client::pointerHidden, this, [this] {
-        m_pointerImage = QImage();
-        setCursorAll(QCursor(Qt::BlankCursor));
+        m_pointer.hidden = true;
+        setCursorAll(m_pointer.cursor());
     });
     connect(client, &Client::pointerDefault, this, [this] {
-        m_pointerImage = QImage();
-        setCursorAll(QCursor(Qt::ArrowCursor));
+        m_pointer.image = QImage();
+        m_pointer.shape = 0;
+        m_pointer.hidden = false;
+        setCursorAll(m_pointer.cursor());
     });
     connect(client, &Client::railStarted, this, [this] {
         m_railStarted = true;
@@ -220,24 +226,19 @@ Rail::Rail(Client *client, double scale, QObject *parent)
     });
 }
 
-void Rail::setPointer()
+void Rail::setPointerNames(bool on)
 {
-    if (m_pointerImage.isNull()) {
-        return;
+    m_pointerNames = on;
+    if (on) {
+        m_client->bridge().send(bridgeproto::Pointer, bridgeproto::u32(m_pointer.asked));
     }
-    // Windows draws the pointer for the monitor it is on there, which is
-    // the monitor of the window it is over.
-    const double scale = m_pointerScale > 0 ? m_pointerScale : m_scale;
-    setCursorAll(pointerCursor(m_pointerImage, m_pointerHotspot, scale));
 }
 
-void Rail::pointerOver(double scale)
+void Rail::pointerNamed(const QByteArray &answer)
 {
-    if (std::abs(scale - m_pointerScale) < 0.01) {
-        return;
+    if (m_pointer.answer(answer)) {
+        setCursorAll(m_pointer.cursor());
     }
-    m_pointerScale = scale;
-    setPointer();
 }
 
 bool Rail::layoutCurrent() const
@@ -1957,6 +1958,7 @@ void Rail::connectionLost()
     // if it takes more than a moment, and come back when it is back.
     m_lostAt.start();
     m_railStarted = false;
+    m_pointerNames = false;
     QTimer::singleShot(lostHideMs, this, [this] {
         if (!m_lostAt.isValid()) {
             return;

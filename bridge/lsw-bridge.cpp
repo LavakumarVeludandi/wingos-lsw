@@ -37,7 +37,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "37";
+constexpr char version[] = "38";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -46,7 +46,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
                    Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27,
-                   Lane = 28, LaneOpen = 29, LaneFailed = 30 };
+                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -138,6 +138,7 @@ bool sendNow(uint8_t type, const std::string &payload)
 
 DWORD WINAPI watchThread(void *arg);
 DWORD WINAPI dropThread(void *arg);
+uint8_t pointerShape();
 void renew();
 DWORD WINAPI foldersThread(void *arg);
 void sendLinksToLinux(bool on);
@@ -228,6 +229,8 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
         if (std::atoi(payload.substr(0, 16).c_str()) > std::atoi(version)) {
             renew();
         }
+    } else if (type == Pointer && payload.size() == 4) {
+        sendNow(Pointer, payload + char(pointerShape()));
     } else if (type == ClipHtml && payload.size() > 8 && payload.size() - 8 <= maxHtml) {
         uint64_t hash = 0;
         for (int i = 0; i < 8; ++i) {
@@ -2128,6 +2131,22 @@ LRESULT CALLBACK shellListen(HWND window, UINT message, WPARAM w, LPARAM l)
         return 0;
     }
     return DefWindowProcW(window, message, w, l);
+}
+
+// Which of Windows' standard pointers is up, so Linux can show its own: the
+// place in this list (bridgeproto.h), 0 for one an app drew itself.
+uint8_t pointerShape()
+{
+    // IDC_ARROW, IBEAM, WAIT, CROSS, UPARROW, SIZENWSE, SIZENESW, SIZEWE, SIZENS, SIZEALL, NO, HAND, APPSTARTING, HELP
+    static const WORD standard[] = {32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651};
+    CURSORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!GetCursorInfo(&info) || !info.hCursor) {
+        return 0;
+    }
+    // Windows hands out the same shared one each time.
+    const auto at = std::find_if(std::begin(standard), std::end(standard), [&](WORD id) { return LoadCursorW(nullptr, MAKEINTRESOURCEW(id)) == info.hCursor; });
+    return at == std::end(standard) ? 0 : uint8_t(at - standard + 1);
 }
 
 void watchAttention()

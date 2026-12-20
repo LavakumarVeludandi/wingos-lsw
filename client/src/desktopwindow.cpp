@@ -60,10 +60,22 @@ DesktopWindow::DesktopWindow(const QString &title)
     connect(m_session, &DesktopSession::pointerImage, this, [this](const QImage &image, const QPoint &hotspot) {
         // Windows sends the pointer at its own pixels; the screen's scale
         // makes it the right size here.
-        setCursor(pointerCursor(image, hotspot, devicePixelRatio()));
+        const QByteArray ask = m_pointer.setImage(image, hotspot, devicePixelRatio());
+        if (m_pointerNames) {
+            client()->bridge().send(bridgeproto::Pointer, ask);
+        }
+        setCursor(m_pointer.cursor());
     });
-    connect(m_session, &DesktopSession::pointerHidden, this, [this] { setCursor(Qt::BlankCursor); });
-    connect(m_session, &DesktopSession::pointerDefault, this, [this] { setCursor(Qt::ArrowCursor); });
+    connect(m_session, &DesktopSession::pointerHidden, this, [this] {
+        m_pointer.hidden = true;
+        setCursor(m_pointer.cursor());
+    });
+    connect(m_session, &DesktopSession::pointerDefault, this, [this] {
+        m_pointer.image = QImage();
+        m_pointer.shape = 0;
+        m_pointer.hidden = false;
+        setCursor(m_pointer.cursor());
+    });
     connect(m_session, &DesktopSession::finished, this, [this](const QString &code, bool authFailed) {
         m_connected = false;
         if (authFailed) {

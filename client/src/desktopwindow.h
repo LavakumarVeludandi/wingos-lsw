@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pointer.h"
+
 #include <QBackingStore>
 #include <QImage>
 #include <QList>
@@ -35,6 +37,14 @@ public:
     bool start(const QList<QByteArray> &args, QString *error);
     Client *client() const;
     void setTakesFiles(bool on) { m_takesFiles = on; }
+    // Whether lsw-bridge can say which standard pointer Windows shows.
+    void setPointerNames(bool on) { m_pointerNames = on; }
+    void pointerNamed(const QByteArray &answer)
+    {
+        if (m_pointer.answer(answer)) {
+            setCursor(m_pointer.cursor());
+        }
+    }
 
 Q_SIGNALS:
     // The session ended; `code` is FreeRDP's reason, empty when it ended
@@ -76,6 +86,8 @@ private:
     int m_wheelY = 0;
     bool m_connected = false;
     bool m_takesFiles = false;
+    WindowsPointer m_pointer;
+    bool m_pointerNames = false;
     QTimer m_barHide;
     bool m_bar = false;
     bool m_barPressed = false;

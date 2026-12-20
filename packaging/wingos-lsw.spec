@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        34%{?dist}
+Release:        35%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -79,6 +79,10 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-35
+- The mouse pointer over Windows apps and the whole desktop is Linux's own; a pointer an app draws itself has the right size on scaled screens
+- Windows apps fade smoothly into their new size when moved to a screen at another scale, maximised, restored or snapped
+
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-34
 - Windows apps and the whole desktop are drawn at each screen's own scale, and change over as they are moved between screens
 - A window keeps its size when it is maximised and restored; it used to shrink a little each time

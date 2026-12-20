@@ -3,6 +3,8 @@
 #include "client.h"
 
 #include <functional>
+#include "pointer.h"
+
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QHash>
@@ -59,7 +61,10 @@ public:
     double scaleForScreen(const QScreen *screen) const;
     // The pointer is over a window Windows draws at this scale; its
     // pictures of the pointer are at that scale too.
-    void pointerOver(double scale);
+    void pointerOver(double scale) { m_pointerScale = scale; }
+    // Whether lsw-bridge can say which standard pointer Windows shows.
+    void setPointerNames(bool on);
+    void pointerNamed(const QByteArray &answer);
 
     // Shows a loading window for an app, at once or after `delayMs` if the
     // app has not opened by then. `program` is the app's program (a Windows
@@ -226,9 +231,8 @@ private:
     // in its place from now until the connection drops.
     bool m_railStarted = false;
     double m_pointerScale = 0;
-    QImage m_pointerImage;
-    QPoint m_pointerHotspot;
-    void setPointer();
+    WindowsPointer m_pointer;
+    bool m_pointerNames = false;
     QHash<quint32, RailWindow *> m_windows;
     // Windows' windows that are known but not on screen (hidden, or a
     // popup still without a window to belong to).

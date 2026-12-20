@@ -253,10 +253,21 @@ private:
         QSize logical;
         bool corrected = false;
         QElapsedTimer since;
-        // The app's picture at the new scale has only begun.
-        bool unfinished = false;
     };
     Follow m_follow;
+    // The change to a screen at another scale, or to maximised, restored or
+    // half the screen: the app's last picture stays
+    // up until Windows has drawn it all anew, then fades into that.
+    struct Crossing {
+        QImage before;  // None: no change under way.
+        QSize expected;
+        QElapsedTimer arrived;  // Since the first new picture.
+        QElapsedTimer fade;
+        bool shown = false;
+    };
+    Crossing m_crossing;
+    QTimer m_crossingReady;
+    void beginCrossing(const QSize &expected);
     // The size this window went back to from maximised, until Windows has it too.
     QSize m_restoreSize;
     // Quiet for a moment after the last frame: the app has rescaled.

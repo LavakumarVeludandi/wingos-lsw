@@ -42,7 +42,14 @@ constexpr int sizeSettleMs = 200;
 // How long Windows has to leave a window's size alone before the window
 // here is made to match it.
 constexpr int frameSettleMs = 800;
-constexpr int followPictureMs = 120;
+// A change of scale: how long the app's new picture has to hold still before
+// it is shown, at its expected size and at another; the longest it is waited
+// for, from its first piece and in all; and the fade into it.
+constexpr int crossingQuietMs = 70;
+constexpr int crossingOddQuietMs = 250;
+constexpr int crossingPiecesMs = 500;
+constexpr int crossingMs = 1000;
+constexpr int crossingFadeMs = 160;
 // How long the loading window takes to fade into the app (board 9.11's
 // closing sequence, wlcomplete to wlapp).
 constexpr int finishMs = 1760;
@@ -118,6 +125,12 @@ RailWindow::RailWindow(Rail *rail, Client *client, const QString &appId)
     m_sizeSettle.setSingleShot(true);
     m_sizeSettle.setInterval(sizeSettleMs);
     connect(&m_sizeSettle, &QTimer::timeout, this, &RailWindow::sizeSettled);
+    m_crossingReady.setSingleShot(true);
+    m_crossingReady.setTimerType(Qt::PreciseTimer);
+    connect(&m_crossingReady, &QTimer::timeout, this, [this] {
+        m_crossing.fade.start();
+        requestUpdate();
+    });
     m_frameSettle.setSingleShot(true);
     m_frameSettle.setInterval(frameSettleMs);
     connect(&m_frameSettle, &QTimer::timeout, this, &RailWindow::frameSettled);
@@ -225,10 +238,30 @@ void RailWindow::moveToMonitor(int to, const QSize &logical)
     m_follow.since.start();
     qInfo("lsw-client: window %08x goes to Windows' monitor %s (scale %.2f) at %d,%d %dx%d", m_id, qPrintable(target.name), target.scale,
           rect.x(), rect.y(), rect.width(), rect.height());
+    beginCrossing(wanted);
     m_client->moveWindow(m_id, rect);
     // Windows may be slow to move a busy app; the first frame from it
     // shortens this.
     m_followSettle.start(1500);
+}
+
+void RailWindow::beginCrossing(const QSize &expected)
+{
+    if (m_loading || !m_hasContent || !m_hasSurface || (m_surfaceSize - expected).isNull()) {
+        return;
+    }
+    if (m_crossing.before.isNull() || m_crossing.fade.isValid()) {
+        m_crossing = Crossing();
+        m_client->withSurface(m_surfaceId, [this](const uchar *data, int stride, QSize size) {
+            m_crossing.before = QImage(data, size.width(), size.height(), stride, !m_layered && !m_alpha ? QImage::Format_RGB32 : QImage::Format_ARGB32_Premultiplied).copy();
+        });
+    }
+    m_crossing.expected = expected;
+    m_crossing.arrived.invalidate();
+    m_crossing.shown = false;
+    m_crossingReady.start(crossingMs);
+    m_damage = QRect(QPoint(0, 0), m_surfaceSize);
+    requestUpdate();
 }
 
 bool RailWindow::followFrame()
@@ -462,6 +495,8 @@ void RailWindow::unadopt()
     m_surfaceSize = QSize();
     m_frame = QRect();
     m_damage = QRegion();
+    m_crossing = Crossing();
+    m_crossingReady.stop();
     m_handoffTimer.stop();
     m_handoffSize = QSize();
     m_handoffResizing = false;
@@ -699,15 +734,6 @@ void RailWindow::applyMinMax()
 void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const QSize &size)
 {
     if (!m_hasSurface || surfaceId != m_surfaceId || size != m_surfaceSize) {
-        if (m_hasContent && m_follow.monitor >= 0) {
-            // The first picture at the new scale comes in pieces: the last
-            // whole one stays up until then.
-            m_follow.unfinished = true;
-            QTimer::singleShot(followPictureMs, this, [this] {
-                m_follow.unfinished = false;
-                requestUpdate();
-            });
-        }
         m_surfaceId = surfaceId;
         m_surfaceSize = size;
         m_hasSurface = true;
@@ -715,6 +741,14 @@ void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const 
         m_damage = QRect(QPoint(0, 0), size);
     } else {
         m_damage += damage;
+    }
+    if (!m_crossing.before.isNull() && !m_crossing.fade.isValid() && (m_crossing.arrived.isValid() || size != m_crossing.before.size())) {
+        if (!m_crossing.arrived.isValid()) {
+            m_crossing.arrived.start();
+        }
+        const QSize off = size - m_crossing.expected;
+        const int quiet = std::abs(off.width()) <= 8 && std::abs(off.height()) <= 8 ? crossingQuietMs : crossingOddQuietMs;
+        m_crossingReady.start(int(std::clamp<qint64>(crossingPiecesMs - m_crossing.arrived.elapsed(), 0, quiet)));
     }
     handoffContent(size);
     scheduleRender();
@@ -786,6 +820,7 @@ bool RailWindow::event(QEvent *event)
     case QEvent::DevicePixelRatioChange:
         // On its way to a screen at another scale, perhaps in the middle of
         // a drag: Windows draws it at that one from now on, as apps here do.
+        m_crossing.shown = false;
         m_damage = QRect(QPoint(0, 0), m_hasSurface ? m_surfaceSize : m_frame.size());
         if (m_moveSize && m_moveSizeType == RAIL_WMSZ_MOVE && monitorHere() != monitors::at(m_rail->layout(), m_frame)) {
             // Out of Windows' own move loop first; endLocalMoveSize() goes on.
@@ -883,6 +918,7 @@ void RailWindow::exposeEvent(QExposeEvent *)
 void RailWindow::resizeEvent(QResizeEvent *event)
 {
     m_store->resize(event->size());
+    m_crossing.shown = false;
     m_loadingPainted = false;
     if (event->size() == m_targetSize) {
         m_targetSize = QSize();
@@ -892,6 +928,12 @@ void RailWindow::resizeEvent(QResizeEvent *event)
     }
     if (m_moveSize && m_moveSizeType != RAIL_WMSZ_MOVE) {
         m_sizeSettle.start();
+    }
+    const QSize has = logicalSize(m_frame.size());
+    if (m_id && !m_popup && !m_moveSize && !m_fullScreen && m_follow.monitor < 0 && m_frame.isValid()
+        && (std::abs(has.width() - event->size().width()) > 2 || std::abs(has.height() - event->size().height()) > 2)) {
+        // Maximised, restored or snapped: Windows needs a moment to draw it.
+        beginCrossing(QSize(int(std::lround(event->size().width() * scale())), int(std::lround(event->size().height() * scale()))));
     }
     // The compositor gives a size just before it says whether the window is
     // maximised with it: looked at once both are here.
@@ -990,11 +1032,17 @@ void RailWindow::renderLoading()
 
 void RailWindow::renderRemote()
 {
-    if (m_damage.isEmpty()) {
+    if (m_damage.isEmpty() && !m_crossing.fade.isValid()) {
         return;
     }
-    if (m_follow.monitor >= 0 && m_follow.unfinished) {
-        return;
+    const bool crossing = !m_crossing.before.isNull();
+    const bool waiting = crossing && !m_crossing.fade.isValid();
+    const double before = !crossing ? 0 : !waiting ? std::max(0.0, 1 - m_crossing.fade.elapsed() / double(crossingFadeMs)) : 1;
+    if (crossing) {
+        if (waiting && m_crossing.shown) {
+            return;  // Nothing new to see yet; m_damage waits.
+        }
+        m_damage = QRect(QPoint(0, 0), m_hasSurface ? m_surfaceSize : m_frame.size());
     }
     const qreal dpr = devicePixelRatio();
     const QSize logical = size();
@@ -1003,7 +1051,7 @@ void RailWindow::renderRemote()
     const QSize drawn = m_hasSurface ? m_surfaceSize : m_frame.size();
     const bool fill = m_follow.monitor >= 0 && (std::abs(drawn.width() / scale() - logical.width()) > 2 || std::abs(drawn.height() / scale() - logical.height()) > 2);
     QRegion logicalDamage;
-    if (fill) {
+    if (fill || crossing) {
         logicalDamage = QRect(QPoint(0, 0), logical);
     } else {
         for (const QRect &r : m_damage) {
@@ -1079,13 +1127,34 @@ void RailWindow::renderRemote()
             copy(origin, stride, area.size());
         });
     }
+    if (before > 0) {
+        // Made this screen's size once, not for every step of the fade.
+        const QSize pixels = (QSizeF(logical) * dpr).toSize();
+        if (m_crossing.before.size() != pixels && !waiting) {
+            m_crossing.before = m_crossing.before.scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        }
+        QPainter p(m_store->paintDevice());
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.setCompositionMode(waiting ? QPainter::CompositionMode_Source : QPainter::CompositionMode_SourceOver);
+        p.setOpacity(before);
+        p.drawImage(QRectF(QPointF(0, 0), logical), m_crossing.before);
+    }
     m_store->endPaint();
-    if (ok) {
+    if (crossing) {
+        m_crossing.shown = true;
+        if (before == 0) {
+            m_crossing = Crossing();
+        }
+    }
+    if (ok || waiting) {
         m_store->flush(logicalDamage);
         if (!m_hasContent) {
             m_hasContent = true;
             m_rail->windowDrawn(this);
         }
+    }
+    if (before > 0 && !waiting) {
+        scheduleRender();  // The fade's next step.
     }
 }
 

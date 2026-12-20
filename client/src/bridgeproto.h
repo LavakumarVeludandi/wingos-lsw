@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 37;
+inline constexpr int helperVersion = 38;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -116,6 +116,10 @@ enum Type : quint8 {
     LaneOpen = 29,
     // Helper to client: that didn't work, for the u32 number.
     LaneFailed = 30,
+    // Client to helper: a u32 number, for each picture of the pointer Windows
+    // sends. Back: the number and a byte, which of Windows' standard pointers
+    // is up (its place in pointer.cpp's list), 0 for an app's own.
+    Pointer = 31,
 };
 
 // A readable name from Windows' notification app id: "Outlook" from
