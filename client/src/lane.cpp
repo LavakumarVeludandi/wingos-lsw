@@ -304,6 +304,7 @@ void Lane::closeAll()
         close(fd);
     }
     m_state->waiting.clear();
+    m_state->services.clear();
     for (const int fd : m_state->open) {
         shutdown(fd, SHUT_RDWR);  // Its threads close it.
     }

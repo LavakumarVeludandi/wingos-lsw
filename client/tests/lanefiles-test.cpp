@@ -163,16 +163,35 @@ private Q_SLOTS:
             socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
             std::thread there([&] { lent.serve(pair[1]); });
             qint64 size = 0;
+            ask(pair[0], LentFiles::listNumber, 0, size);
+            QVERIFY(size > 0);
             if (reading) {
-                ask(pair[0], LentFiles::listNumber, 0, size);
+                ask(pair[0], 0, 0, size);
             }
             lent.replaced();
-            const QByteArray got = ask(pair[0], reading ? 0 : LentFiles::listNumber, 0, size);
+            const QByteArray got = ask(pair[0], 0, 0, size);
             QCOMPARE(size, reading ? 5 : -1);
+            // The list is nobody's any more, old or new.
+            qint64 none = 0;
+            ask(pair[0], LentFiles::listNumber, 0, none);
+            QCOMPARE(none, -1);
+            ask(pair[0], LentFiles::listNumber, 1, none);
+            QCOMPARE(none, -1);
             QCOMPARE(got, reading ? QByteArray("first") : QByteArray());
             close(pair[0]);
             there.join();
         }
+    }
+
+    void aLinkPutInItsPlaceIsNotFollowed()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("tree/a"), "open");
+        write(dir.filePath("secret/key"), "private");
+        LentFiles lent({{"tree", dir.filePath("tree")}});
+        QCOMPARE(lent.list().count('\n'), 2);
+        QVERIFY(QDir(dir.path()).rename("tree", "old") && QFile::link(dir.filePath("secret"), dir.filePath("tree")));
+        QVERIFY(lent.list(true).isEmpty());
     }
 
     void aDragOutArrivesWhole()

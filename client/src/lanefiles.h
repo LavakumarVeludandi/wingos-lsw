@@ -25,12 +25,12 @@ public:
 
     // Each one's name in Windows, and where it is.
     using Files = QList<std::pair<QString, QString>>;
-    explicit LentFiles(const Files &files) : m_files(files) {}
+    explicit LentFiles(const Files &files);
     void serve(int fd);
     // Empty when there are more than `most`.
     QByteArray list(bool anew = false);
-    // Something else was copied since: only a copy Windows is in the middle
-    // of may still be finished, and not for ever.
+    // Something else was copied since, or they were never offered: only a copy
+    // Windows is reading may still be finished, from the list it has, and not for ever.
     void replaced();
     // A name Windows takes: its forbidden characters become _.
     static QString windowsName(QString name);
@@ -39,7 +39,7 @@ private:
     QString path(quint32 number);
     bool open() const;
 
-    const Files m_files;
+    Files m_files;  // Where each really was when it was lent: not what a link leads to later.
     std::atomic<qint64> m_replaced = 0, m_lastRead = 0;
     std::mutex m_lock;
     QByteArray m_list;

@@ -83,6 +83,13 @@ bool LentFiles::open() const
     return m_replaced == 0 || (now - m_lastRead < 10000 && now - m_replaced < 15 * 60 * 1000);
 }
 
+LentFiles::LentFiles(const Files &files) : m_files(files)
+{
+    for (auto &[name, path] : m_files) {
+        path = QFileInfo(path).canonicalFilePath();
+    }
+}
+
 QByteArray LentFiles::list(bool anew)
 {
     std::lock_guard guard(m_lock);
@@ -110,7 +117,7 @@ QByteArray LentFiles::list(bool anew)
         for (int n = 2; taken.contains(name, Qt::CaseInsensitive); ++n) {
             name = QStringLiteral("%1 %2").arg(n).arg(plain);
         }
-        if (plain.isEmpty() || root.isEmpty()) {
+        if (plain.isEmpty() || root.isEmpty() || root != file) {
             continue;
         }
         taken.append(name);
@@ -158,13 +165,12 @@ void LentFiles::serve(int fd)
     while (readAll(fd, ask, sizeof(ask))) {
         const quint32 number = qFromLittleEndian<quint32>(ask);
         const qint64 from = qFromLittleEndian<qint64>(ask + 4);
-        if (!open()) {
+        if (!open() || (number == listNumber && m_replaced != 0)) {
             if (!sendSize(fd, -1)) {
                 break;
             }
             continue;
         }
-        m_lastRead = QDateTime::currentMSecsSinceEpoch();
         if (number == listNumber) {
             const QByteArray all = list(from == 1);
             if (!sendSize(fd, all.isEmpty() ? -1 : all.size()) || !sendAll(fd, all.constData(), size_t(all.size()))) {
@@ -189,6 +195,7 @@ void LentFiles::serve(int fd)
             }
             continue;
         }
+        m_lastRead = QDateTime::currentMSecsSinceEpoch();
         posix_fadvise(file, from, 0, POSIX_FADV_SEQUENTIAL);
         qint64 left = about.st_size - from;
         bool ok = sendSize(fd, left);

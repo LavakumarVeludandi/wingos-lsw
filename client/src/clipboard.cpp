@@ -784,9 +784,14 @@ void Clipboard::announce(bool afterDrop)
         if (const quint32 number = lend(lent, mime->hasText() ? mime->text() : QString())) {
             lentMark = bridgeproto::copiedMark(number);
             formats.append({ownLentFormat, lentMark.data()});
+        } else {
+            lent->replaced();
+            lent.reset();
         }
     }
-    (void)offer(formats, lent);
+    if (!offer(formats, lent) && lent) {
+        lent->replaced();
+    }
 }
 
 void Clipboard::laneReady()
