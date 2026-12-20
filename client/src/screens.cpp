@@ -1,4 +1,5 @@
 #include "screens.h"
+#include "wayland.h"
 
 #include <QGuiApplication>
 #include <QScreen>
@@ -10,6 +11,8 @@ Screens::Screens(QObject *parent)
     m_settle.setSingleShot(true);
     m_settle.setInterval(500);
     connect(&m_settle, &QTimer::timeout, this, &Screens::changed);
+    // A screen can change its scale and keep its size on this desktop.
+    WaylandExtras::instance().screensChanged = [this] { m_settle.start(); };
     for (QScreen *s : QGuiApplication::screens()) {
         watch(s);
     }
@@ -40,6 +43,12 @@ QList<Monitor> Screens::layout(double fallback) const
         m.logical = s->geometry();
         m.millimetres = s->physicalSize().toSize();
         m.scale = fallback > 0 ? fallback : 1.0;
+        const QSize pixels = WaylandExtras::instance().screenPixels(m.name);
+        // 1 here and 2 for its windows: a desktop laid out in pixels, whose sizes say nothing of the scale.
+        if (const double scale = monitors::exactScale(pixels, m.logical.size()); scale > 0 && !(scale == 1 && s->devicePixelRatio() > 1)) {
+            m.scale = scale;
+            m.pixels = pixels;
+        }
         out.append(m);
     }
     return monitors::arrange(out);

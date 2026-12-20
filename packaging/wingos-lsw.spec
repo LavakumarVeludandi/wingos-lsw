@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        33%{?dist}
+Release:        34%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -79,6 +79,10 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-34
+- Windows apps and the whole desktop are drawn at each screen's own scale, and change over as they are moved between screens
+- A window keeps its size when it is maximised and restored; it used to shrink a little each time
+
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-33
 - Files dropped on Windows apps land where they were let go on scaled screens and on a second screen
 - Files can be dropped on the whole Windows desktop too, and a notice says so when a drop didn't work

@@ -16,9 +16,8 @@ class Screens : public QObject
 public:
     explicit Screens(QObject *parent = nullptr);
 
-    // Windows' desktop for the screens now, the primary first. Every screen
-    // is at `fallback`, the one scale Windows draws everything at: standard
-    // Wayland gives no exact per-screen scale ahead of a window being shown.
+    // Windows' desktop for the screens now, the primary first, each at its
+    // own scale; at `fallback` where the compositor doesn't say enough.
     QList<Monitor> layout(double fallback) const;
 
 Q_SIGNALS:

@@ -42,6 +42,7 @@ constexpr int sizeSettleMs = 200;
 // How long Windows has to leave a window's size alone before the window
 // here is made to match it.
 constexpr int frameSettleMs = 800;
+constexpr int followPictureMs = 120;
 // How long the loading window takes to fade into the app (board 9.11's
 // closing sequence, wlcomplete to wlapp).
 constexpr int finishMs = 1760;
@@ -135,6 +136,28 @@ double RailWindow::scale() const
     return m_rail->scaleForScreen(screen());
 }
 
+int RailWindow::monitorHere() const
+{
+    const QList<Monitor> &layout = m_rail->layout();
+    const int on = m_rail->monitorFor(screen());
+    const double given = devicePixelRatio();
+    // A screen that has just changed itself is not in the layout yet, and
+    // its new scale may be another screen's.
+    if (on < 0 || std::abs(layout[on].scale - given) < 0.01 || layout[on].logical != screen()->geometry()) {
+        return on;
+    }
+    int found = -1;
+    for (int i = 0; i < layout.size(); ++i) {
+        if (std::abs(layout[i].scale - given) < 0.01) {
+            if (found >= 0) {
+                return on;  // Either of two: known once the window has left this one.
+            }
+            found = i;
+        }
+    }
+    return found >= 0 ? found : on;
+}
+
 void RailWindow::followScreen()
 {
     const QList<Monitor> &layout = m_rail->layout();
@@ -145,7 +168,12 @@ void RailWindow::followScreen()
     if (!m_rail->layoutCurrent()) {
         return;
     }
-    const int to = m_rail->monitorFor(screen());
+    if (m_moveSize && m_moveSizeType != RAIL_WMSZ_MOVE) {
+        // Being resized across the edge of its screen: after that.
+        m_screenSettle.start();
+        return;
+    }
+    const int to = monitorHere();
     const int from = monitors::at(layout, m_frame);
     if (to < 0 || to == from || m_follow.monitor == to) {
         return;
@@ -208,7 +236,8 @@ bool RailWindow::followFrame()
     if (m_follow.monitor < 0) {
         return false;
     }
-    m_followSettle.start(400);
+    // A maximised one has its size from here, not from the app.
+    m_followSettle.start((windowStates() & Qt::WindowMaximized) ? 150 : 400);
     return true;
 }
 
@@ -234,6 +263,9 @@ void RailWindow::followSettled()
         return;
     }
     m_follow.monitor = -1;
+    // Drawn to fill the window until now.
+    m_damage = QRect(QPoint(0, 0), m_hasSurface ? m_surfaceSize : m_frame.size());
+    requestUpdate();
     if (!there) {
         qInfo("lsw-client: window %08x stayed on its monitor in Windows", m_id);
     }
@@ -331,7 +363,7 @@ void RailWindow::beginHandoff()
     m_handoffSize = m_frame.size();
     m_handoffResizing = false;
     const QList<Monitor> &layout = m_rail->layout();
-    const int to = layout.size() > 1 ? m_rail->monitorFor(screen()) : -1;
+    const int to = layout.size() > 1 ? monitorHere() : -1;
     const int from = monitors::at(layout, m_frame);
     if (to >= 0 && from >= 0 && to != from && m_frame.isValid() && !(m_style & WS_MAXIMIZE)) {
         // The app opened on another of Windows' monitors than the screen its
@@ -517,6 +549,9 @@ void RailWindow::setFrame(const QRect &frame)
         // has rescaled for it.
         return;
     }
+    if (m_restoreSize.isValid() && !(windowStates() & Qt::WindowMaximized)) {
+        return;  // setShowState() sets this one right.
+    }
     if (m_moveSize || m_sizeSettle.isActive()) {
         // An answer to a size already left behind; sizeSettled() catches up.
         return;
@@ -528,7 +563,26 @@ void RailWindow::setFrame(const QRect &frame)
 
 void RailWindow::setShowState(quint32 state)
 {
+    const bool restored = m_showState == stateMaximized && state != stateMaximized;
     m_showState = state;
+    if (!restored || !m_restoreSize.isValid()) {
+        return;
+    }
+    // Restored in Windows to the size and monitor it had there before.
+    const QSize wanted = m_restoreSize;
+    m_restoreSize = QSize();
+    if (wanted != size() || (windowStates() & (Qt::WindowMaximized | Qt::WindowMinimized)) || m_follow.monitor >= 0 || m_moveSize) {
+        return;
+    }
+    if (const int to = monitorHere(); to >= 0 && to != monitors::at(m_rail->layout(), m_frame)) {
+        moveToMonitor(to, wanted);
+        return;
+    }
+    const QSize got = logicalSize(m_frame.size());
+    if (std::abs(got.width() - wanted.width()) > 2 || std::abs(got.height() - wanted.height()) > 2) {
+        m_sizeSettle.start();
+        m_client->moveWindow(m_id, QRect(m_frame.topLeft(), QSize(int(std::lround(wanted.width() * scale())), int(std::lround(wanted.height() * scale())))));
+    }
 }
 
 void RailWindow::setRemoteTitle(const QString &title)
@@ -645,6 +699,15 @@ void RailWindow::applyMinMax()
 void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const QSize &size)
 {
     if (!m_hasSurface || surfaceId != m_surfaceId || size != m_surfaceSize) {
+        if (m_hasContent && m_follow.monitor >= 0) {
+            // The first picture at the new scale comes in pieces: the last
+            // whole one stays up until then.
+            m_follow.unfinished = true;
+            QTimer::singleShot(followPictureMs, this, [this] {
+                m_follow.unfinished = false;
+                requestUpdate();
+            });
+        }
         m_surfaceId = surfaceId;
         m_surfaceSize = size;
         m_hasSurface = true;
@@ -720,6 +783,18 @@ bool RailWindow::event(QEvent *event)
             rdpinput::pinch(m_client, gesture->gestureType(), gesture->value(), toRemote(gesture->position()), m_pinch);
         }
         return true;
+    case QEvent::DevicePixelRatioChange:
+        // On its way to a screen at another scale, perhaps in the middle of
+        // a drag: Windows draws it at that one from now on, as apps here do.
+        m_damage = QRect(QPoint(0, 0), m_hasSurface ? m_surfaceSize : m_frame.size());
+        if (m_moveSize && m_moveSizeType == RAIL_WMSZ_MOVE && monitorHere() != monitors::at(m_rail->layout(), m_frame)) {
+            // Out of Windows' own move loop first; endLocalMoveSize() goes on.
+            finishMoveSize();
+            m_screenSettle.start();
+        } else {
+            followScreen();
+        }
+        break;
     case QEvent::Hide:
         // A window shown again is a new toplevel to the compositor.
         m_iconSent = false;
@@ -818,18 +893,30 @@ void RailWindow::resizeEvent(QResizeEvent *event)
     if (m_moveSize && m_moveSizeType != RAIL_WMSZ_MOVE) {
         m_sizeSettle.start();
     }
-    if (!m_loading && m_id && !m_popup && !m_moveSize && !m_fullScreen) {
-        // The compositor sized the window itself (snapped to half the
-        // screen, maximised): Windows follows, unless the window is on its
-        // way to another monitor, which sets its size there.
-        const QSize remote(int(std::lround(event->size().width() * scale())), int(std::lround(event->size().height() * scale())));
-        const bool maximized = windowStates() & Qt::WindowMaximized;
-        if (maximized) {
-            sendWorkArea(event->size());
-        } else if (logicalSize(m_frame.size()) != event->size() && m_frame.isValid() && m_follow.monitor < 0) {
-            m_sizeSettle.start();
-            m_client->moveWindow(m_id, QRect(m_frame.topLeft(), remote));
+    // The compositor gives a size just before it says whether the window is
+    // maximised with it: looked at once both are here.
+    QMetaObject::invokeMethod(this, &RailWindow::sizedHere, Qt::QueuedConnection);
+}
+
+void RailWindow::sizedHere()
+{
+    if (m_loading || !m_id || m_popup || m_moveSize || m_fullScreen) {
+        return;
+    }
+    // The compositor sized the window itself (snapped to half the screen,
+    // maximised): Windows follows, unless the window is on its way to
+    // another monitor, which sets its size there.
+    if (windowStates() & Qt::WindowMaximized) {
+        sendWorkArea(size());
+    } else if (logicalSize(m_frame.size()) != size() && m_frame.isValid() && m_follow.monitor < 0) {
+        if (m_showState == stateMaximized) {
+            // On its way back from maximised: setShowState() goes on.
+            m_restoreSize = size();
+            m_frameSettle.start();
+            return;
         }
+        m_sizeSettle.start();
+        m_client->moveWindow(m_id, QRect(m_frame.topLeft(), QSize(int(std::lround(width() * scale())), int(std::lround(height() * scale())))));
     }
 }
 
@@ -906,11 +993,22 @@ void RailWindow::renderRemote()
     if (m_damage.isEmpty()) {
         return;
     }
+    if (m_follow.monitor >= 0 && m_follow.unfinished) {
+        return;
+    }
     const qreal dpr = devicePixelRatio();
     const QSize logical = size();
+    // On its way to a screen at another scale, the last picture is still the
+    // size for the one before: it fills the window until Windows has drawn it anew.
+    const QSize drawn = m_hasSurface ? m_surfaceSize : m_frame.size();
+    const bool fill = m_follow.monitor >= 0 && (std::abs(drawn.width() / scale() - logical.width()) > 2 || std::abs(drawn.height() / scale() - logical.height()) > 2);
     QRegion logicalDamage;
-    for (const QRect &r : m_damage) {
-        logicalDamage += logicalRect(r, dpr).intersected(QRect(QPoint(0, 0), logical));
+    if (fill) {
+        logicalDamage = QRect(QPoint(0, 0), logical);
+    } else {
+        for (const QRect &r : m_damage) {
+            logicalDamage += logicalRect(r, scale()).intersected(QRect(QPoint(0, 0), logical));
+        }
     }
     m_damage = QRegion();
     if (logicalDamage.isEmpty()) {
@@ -918,7 +1016,7 @@ void RailWindow::renderRemote()
     }
     m_store->beginPaint(logicalDamage);
     auto *image = dynamic_cast<QImage *>(m_store->paintDevice());
-    const bool exact = image && std::abs(dpr - scale()) < 0.01;
+    const bool exact = image && !fill && std::abs(dpr - scale()) < 0.01;
     bool opaque = !m_layered && !m_alpha;
     auto copy = [&](const uchar *data, int stride, QSize size) {
         if (exact) {
@@ -945,7 +1043,7 @@ void RailWindow::renderRemote()
             p.setRenderHint(QPainter::SmoothPixmapTransform);
             p.setClipRegion(logicalDamage);
             p.setCompositionMode(QPainter::CompositionMode_Source);
-            p.drawImage(QRectF(0, 0, size.width() / scale(), size.height() / scale()), source);
+            p.drawImage(fill ? QRectF(QPointF(0, 0), logical) : QRectF(0, 0, size.width() / scale(), size.height() / scale()), source);
         }
     };
     bool ok = false;
@@ -1156,6 +1254,7 @@ void RailWindow::endLocalMoveSize()
     // Windows ended its loop before the drag here was seen to end: it still
     // needs the size the window was given.
     finishMoveSize(false);
+    followScreen();
     if (m_maximiseAfterMove) {
         m_maximiseAfterMove = false;
         m_maximiseTimer.stop();
@@ -1203,14 +1302,14 @@ void RailWindow::maximiseTimeout()
 
 void RailWindow::sendWorkArea(const QSize &logical)
 {
-    const int monitor = m_rail->monitorFor(screen());
+    const int monitor = monitorHere();
     // The compositor's work area for the screen, when known (none on GNOME), the same one every monitor is
     // given from the start; it also knows a taskbar at the top or left.
     if (const QRect known = m_rail->workAreaFor(monitor); known.isValid()) {
         m_client->setWorkArea(known);
         return;
     }
-    const double s = m_rail->scaleForScreen(screen());
+    const double s = monitor >= 0 ? m_rail->layout()[monitor].scale : m_rail->scale();
     const QPoint corner = monitor >= 0 ? m_rail->layout()[monitor].rect.topLeft() : QPoint(0, 0);
     m_client->setWorkArea(QRect(corner, QSize(int(std::lround(logical.width() * s)), int(std::lround(logical.height() * s)))));
 }
@@ -1266,6 +1365,7 @@ void RailWindow::sizeSettled()
 
 void RailWindow::frameSettled()
 {
+    m_restoreSize = QSize();
     if (!m_id || m_popup || m_fullScreen || !m_frame.isValid() || m_follow.monitor >= 0
         || (windowStates() & (Qt::WindowMaximized | Qt::WindowFullScreen | Qt::WindowMinimized))) {
         return;

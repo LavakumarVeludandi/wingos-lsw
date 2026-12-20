@@ -98,6 +98,9 @@ public:
     // Windows' pixels per logical unit for this window: the scale of the
     // monitor it is on in Windows.
     double scale() const;
+    // The monitor of the screen this window is on here. Between two screens
+    // it is the one whose scale the desktop has given the window already.
+    int monitorHere() const;
     // Moves the window in Windows to the monitor of the screen it is on
     // here, where Windows draws it at that screen's scale. Windows cannot
     // see where the compositor puts a window, so this is how it learns.
@@ -250,10 +253,15 @@ private:
         QSize logical;
         bool corrected = false;
         QElapsedTimer since;
+        // The app's picture at the new scale has only begun.
+        bool unfinished = false;
     };
     Follow m_follow;
+    // The size this window went back to from maximised, until Windows has it too.
+    QSize m_restoreSize;
     // Quiet for a moment after the last frame: the app has rescaled.
     QTimer m_followSettle;
     QTimer m_screenSettle;
     void followSettled();
+    void sizedHere();
 };

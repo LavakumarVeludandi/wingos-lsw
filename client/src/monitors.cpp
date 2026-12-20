@@ -239,6 +239,18 @@ bool same(const QList<Monitor> &a, const QList<Monitor> &b)
     return true;
 }
 
+double exactScale(const QSize &pixels, const QSize &logical)
+{
+    if (pixels.isEmpty() || logical.isEmpty()) {
+        return 0;
+    }
+    // By the longer side, which rounding changes least.
+    const double ratio = logical.width() >= logical.height() ? double(pixels.width()) / logical.width() : double(pixels.height()) / logical.height();
+    const double scale = std::round(ratio * 120) / 120;
+    const bool fits = std::abs(pixels.width() - logical.width() * scale) <= scale + 1 && std::abs(pixels.height() - logical.height() * scale) <= scale + 1;
+    return fits && scale >= 0.5 && scale <= 5 ? scale : 0;
+}
+
 quint32 desktopScale(double scale)
 {
     return quint32(qBound(100.0, scale * 100.0 + 0.5, 500.0));

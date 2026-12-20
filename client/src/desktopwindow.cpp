@@ -175,6 +175,11 @@ bool DesktopWindow::event(QEvent *event)
         render();
         return true;
     }
+    if (event->type() == QEvent::DevicePixelRatioChange) {
+        // On a screen at another scale now, often at the same size.
+        m_resize.start();
+        requestUpdate();
+    }
     if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) {
         auto *drop = static_cast<QDropEvent *>(event);
         QStringList files;

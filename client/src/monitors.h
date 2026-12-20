@@ -51,6 +51,11 @@ QRect bounds(const QList<Monitor> &layout);
 // Whether Windows would see any difference between the two.
 bool same(const QList<Monitor> &a, const QList<Monitor> &b);
 
+// A screen's exact scale from its size in pixels and on this desktop; 0 when
+// the two don't go together. Wayland's scales are whole 120ths, and the size
+// on the desktop is rounded.
+double exactScale(const QSize &pixels, const QSize &logical);
+
 // The scale as RDP carries it: any whole percentage from 100 to 500, and the
 // nearest of the three device scales.
 quint32 desktopScale(double scale);

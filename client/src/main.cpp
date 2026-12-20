@@ -898,8 +898,8 @@ int main(int argc, char **argv)
         if (scale <= 0) {
             scale = screen ? screen->devicePixelRatio() : 1.0;
         }
-        // A monitor in Windows for every screen, each at its own scale when
-        // KWin says exactly what that is; Windows' primary is this desktop's.
+        // A monitor in Windows for every screen, each at its own scale;
+        // Windows' primary is this desktop's.
         QList<Monitor> layout = screens.layout(scale);
         if (layout.isEmpty()) {
             const QSize logical = screen ? screen->geometry().size() : QSize(1920, 1080);

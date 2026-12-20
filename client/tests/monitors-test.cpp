@@ -32,6 +32,25 @@ class MonitorsTest : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void exactScales()
+    {
+        QCOMPARE(monitors::exactScale({1920, 1200}, {1920, 1200}), 1.0);
+        QCOMPARE(monitors::exactScale({3840, 2160}, {2560, 1440}), 1.5);
+        QCOMPARE(monitors::exactScale({3840, 2160}, {1707, 960}), 2.25);
+        QCOMPARE(monitors::exactScale({1920, 1080}, {1536, 864}), 1.25);
+        QCOMPARE(monitors::exactScale({2160, 3840}, {1440, 2560}), 1.5);  // On its side.
+        QCOMPARE(monitors::exactScale({3840, 2160}, {3339, 1878}), 1.15);
+        QCOMPARE(monitors::exactScale({3840, 2160}, {1440, 2560}), 0.0);  // Not this screen's size.
+        QCOMPARE(monitors::exactScale({}, {1920, 1080}), 0.0);
+    }
+
+    void aLaptopAndALargerScreenAtAnotherScale()
+    {
+        const auto l = monitors::arrange({screen("eDP-1", QRect(0, 0, 1920, 1200), 1.0), screen("DP-8", QRect(1920, 0, 2560, 1440), 1.5)});
+        QCOMPARE(l[0].rect, QRect(0, 0, 1920, 1200));
+        QCOMPARE(l[1].rect, QRect(1920, 0, 3840, 2160));
+    }
+
     void oneScreen()
     {
         const auto l = monitors::arrange({screen("eDP-1", QRect(0, 0, 1707, 960), 2.25, QSize(3840, 2160))});
