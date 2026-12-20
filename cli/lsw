@@ -461,17 +461,18 @@ def gio_wait(start, seconds=60):
 
 def disk_links():
     """The folder that shows Windows' disks to every program, not only to GNOME's: a link to each, where gvfs
-    has it as a plain folder. Links, not mounts: deleting or searching the home folder stays out of Windows."""
-    return Path.home() / "Windows Disks"
+    has it as a plain folder. Not in the home folder: one Windows that is shown that would reach the disks of another."""
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or STATE) / "windows-disks"
 
 
 def unlink_disks(name):
     """Takes this machine's links away, whatever it was called then; never anything else put there."""
-    for folder in [f for f in disk_links().glob("*") if f.is_dir() and not f.is_symlink()]:
+    # Release 48 had them in the home folder.
+    for folder in [f for top in (disk_links(), Path.home() / "Windows Disks") for f in top.glob("*") if f.is_dir() and not f.is_symlink()]:
         for link in folder.iterdir():
             if link.is_symlink() and re.search(rf"/gvfs/smb-share:.*\bserver={re.escape(name)}\.localhost\b", os.readlink(link), re.IGNORECASE):
                 link.unlink()
-        for empty in (folder, disk_links()):
+        for empty in (folder, folder.parent):
             try:
                 empty.rmdir()
             except OSError:

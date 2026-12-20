@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        48%{?dist}
+Release:        49%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -80,6 +80,10 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-49
+- The folder with Windows' disks is in $XDG_RUNTIME_DIR/windows-disks, not in the home folder: a Windows that was shown the home folder could reach the disks of another one through it
+- First beta
+
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-48
 - Windows' disks for every file manager and program, in the folder Windows Disks while Windows is connected
 - lsw doctor says what this desktop and each machine lack, and what to do about it

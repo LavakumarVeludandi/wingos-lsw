@@ -11,7 +11,7 @@ RDP (RemoteApp) and shows each Windows app as a Wayland window.
 
 It is part of WingOS and also works on its own on any Wayland desktop.
 
-> **Early work.** Tested on Fedora 45 with GNOME, with KDE's KWin and Sway
+> **Beta.** Tested on Fedora 45 with GNOME, with KDE's KWin and Sway
 > tested in containers, against Windows 11 Pro. Expect rough edges.
 
 ## What works
@@ -28,8 +28,8 @@ It is part of WingOS and also works on its own on any Wayland desktop.
   machine, and pages for each one, as in Windows' Settings: what it is, what it
   uses, what it shares, and what needs attention
 - Windows installed by itself, in a container or a virtual machine
-- Windows' disks in Files and in the folder Windows Disks, and Store apps next
-  to the others
+- Windows' disks in Files, and for every other program in
+  `$XDG_RUNTIME_DIR/windows-disks`; Store apps next to the others
 - `lsw doctor`, which says what this desktop or a machine lacks and what to do
 
 What is missing, and what Parallels does that lsw doesn't yet:
@@ -46,8 +46,12 @@ What is missing, and what Parallels does that lsw doesn't yet:
 
 ## Installing
 
-**Fedora:** build the package in a throwaway container (needs Podman), then
-install it:
+**Fedora 45:** download the package from the
+[releases page](https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows/releases)
+and install it with `sudo dnf install ./wingos-lsw-*.rpm`. `lsw doctor` then
+says whether this desktop lacks anything.
+
+Or build the package in a throwaway container (needs Podman):
 
 ```sh
 packaging/build-rpm.sh

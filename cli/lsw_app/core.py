@@ -33,7 +33,7 @@ SWITCH_PAGES = {
     "sharing": [
         ("isolated", "Isolate From Linux", "Shares nothing but sound; for programs you don't trust"),
         ("same_folders", "Same Folders as Linux", "Windows' Documents, Pictures, Music and Videos become yours here; what is in them moves over"),
-        ("disks", "Windows' Disks in Files", "C: and the others in Files' sidebar, and in the folder Windows Disks, while Windows is connected"),
+        ("disks", "Windows' Disks in Files", "C: and the others while Windows is connected; other programs find them in $XDG_RUNTIME_DIR/windows-disks"),
         ("links_in_linux", "Open Links in Linux", "Every link clicked in Windows opens in your browser here; Edge itself stays closed"),
         ("linux_apps", "Linux Apps in Windows", "In its Start menu and its “Open with”"),
     ],

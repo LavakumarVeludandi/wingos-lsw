@@ -852,7 +852,8 @@ class Disks(unittest.TestCase):
     def test_links_for_every_file_manager(self):
         import tempfile
         from unittest import mock
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw.Path, "home", return_value=Path(d)):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw.Path, "home", return_value=Path(d) / "home"), \
+                mock.patch.dict(lsw.os.environ, {"XDG_RUNTIME_DIR": d}):
             there = Path(d) / "gvfs" / "smb-share:port=1,server=pc.localhost,share=c$"
             other = Path(d) / "gvfs" / "smb-share:port=2,server=pc2.localhost,share=c$"
             for p in (there, other):
@@ -861,12 +862,18 @@ class Disks(unittest.TestCase):
             lsw.link_disk("pc", {"label": "My/PC"}, "C", str(there))
             lsw.link_disk("pc", {"label": "My/PC"}, "D", None)  # Without gvfs-fuse.
             lsw.link_disk("pc2", {}, "C", str(other))
-            mine = Path(d) / "Windows Disks" / "My-PC"
+            mine = Path(d) / "windows-disks" / "My-PC"
+            # Never in the home folder: a Windows may be shown all of that. Release 48's go.
+            self.assertFalse((Path(d) / "home").exists())
+            before = Path(d) / "home" / "Windows Disks" / "My-PC" / "C"
+            before.parent.mkdir(parents=True)
+            before.symlink_to(there)
             self.assertEqual([x.name for x in mine.iterdir()], ["C"])
             self.assertEqual((mine / "C" / "file").read_text(), "x")
             (mine / "note").write_text("the user's")
             lsw.unlink_disks("pc")
             self.assertEqual([x.name for x in mine.iterdir()], ["note"])
+            self.assertEqual(list((Path(d) / "home").iterdir()), [])
             self.assertTrue((mine.parent / "pc2" / "C" / "file").exists())
             lsw.unlink_disks("pc2")
             self.assertFalse((mine.parent / "pc2").exists())
