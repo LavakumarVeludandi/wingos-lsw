@@ -14,6 +14,7 @@
 #include <QtEndian>
 
 #include <freerdp/channels/cliprdr.h>
+#include <freerdp/utils/cliprdr_utils.h>
 #include <winpr/clipboard.h>
 #include <winpr/shell.h>
 
@@ -214,6 +215,11 @@ void Clipboard::attach(CliprdrClientContext *context)
     }
     m_fileContents = context->ServerFileContentsRequest;
     context->ServerFileContentsRequest = serverFileContents;
+    // The channel's own, and a context can come here more than once.
+    if (context->ClientFileContentsRequest != clientFileContents) {
+        m_askContents = context->ClientFileContentsRequest;
+        context->ClientFileContentsRequest = clientFileContents;
+    }
     // Locking keeps an older list of files readable next to the current one.
     // It is not among the capabilities sent, so Windows has no use for it.
     context->ServerLockClipboardData = [](CliprdrClientContext *, const CLIPRDR_LOCK_CLIPBOARD_DATA *) -> UINT { return CHANNEL_RC_OK; };
@@ -239,6 +245,7 @@ void Clipboard::detach(CliprdrClientContext *context)
         m_ready = false;
         replaceOffer();
     }
+    endCopied();
     {
         std::lock_guard lock(m_filesLock);
         cliprdr_file_context_uninit(m_files, context);
@@ -305,6 +312,7 @@ UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FO
         return context->ClientFormatListResponse(context, &response);
     }
     // The files Windows offered before are gone, whatever this list holds.
+    self->endCopied();
     const bool filesWork = cliprdr_file_context_notify_new_server_format_list(self->m_files) == CHANNEL_RC_OK
         && cliprdr_file_context_has_local_support(self->m_files);
     quint32 files = 0;
@@ -397,6 +405,53 @@ UINT Clipboard::serverFileContents(CliprdrClientContext *context, const CLIPRDR_
     }
     self->m_lastRead = now;
     return self->m_fileContents(context, request);
+}
+
+// FreeRDP's folder wants part of a file copied in Windows.
+UINT Clipboard::clientFileContents(CliprdrClientContext *context, const CLIPRDR_FILE_CONTENTS_REQUEST *request)
+{
+    auto *self = ::self(context);
+    std::shared_ptr<CopiedFiles> copied;
+    CopiedFile file{};
+    {
+        std::lock_guard lock(self->m_copiedLock);
+        if (self->m_copied && request->dwFlags == FILECONTENTS_RANGE && request->listIndex < quint32(self->m_copiedList.size())) {
+            copied = self->m_copied;
+            file = self->m_copiedList.at(request->listIndex);
+        }
+    }
+    const auto answer = [self, context, request = *request](const QByteArray *data, bool ended) {
+        if (!data && !ended) {
+            (void)self->m_askContents(context, &request);  // As without a lane.
+            return;
+        }
+        CLIPRDR_FILE_CONTENTS_RESPONSE response = {};
+        response.common.msgType = CB_FILECONTENTS_RESPONSE;
+        response.common.msgFlags = data ? CB_RESPONSE_OK : CB_RESPONSE_FAIL;
+        response.common.dataLen = data ? UINT32(data->size()) + 4 : 4;
+        response.streamId = request.streamId;
+        response.cbRequested = data ? UINT32(data->size()) : 0;
+        response.requestedData = data ? reinterpret_cast<const BYTE *>(data->constData()) : nullptr;
+        (void)context->ServerFileContentsResponse(context, &response);
+    };
+    const qint64 from = qint64(quint64(request->nPositionHigh) << 32 | request->nPositionLow);
+    if (copied && !file.path.isEmpty() && copied->read(file.path, file.size, file.changed, from, request->cbRequested, answer)) {
+        return CHANNEL_RC_OK;
+    }
+    return self->m_askContents(context, request);
+}
+
+void Clipboard::endCopied()
+{
+    std::shared_ptr<CopiedFiles> copied;
+    {
+        std::lock_guard lock(m_copiedLock);
+        copied.swap(m_copied);
+        m_copiedList.clear();
+    }
+    if (copied) {
+        copied->end();
+    }
 }
 
 UINT Clipboard::serverDataResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_RESPONSE *response)
@@ -549,6 +604,28 @@ QList<QUrl> Clipboard::windowsFiles()
     if (debugging()) {
         qInfo("clipboard: %lld files from Windows", qint64(urls.size()));
     }
+    FILEDESCRIPTORW *files = nullptr;
+    UINT32 count = 0;
+    if (readCopied && cliprdr_parse_file_list(reinterpret_cast<const BYTE *>(m_fileList.constData()), UINT32(m_fileList.size()), &files, &count) == CHANNEL_RC_OK) {
+        QList<CopiedFile> list;
+        for (UINT32 i = 0; i < count; ++i) {
+            const FILEDESCRIPTORW &f = files[i];
+            const auto *name = reinterpret_cast<const char16_t *>(f.cFileName);
+            // Without both there is no telling whether it is the same file.
+            const bool known = (f.dwFlags & FD_FILESIZE) && (f.dwFlags & FD_WRITESTIME);
+            list.append({known ? QString::fromUtf16(name, qsizetype(std::find(name, name + std::size(f.cFileName), u'\0') - name)) : QString(),
+                         qint64(quint64(f.nFileSizeHigh) << 32 | f.nFileSizeLow),
+                         quint64(f.ftLastWriteTime.dwHighDateTime) << 32 | f.ftLastWriteTime.dwLowDateTime});
+        }
+        const auto copied = std::make_shared<CopiedFiles>();
+        {
+            std::lock_guard lock(m_copiedLock);
+            m_copied = copied;
+            m_copiedList = list;
+        }
+        readCopied(copied);
+    }
+    std::free(files);
     return urls;
 }
 

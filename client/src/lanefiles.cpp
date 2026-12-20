@@ -213,6 +213,97 @@ void LentFiles::serve(int fd)
     close(fd);
 }
 
+bool CopiedFiles::read(const QString &path, qint64 size, quint64 changed, qint64 from, quint32 count, Done done)
+{
+    const QByteArray name = path.toUtf8();
+    if (name.size() > 0xffff || count > most) {
+        return false;
+    }
+    QByteArray question(2 + name.size() + 28, Qt::Uninitialized);
+    char *at = question.data();
+    qToLittleEndian(quint16(name.size()), at);
+    std::copy(name.cbegin(), name.cend(), at + 2);
+    at += 2 + name.size();
+    qToLittleEndian(size, at);
+    qToLittleEndian(changed, at + 8);
+    qToLittleEndian(from, at + 16);
+    qToLittleEndian(count, at + 24);
+    std::lock_guard guard(m_lock);
+    if (m_fd < 0 || m_ended) {
+        return false;
+    }
+    m_asked.push_back({question, count, std::move(done)});
+    m_change.notify_all();
+    return true;
+}
+
+void CopiedFiles::run(int fd)
+{
+    std::unique_lock guard(m_lock);
+    if (m_ended) {
+        close(fd);
+        return;
+    }
+    m_fd = fd;
+    m_running = true;
+    std::deque<Asked> sent;
+    bool ok = true;
+    while (ok) {
+        m_change.wait(guard, [&] { return m_ended || !m_asked.empty() || !sent.empty(); });
+        if (m_ended) {
+            break;
+        }
+        // All there is at once: the next answers are on their way while one is read.
+        std::deque<Asked> now;
+        now.swap(m_asked);
+        guard.unlock();
+        while (!now.empty()) {
+            ok = ok && sendAll(fd, now.front().question.constData(), size_t(now.front().question.size()));
+            sent.push_back(std::move(now.front()));
+            now.pop_front();
+        }
+        qint64 got = 0;
+        ok = ok && readAll(fd, &got, sizeof(got));
+        got = qFromLittleEndian(got);
+        ok = ok && got <= qint64(sent.front().count);
+        QByteArray data(std::max<qint64>(ok ? got : 0, 0), Qt::Uninitialized);
+        if (ok && readAll(fd, data.data(), size_t(data.size()))) {
+            const Asked asked = std::move(sent.front());
+            sent.pop_front();
+            asked.done(got < 0 ? nullptr : &data, false);
+        } else {
+            ok = false;
+        }
+        guard.lock();
+    }
+    m_fd = -1;
+    const bool ended = m_ended;
+    sent.insert(sent.end(), std::make_move_iterator(m_asked.begin()), std::make_move_iterator(m_asked.end()));
+    m_asked.clear();
+    guard.unlock();
+    for (const Asked &asked : sent) {
+        asked.done(nullptr, ended);
+    }
+    close(fd);
+    guard.lock();
+    m_ended = m_finished = true;
+    m_change.notify_all();
+}
+
+void CopiedFiles::end()
+{
+    std::unique_lock guard(m_lock);
+    m_ended = true;
+    if (!m_running) {
+        return;  // Never connected, or not yet: run() sees it.
+    }
+    if (m_fd >= 0) {
+        shutdown(m_fd, SHUT_RDWR);
+    }
+    m_change.notify_all();
+    m_change.wait(guard, [this] { return m_finished; });
+}
+
 void receiveFiles(int fd, const QString &into)
 {
     quint32 number = 0;

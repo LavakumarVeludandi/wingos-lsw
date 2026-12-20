@@ -292,6 +292,16 @@ std::function<quint32(const std::shared_ptr<LentFiles> &, const QString &)> lend
     };
 }
 
+// The other way round: files copied in Windows (Clipboard::readCopied).
+std::function<void(const std::shared_ptr<CopiedFiles> &)> readCopied(std::optional<Lane> &lane, Bridge &bridge, const int &helper)
+{
+    return [&lane, &bridge, &helper](const std::shared_ptr<CopiedFiles> &copied) {
+        if (helper >= 43 && lane && lane->ready()) {
+            bridge.send(bridgeproto::ClipRead, bridgeproto::u32(lane->serve([copied](int fd) { copied->run(fd); })));
+        }
+    };
+}
+
 // Reads the arguments (password last) from standard input, keeps the
 // window's title out of them, and runs until the window closes or the
 // session ends.
@@ -339,6 +349,7 @@ int runDesktop(QGuiApplication &app, const Options &options)
         int helper = 0;
         if (Clipboard *clipboard = window.client()->clipboard()) {
             clipboard->lend = lendCopied(lane, window.client()->bridge(), helper);
+            clipboard->readCopied = readCopied(lane, window.client()->bridge(), helper);
         }
         QElapsedTimer open;
         open.start();
@@ -872,6 +883,7 @@ int main(int argc, char **argv)
             client.bridge().send(bridgeproto::ClipHtml, bridgeproto::withHash(hash, html));
         });
         client.clipboard()->lend = lendCopied(lane, client.bridge(), helperRunning);
+        client.clipboard()->readCopied = readCopied(lane, client.bridge(), helperRunning);
     }
 
     // Pause when idle: nothing on screen for a while ends the connection, so

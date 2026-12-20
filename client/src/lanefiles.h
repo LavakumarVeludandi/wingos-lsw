@@ -9,6 +9,9 @@
 #include <QStringList>
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <mutex>
 
 // Files dropped on Windows: it may read these and what is in them, nothing
@@ -44,6 +47,37 @@ private:
     std::mutex m_lock;
     QByteArray m_list;
     QList<QString> m_paths;
+};
+
+// Files copied in Windows, read while they are pasted here. Asked for: a u16-long
+// path as Windows lists it (UTF-8, with \), the i64 size and u64 time changed
+// (Windows' own) it has there, a u64 offset and a u32 size. Back: an i64 size and
+// that many bytes, or -1: not a file copied there, or not that one any more.
+class CopiedFiles
+{
+public:
+    // With what was read, or null: not over the lane, or (`ended`) not at all.
+    using Done = std::function<void(const QByteArray *data, bool ended)>;
+    static constexpr quint32 most = 8 * 1024 * 1024;
+
+    // On a thread of its own, until end() or the connection does.
+    void run(int fd);
+    // False when there is no connection to ask over.
+    bool read(const QString &path, qint64 size, quint64 changed, qint64 from, quint32 count, Done done);
+    // All that wasn't answered is told so before this returns.
+    void end();
+
+private:
+    struct Asked {
+        QByteArray question;
+        quint32 count;
+        Done done;
+    };
+    std::mutex m_lock;
+    std::condition_variable m_change;
+    std::deque<Asked> m_asked;
+    int m_fd = -1;
+    bool m_running = false, m_ended = false, m_finished = false;
 };
 
 // Files dragged out of Windows: a u32 drag number, then for each a byte (F, D

@@ -194,6 +194,48 @@ private Q_SLOTS:
         QVERIFY(lent.list(true).isEmpty());
     }
 
+    void copiedFilesAreAskedForInOrder()
+    {
+        CopiedFiles copied;
+        const auto never = [](const QByteArray *, bool) { QFAIL("answered without a connection"); };
+        QVERIFY(!copied.read("a", 5, 7, 0, 5, never));  // Nobody there yet.
+        int pair[2];
+        socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+        std::thread there([&] { copied.run(pair[1]); });
+        std::mutex lock;
+        QStringList got;
+        const auto note = [&](const QByteArray *data, bool ended) {
+            std::lock_guard guard(lock);
+            got.append(data ? QString::fromUtf8(*data) : ended ? "ended" : "not here");
+        };
+        const auto count = [&] { std::lock_guard guard(lock); return got.size(); };
+        // Not QTRY_VERIFY, which asks again once it was true.
+        while (!copied.read("d\\a", 5, 7, 2, 3, note)) {
+            QTest::qWait(1);
+        }
+        QVERIFY(copied.read("gone", 5, 7, 0, 3, note));
+        QVERIFY(!copied.read("a", 5, 7, 0, CopiedFiles::most + 1, note));
+        char asked[2 + 3 + 28 + 2 + 4 + 28];
+        QCOMPARE(recv(pair[0], asked, sizeof(asked), MSG_WAITALL), ssize_t(sizeof(asked)));
+        QCOMPARE(qFromLittleEndian<quint16>(asked), quint16(3));
+        QCOMPARE(QByteArray(asked + 2, 3), QByteArray("d\\a"));
+        QCOMPARE(qFromLittleEndian<qint64>(asked + 5), 5);
+        QCOMPARE(qFromLittleEndian<quint64>(asked + 13), 7u);
+        QCOMPARE(qFromLittleEndian<qint64>(asked + 21), 2);
+        QCOMPARE(qFromLittleEndian<quint32>(asked + 29), 3u);
+        const qint64 three = qToLittleEndian(qint64(3)), none = qToLittleEndian(qint64(-1));
+        QCOMPARE(send(pair[0], &three, 8, 0), 8);
+        QCOMPARE(send(pair[0], "llo", 3, 0), 3);
+        QCOMPARE(send(pair[0], &none, 8, 0), 8);
+        QTRY_COMPARE(count(), 2);
+        QVERIFY(copied.read("a", 5, 7, 0, 5, note));
+        copied.end();
+        there.join();
+        QCOMPARE(got, QStringList({"llo", "not here", "ended"}));
+        QVERIFY(!copied.read("a", 5, 7, 0, 5, never));
+        close(pair[0]);
+    }
+
     void aDragOutArrivesWhole()
     {
         QTemporaryDir dir;

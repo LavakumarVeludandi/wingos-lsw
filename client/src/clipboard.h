@@ -27,6 +27,7 @@
 // copied here through the clipboard channel, those and no others. With a
 // fast lane lsw-bridge puts its own copy of these in Windows' clipboard,
 // read over that (lend).
+class CopiedFiles;
 class LentFiles;
 class QMimeData;
 
@@ -82,6 +83,8 @@ public:
     // Offers files copied here over the fast lane too, and returns the number
     // (bridgeproto::ClipFiles), or 0 when it can't. Files only, or with their names as text.
     std::function<quint32(const std::shared_ptr<LentFiles> &, const QString &text)> lend;
+    // Has Windows connect for these over the fast lane.
+    std::function<void(const std::shared_ptr<CopiedFiles> &)> readCopied;
     // The fast lane is there now: files copied before it was are offered again.
     void laneReady();
 
@@ -92,6 +95,7 @@ private:
     static UINT serverFormatListResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_LIST_RESPONSE *response);
     static UINT serverDataRequest(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_REQUEST *request);
     static UINT serverFileContents(CliprdrClientContext *context, const CLIPRDR_FILE_CONTENTS_REQUEST *request);
+    static UINT clientFileContents(CliprdrClientContext *context, const CLIPRDR_FILE_CONTENTS_REQUEST *request);
     static UINT serverDataResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_RESPONSE *response);
 
     // On the GUI thread.
@@ -106,6 +110,7 @@ private:
     void respond(const QByteArray &data);
     QList<QUrl> windowsFiles();
     void dropWindowsFiles();
+    void endCopied();
 
     std::mutex m_lock;
     CliprdrClientContext *m_context = nullptr;
@@ -163,4 +168,15 @@ private:
     // What is offered over the fast lane, until something else is.
     std::mutex m_lentLock;
     std::shared_ptr<LentFiles> m_lent;
+    // The files copied in Windows, for FreeRDP's folder of them: its questions
+    // are answered over the fast lane where that can be (clientFileContents).
+    struct CopiedFile {
+        QString path;
+        qint64 size;
+        quint64 changed;
+    };
+    std::mutex m_copiedLock;
+    std::shared_ptr<CopiedFiles> m_copied;
+    QList<CopiedFile> m_copiedList;
+    pcCliprdrClientFileContentsRequest m_askContents = nullptr;
 };

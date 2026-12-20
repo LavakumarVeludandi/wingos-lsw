@@ -39,7 +39,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "42";
+constexpr char version[] = "43";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -48,7 +48,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
                    Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27,
-                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33 };
+                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33, ClipRead = 34 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -151,6 +151,7 @@ void sendDisks();
 void copiedInLinuxNow(const std::string &payload);
 // Puts Linux's copied files on the clipboard over the fast lane (copiedLoop).
 DWORD WINAPI copiedLoop(void *);
+DWORD WINAPI clipReadThread(void *arg);
 DWORD copiedThread = 0;
 constexpr UINT copiedMessage = WM_APP + 4;
 void tunnel(uint8_t type, const std::string &payload);
@@ -179,6 +180,10 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     if (type == DropFiles && payload.size() > 8 && payload.size() < 1024 * 1024) {
         CloseHandle(CreateThread(nullptr, 0, dropThread, new std::pair<std::string, std::string>(payload, laneFiles), 0, nullptr));
         laneFiles.clear();
+        return;
+    }
+    if (type == ClipRead && payload.size() == 4) {
+        CloseHandle(CreateThread(nullptr, 0, clipReadThread, new std::string(payload), 0, nullptr));
         return;
     }
     if (type == ClipFiles && payload.size() >= 4 && payload.size() < 512 * 1024) {
@@ -2045,6 +2050,100 @@ DWORD WINAPI copiedLoop(void *)
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+    }
+    return 0;
+}
+
+// The real files and folders on the clipboard now.
+std::vector<std::wstring> copiedHere()
+{
+    std::vector<std::wstring> paths;
+    if (!IsClipboardFormatAvailable(CF_HDROP) || !openClipboard()) {
+        return paths;
+    }
+    if (auto *drop = static_cast<HDROP>(GetClipboardData(CF_HDROP))) {
+        const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
+        for (UINT i = 0; i < count; ++i) {
+            std::wstring path(DragQueryFileW(drop, i, nullptr, 0) + 1, L'\0');
+            path.resize(DragQueryFileW(drop, i, path.data(), UINT(path.size())));
+            paths.push_back(path);
+        }
+    }
+    CloseClipboard();
+    return paths;
+}
+
+// One of them, or a file in one, as the list for Linux names it; only if it is
+// the one listed, by its size and time: two copies can hold files of one name.
+HANDLE openCopied(const std::vector<std::wstring> &paths, const std::wstring &name, int64_t size, uint64_t changed)
+{
+    const size_t end = std::min(name.find(L'\\'), name.size());
+    const std::wstring top = lower(name.substr(0, end)), rest = name.substr(end);
+    if (top.empty() || name.find_first_of(L"/:") != std::wstring::npos || (rest + L"\\").find(L"\\..\\") != std::wstring::npos) {
+        return INVALID_HANDLE_VALUE;
+    }
+    for (const std::wstring &path : paths) {
+        if (lower(path.substr(path.find_last_of(L'\\') + 1)) != top) {
+            continue;
+        }
+        const HANDLE file = CreateFileW((path + rest).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        BY_HANDLE_FILE_INFORMATION about{};
+        if (file != INVALID_HANDLE_VALUE && GetFileInformationByHandle(file, &about) && (int64_t(about.nFileSizeHigh) << 32 | about.nFileSizeLow) == size
+            && fileTime(about.ftLastWriteTime) == changed) {
+            return file;
+        }
+        if (file != INVALID_HANDLE_VALUE) {
+            CloseHandle(file);
+        }
+    }
+    return INVALID_HANDLE_VALUE;
+}
+
+// Files copied here, read by lsw while they are pasted in Linux (CopiedFiles in lanefiles.h).
+DWORD WINAPI clipReadThread(void *arg)
+{
+    const std::unique_ptr<std::string> id(static_cast<std::string *>(arg));
+    const std::vector<std::wstring> paths = copiedHere();
+    if (paths.empty()) {
+        return 0;  // An app's own, such as a mail's attachment: as without a lane.
+    }
+    LaneLink link(*id);
+    std::string open;  // What the file in hand was asked for by.
+    HANDLE file = INVALID_HANDLE_VALUE;
+    std::vector<char> out;
+    uint16_t length = 0;
+    while (link.ok && link.read(&length, 2)) {
+        std::string which(size_t(length) + 16, '\0');  // Name, size and time.
+        uint64_t from = 0;
+        uint32_t count = 0;
+        if (!link.read(which.data(), which.size()) || !link.read(&from, 8) || !link.read(&count, 4) || count > 8 * 1024 * 1024) {
+            break;
+        }
+        if (which != open) {
+            if (file != INVALID_HANDLE_VALUE) {
+                CloseHandle(file);
+            }
+            int64_t size = 0;
+            uint64_t changed = 0;
+            std::memcpy(&size, which.data() + length, 8);
+            std::memcpy(&changed, which.data() + length + 8, 8);
+            file = openCopied(paths, wide(which.substr(0, length)), size, changed);
+            open = which;
+        }
+        out.resize(8 + size_t(count));
+        OVERLAPPED at{};
+        at.Offset = DWORD(from);
+        at.OffsetHigh = DWORD(from >> 32);
+        DWORD got = 0;
+        const bool ok = file != INVALID_HANDLE_VALUE && (ReadFile(file, out.data() + 8, count, &got, &at) || GetLastError() == ERROR_HANDLE_EOF);
+        const int64_t size = ok ? int64_t(got) : -1;
+        std::memcpy(out.data(), &size, 8);
+        if (!link.write(out.data(), 8 + size_t(ok ? got : 0))) {
+            break;
+        }
+    }
+    if (file != INVALID_HANDLE_VALUE) {
+        CloseHandle(file);
     }
     return 0;
 }
