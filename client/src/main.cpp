@@ -264,7 +264,7 @@ void notDropped(const QString &why)
 {
     QDBusMessage notify = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
                                                          QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
-    notify << QStringLiteral("WingOS – Linux Subsystem for Windows") << quint32(0) << QString() << QStringLiteral("The files weren't dropped") << why << QStringList()
+    notify << QStringLiteral("WingOS-LSW") << quint32(0) << QString() << QStringLiteral("The files weren't dropped") << why << QStringList()
            << QVariantMap() << -1;
     QDBusConnection::sessionBus().asyncCall(notify);
 }

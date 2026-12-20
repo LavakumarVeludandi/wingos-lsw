@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=WingOS – Linux Subsystem for Windows
+Name=WingOS-LSW
 Comment=Windows apps from lsw that have no entry of their own
 Exec=lsw
 Icon=org.wingos.lsw.App

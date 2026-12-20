@@ -72,6 +72,10 @@ class ProgramWindow(Adw.ApplicationWindow):
             why = lsw.cannot_open_programs(m)
             row = Adw.ActionRow(title=escape(lsw.label(name, m)), subtitle=escape(why or KIND_LABELS[m["kind"]] + (", the default" if name == default and len(machines) > 1 else "")),
                                 sensitive=not why)
+            if len(machines) == 1:  # Nothing to choose.
+                self.chosen = None if why else name
+                group.add(row)
+                continue
             pick = Gtk.CheckButton(valign=Gtk.Align.CENTER, group=first)
             first = first or pick
             pick.connect("toggled", self.on_pick, name)

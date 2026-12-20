@@ -121,5 +121,5 @@ class SettingsDialog(Adw.PreferencesDialog):
 
     def on_about(self, *_):
         Adw.AboutDialog(application_name="WingOS-LSW", application_icon="org.wingos.lsw.App", version=lsw.VERSION,
-                        comments="WingOS – Linux Subsystem for Windows", website=WEBSITE, issue_url=f"{WEBSITE}/issues",
+                        comments="Windows apps as windows on Linux", website=WEBSITE, issue_url=f"{WEBSITE}/issues",
                         license_type=Gtk.License.GPL_3_0).present(self.window)

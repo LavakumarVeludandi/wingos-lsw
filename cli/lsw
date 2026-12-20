@@ -1798,7 +1798,7 @@ def install_desktop():
         f"Exec={desktop_quote(str(here / 'lsw-app'))} %f\nMimeType={';'.join(PROGRAM_TYPES)};\nIcon=org.wingos.lsw.App\nCategories=System;\n"
         "Keywords=Windows;Windows Apps;WingOS;LSW;RDP;RemoteApp;WinApps;VM;\nStartupNotify=true\nDBusActivatable=false\n")
     (APPLICATIONS / "lsw.desktop").write_text(
-        "[Desktop Entry]\nType=Application\nName=WingOS – Linux Subsystem for Windows\nIcon=org.wingos.lsw.App\n"
+        "[Desktop Entry]\nType=Application\nName=WingOS-LSW\nIcon=org.wingos.lsw.App\n"
         f"Exec={desktop_quote(os.path.realpath(__file__))}\nNoDisplay=true\n")
     refresh_applications()
 
@@ -3220,7 +3220,7 @@ def cmd_logs(a):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="lsw", description="WingOS – Linux Subsystem for Windows: Windows apps as windows on this desktop.")
+    p = argparse.ArgumentParser(prog="lsw", description="WingOS-LSW: Windows apps as windows on this desktop.")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("adopt-winapps", help="add your WinApps machine (changes nothing in WinApps)")
@@ -3376,7 +3376,7 @@ def main(argv=None):
         print(f"lsw: {e}", file=sys.stderr)
         if not sys.stderr.isatty() and shutil.which("notify-send"):
             # Started from a launcher: nobody reads stderr.
-            subprocess.run(["notify-send", "--app-name=WingOS – Linux Subsystem for Windows", "Could not open the app", str(e)])
+            subprocess.run(["notify-send", "--app-name=WingOS-LSW", "Could not open the app", str(e)])
         return 1
     except FileNotFoundError as e:
         print(f"lsw: {e.filename} is not installed.", file=sys.stderr)

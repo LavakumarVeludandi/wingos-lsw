@@ -1,32 +1,78 @@
-# WingOS – Linux Subsystem for Windows
+# WingOS-LSW
 
-Windows apps as ordinary windows on a Linux Wayland desktop: each app in its
-own window, in the dock and the app grid, with copy and paste, files and tray
-icons shared between the two. The aim is the same kind of seamless desktop
-that Parallels Desktop's Coherence gives on a Mac.
+**Windows apps as ordinary windows on Linux.** Each Windows app opens in its
+own window, sits in the dock and the app grid, and shares copy and paste,
+files, links, sound and notifications with Linux, the way Parallels Desktop's
+Coherence does on a Mac. WingOS-LSW is part of WingOS and works on its own
+on any Wayland desktop.
 
-Windows runs somewhere else: in a Docker or Podman container on this
-computer, a libvirt virtual machine, or another PC. `lsw` connects to it over
-RDP (RemoteApp) and shows each Windows app as a Wayland window.
-
-It is part of WingOS and also works on its own on any Wayland desktop.
+![A Windows app being resized, moved, maximised and restored on GNOME](docs/images/windows.gif)
 
 > **Beta.** Tested on Fedora 45 with GNOME, with KDE's KWin and Sway
 > tested in containers, against Windows 11 Pro. Expect rough edges.
 
+## How it works
+
+Windows runs out of sight: in a Podman or Docker container on this computer,
+a libvirt virtual machine, or another PC. WingOS-LSW connects to it over
+Remote Desktop (RemoteApp) and shows each Windows app as a Wayland window of
+its own. A small helper inside Windows, `lsw-bridge`, tells Linux about new
+apps, notifications and links, and carries files over an encrypted fast lane.
+
+```
+ Linux desktop                              Windows (container, VM or PC)
+ ┌──────────────────────────────┐   RDP    ┌──────────────────────────────┐
+ │ WingOS-LSW app, lsw command  │◀────────▶│ Windows apps                 │
+ │ lsw-client: one window per   │   fast   │ lsw-bridge: apps, links,     │
+ │ Windows window               │◀────────▶│ notifications, files         │
+ └──────────────────────────────┘   lane   └──────────────────────────────┘
+```
+
+### Your Windows and its apps
+
+Open **WingOS-LSW** from the app grid. The first time, it sets Windows up for
+you (downloaded from Microsoft, installed and prepared with nothing to do but
+wait), or connects to one you have. Then it shows the apps you used last and
+your machines; every app is also in the app grid, in a "Windows" folder.
+
+![The WingOS-LSW start page](docs/images/home.png)
+
+Each machine has pages like Windows' own Settings: its apps, what it may use,
+and what it shares with Linux.
+
+![The apps of a Windows](docs/images/apps.png)
+![What a Windows shares with Linux](docs/images/sharing.png)
+
+### Installing Windows programs
+
+Open an `.exe` or `.msi` with WingOS-LSW, choose the Windows, and it is
+copied in and started there, Windows' own permission prompt included. What it
+installs appears in the app grid by itself.
+
+<p><img src="docs/images/open-program.png" width="380" alt="Choosing the Windows that opens an installer">
+<img src="docs/images/install.gif" width="520" alt="Installing 7-Zip: the permission prompt, the setup, done"></p>
+
+### Settings
+
+The gear at the bottom left: the default Windows, whether `.exe` and `.msi`
+files open with WingOS-LSW instead of Wine or Bottles, new apps in the app
+grid, when Windows pauses, light or dark, and a check for problems.
+
+![Settings](docs/images/settings.png)
+
 ## What works
 
 - Windows apps as separate windows, with their own icons, in the dock and
-  the app grid; a loading window while an app starts
-- Copy and paste both ways: text, formatted text (RTF), pictures, files and
-  folders; dropping Linux files onto a Windows app
-- Windows' tray icons and notifications in the Linux top bar, and lsw's own
-  menu there to open apps or disconnect
-- Per machine: sound, microphone, printers and which folders Windows sees;
-  pausing Windows when it isn't used
-- WingOS-LSW, a GTK app: recently used and pinned apps, a search over every
-  machine, and pages for each one, as in Windows' Settings: what it is, what it
-  uses, what it shares, and what needs attention
+  the app grid; a loading window while an app starts; resizing, snapping and
+  maximising drawn whole, at sixty pictures a second
+- Copy and paste both ways: text, formatted text, pictures, files and
+  folders; dragging files onto Windows apps and out of them
+- "Open With" a Windows app in Files; "Open in Linux" in Windows; links in
+  Windows open in your Linux browser
+- Windows' tray icons and notifications in the Linux top bar, and a short
+  menu there with the apps used most
+- Per machine: sound, microphone, cameras, printers and which folders Windows
+  sees; isolating it from Linux; pausing Windows when it isn't used
 - Windows installed by itself, in a container or a virtual machine
 - Windows' disks in Files, and for every other program in
   `$XDG_RUNTIME_DIR/windows-disks`; Store apps next to the others
@@ -43,19 +89,30 @@ What is missing, and what Parallels does that lsw doesn't yet:
 | `client/` | `lsw-client`, the RDP client (C++, Qt 6, FreeRDP 3) |
 | `cli/lsw` | The `lsw` command: machines, apps, starting and connecting (Python, standard library only) |
 | `cli/lsw-app`, `cli/lsw_app/` | WingOS-LSW, the GTK 4 / libadwaita app |
+| `bridge/` | `lsw-bridge.exe`, the helper inside Windows (C++, built with MinGW-w64) |
 
 ## Installing
 
-**Fedora 45:** download the package from the
-[releases page](https://github.com/LavakumarVeludandi/wingos-lsw/releases)
-and install it with `sudo dnf install ./wingos-lsw-*.rpm`. `lsw doctor` then
-says whether this desktop lacks anything.
+Download the package for your system from the
+[releases page](https://github.com/LavakumarVeludandi/wingos-lsw/releases),
+then `lsw doctor` says whether this desktop lacks anything.
 
-Or build the package in a throwaway container (needs Podman):
+| System | Package | Install |
+|---|---|---|
+| Fedora 45 | `wingos-lsw-*.fc45.x86_64.rpm` | `sudo dnf install ./wingos-lsw-*.rpm` |
+| Ubuntu 26.04 LTS | `wingos-lsw_*~ubuntu26.04_amd64.deb` | `sudo apt install ./wingos-lsw_*.deb` |
+| Ubuntu 26.10 | `wingos-lsw_*~ubuntu26.10_amd64.deb` | `sudo apt install ./wingos-lsw_*.deb` |
+| Debian testing (forky) | `wingos-lsw_*~debianforky_amd64.deb` | `sudo apt install ./wingos-lsw_*.deb` |
+
+Each package is tied to the exact Qt of the system it was built for: after
+a Qt update, wait for a new package. Ubuntu 24.04 and Debian 13 have a Qt and
+libadwaita too old for it.
+
+Or build a package in a throwaway container (needs Podman):
 
 ```sh
-packaging/build-rpm.sh
-sudo dnf install dist/wingos-lsw-*.x86_64.rpm
+packaging/build-rpm.sh                 # Fedora
+packaging/build-deb.sh ubuntu:26.04    # or ubuntu:26.10, debian:testing
 ```
 
 **Other distributions:** needs CMake 3.25, a C++20 compiler, Qt 6.8 or later
@@ -101,6 +158,7 @@ lsw adopt-winapps            # use an existing WinApps setup, or:
 lsw add office --kind docker --container WinApps --user me
 lsw apps --import-winapps    # the apps WinApps knows about
 lsw run notepad              # open a program
+lsw open ~/Downloads/setup.exe   # install a Windows program that is in Linux
 lsw run --app word ~/Documents/report.docx
 lsw desktop                  # the whole Windows desktop in one window, like Remote Desktop
                              # (Ctrl+Alt+Break: full screen)

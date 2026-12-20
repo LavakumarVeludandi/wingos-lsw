@@ -83,6 +83,9 @@ QT_QPA_PLATFORM=offscreen %ctest
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-55
 - Packages for Ubuntu 26.04 and later, and Debian testing
 - The project's new address
+- The name WingOS-LSW in notifications too
+- An answered permission prompt no longer stays on screen
+- The README shows how it looks and works
 
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-54
 - The app is called WingOS-LSW; searching for Windows Apps still finds it
