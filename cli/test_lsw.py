@@ -1172,6 +1172,56 @@ class Preferences(unittest.TestCase):
         self.assertIn(f"VERSION {lsw.VERSION} ", (Path(__file__).parent.parent / "CMakeLists.txt").read_text())
 
 
+class Updates(unittest.TestCase):
+    D = "https://github.com/LavakumarVeludandi/wingos-lsw/releases/download/"
+
+    def releases(self):
+        def asset(tag, name, url=None):
+            return {"name": name, "browser_download_url": url or f"{self.D}{tag}/{name}"}
+        return [
+            {"draft": True, "assets": [asset("d", "wingos-lsw-0.1.0-99.fc45.x86_64.rpm"), asset("d", "SHA256SUMS")]},
+            {"draft": False, "assets": [asset("b3", "wingos-lsw-0.1.0-57.fc45.x86_64.rpm", "https://example.com/x.rpm"), asset("b3", "SHA256SUMS")]},
+            {"draft": False, "assets": [asset("b2", "wingos-lsw-0.1.0-56.fc45.x86_64.rpm"), asset("b2", "wingos-lsw-0.1.0-56.fc45.src.rpm"),
+                                        asset("b2", "wingos-lsw_0.1.0+58.ubuntu26.04_amd64.deb"), asset("b2", "SHA256SUMS")]},
+            {"draft": False, "assets": [asset("b1", "wingos-lsw-0.1.0-54.fc45.x86_64.rpm"), asset("b1", "SHA256SUMS")]},
+        ]
+
+    def find(self, package):
+        with mock.patch.object(lsw, "installed_package", return_value=package), \
+                mock.patch.object(lsw, "download", return_value=json.dumps(self.releases()).encode()):
+            return lsw.find_update()
+
+    def test_newest_for_this_system_only(self):
+        current, update = self.find(("dnf", "0.1.0", 55, ".fc45.x86_64.rpm"))
+        self.assertEqual(current, 55)
+        self.assertEqual((update["name"], update["release"]), ("wingos-lsw-0.1.0-56.fc45.x86_64.rpm", 56))  # Not the draft, nor from elsewhere.
+        self.assertEqual(update["sums"], self.D + "b2/SHA256SUMS")
+        self.assertEqual(self.find(("apt", "0.1.0", 55, ".ubuntu26.04_amd64.deb"))[1]["release"], 58)
+        self.assertIsNone(self.find(("dnf", "0.1.0", 56, ".fc45.x86_64.rpm"))[1])
+        self.assertIsNone(self.find(("apt", "0.1.0", 55, ".debianforky_amd64.deb"))[1])
+
+    def test_not_from_a_package(self):
+        with mock.patch.object(lsw, "installed_package", return_value=None):
+            self.assertRaises(lsw.Failure, lsw.find_update)
+
+    def test_installs_only_what_matches_its_checksum(self):
+        import hashlib
+        update = {"name": "wingos-lsw-0.1.0-56.fc45.x86_64.rpm", "url": self.D + "b2/a", "sums": self.D + "b2/SHA256SUMS", "release": 56}
+        good = b"package"
+        for body, installed in ((good, True), (b"tampered", False)):
+            files = {update["sums"]: f"{hashlib.sha256(good).hexdigest()}  {update['name']}\n".encode(), update["url"]: body}
+            with mock.patch.object(lsw, "installed_package", return_value=("dnf", "0.1.0", 55, ".fc45.x86_64.rpm")), \
+                    mock.patch.object(lsw, "download", side_effect=files.get), mock.patch.object(lsw, "run_or_fail") as run, \
+                    mock.patch("shutil.which", return_value="/usr/bin/dnf"):
+                if installed:
+                    lsw.install_update(update)
+                    self.assertEqual(run.call_args[0][0][:4], ["pkexec", "/usr/bin/dnf", "install", "-y"])
+                    self.assertTrue(run.call_args[0][0][4].endswith("/" + update["name"]))
+                else:
+                    self.assertRaises(lsw.Failure, lsw.install_update, update)
+                    run.assert_not_called()
+
+
 class LinuxApps(unittest.TestCase):
     def test_list_and_open_with(self):
         import os, tempfile

@@ -61,7 +61,34 @@ class SettingsDialog(Adw.PreferencesDialog):
             row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
             row.connect("activated", callback)
             group.add(row)
+        self.updates = Adw.ActionRow(title="Updates", subtitle="Asking GitHub…")
+        self.update_button = Gtk.Button(label="Update", valign=Gtk.Align.CENTER, visible=False, css_classes=["suggested-action"])
+        self.update_button.connect("clicked", self.on_update)
+        self.updates.add_suffix(self.update_button)
+        group.add(self.updates)
+        background(lsw.find_update, self.show_update)
         page.add(group)
+
+    def show_update(self, found, error):
+        if error:
+            self.updates.set_subtitle(escape(error))
+            return
+        release, self.update = found
+        self.updates.set_subtitle(f"Release {self.update['release']} is out; this is release {release}" if self.update else f"Up to date: release {release}")
+        self.update_button.set_visible(bool(self.update))
+
+    def on_update(self, button):
+        button.set_sensitive(False)
+        self.updates.set_subtitle(f"Installing release {self.update['release']}…")
+
+        def done(_, error):
+            if error:
+                button.set_sensitive(True)
+                self.updates.set_subtitle(escape(error))
+                return
+            button.set_visible(False)
+            self.updates.set_subtitle(f"Release {self.update['release']} is installed: close WingOS-LSW and open it again")
+        background(lambda: lsw.install_update(self.update), done)
 
     def save(self, work):
         try:

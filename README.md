@@ -56,7 +56,9 @@ installs appears in the app grid by itself.
 
 The gear at the bottom left: the default Windows, whether `.exe` and `.msi`
 files open with WingOS-LSW instead of Wine or Bottles, new apps in the app
-grid, when Windows pauses, light or dark, and a check for problems.
+grid, when Windows pauses, light or dark, a check for problems, and updates:
+Settings asks GitHub for a newer package for your system, and its Update
+button installs it after checking it against the release's checksums.
 
 ![Settings](docs/images/settings.png)
 
@@ -159,6 +161,7 @@ lsw add office --kind docker --container WinApps --user me
 lsw apps --import-winapps    # the apps WinApps knows about
 lsw run notepad              # open a program
 lsw open ~/Downloads/setup.exe   # install a Windows program that is in Linux
+lsw update                   # install the newest WingOS-LSW; --check only says
 lsw run --app word ~/Documents/report.docx
 lsw desktop                  # the whole Windows desktop in one window, like Remote Desktop
                              # (Ctrl+Alt+Break: full screen)

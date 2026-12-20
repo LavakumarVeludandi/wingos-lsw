@@ -2079,6 +2079,81 @@ def install_packages(kind):
     raise Failure("Install it with your system's package manager, then come back.")
 
 
+RELEASES = "https://api.github.com/repos/LavakumarVeludandi/wingos-lsw/releases?per_page=20"
+DOWNLOADS = "https://github.com/LavakumarVeludandi/wingos-lsw/releases/download/"
+
+
+def download(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "wingos-lsw", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as r:
+            return r.read()
+    except OSError as e:
+        raise Failure(f"Could not reach GitHub: {getattr(e, 'reason', e)}")
+
+
+def installed_package():
+    """(package manager, version, release, end of the package's file name) of the installed lsw; None when it runs from its sources."""
+    r = subprocess.run(["rpm", "-q", "--qf", "%{VERSION} %{RELEASE} %{ARCH}", "wingos-lsw"], capture_output=True, text=True) if shutil.which("rpm") else None
+    if r and r.returncode == 0 and (m := re.fullmatch(r"([\d.]+) (\d+)\.(\w+) (\w+)", r.stdout.strip())):
+        return "dnf", m[1], int(m[2]), f".{m[3]}.{m[4]}.rpm"
+    r = subprocess.run(["dpkg-query", "-W", "-f", "${Version} ${Architecture}", "wingos-lsw"], capture_output=True, text=True) if shutil.which("dpkg-query") else None
+    if r and r.returncode == 0 and (m := re.fullmatch(r"([\d.]+)\+(\d+)~([\w.]+) (\w+)", r.stdout.strip())):
+        return "apt-get", m[1], int(m[2]), f".{m[3]}_{m[4]}.deb"  # GitHub keeps "~" as "." in file names.
+    return None
+
+
+def find_update():
+    """This lsw's release, and the newest published package for this system if it is newer: {name, url, sums, release} or None."""
+    package = installed_package()
+    if not package:
+        raise Failure("This lsw doesn't come from a package: update it the way you installed it.")
+    _, version, release, ending = package
+    name_re = re.compile(r"wingos-lsw[-_]([\d.]+)[-+](\d+)" + re.escape(ending))
+    key = lambda version, release: (tuple(int(n) for n in version.split(".") if n), int(release))
+    try:
+        releases = json.loads(download(RELEASES))
+    except ValueError:
+        raise Failure("GitHub's answer made no sense; try again later.")
+    best = None
+    for published in releases if isinstance(releases, list) else []:
+        if not isinstance(published, dict) or published.get("draft"):
+            continue
+        urls = {a.get("name"): a.get("browser_download_url") for a in published.get("assets") or [] if isinstance(a, dict)}
+        for name, url in urls.items():
+            m = name_re.fullmatch(name) if isinstance(name, str) else None
+            if not m or not all(isinstance(u, str) and u.startswith(DOWNLOADS) for u in (url, urls.get("SHA256SUMS"))):
+                continue
+            if key(m[1], m[2]) > key(version, release) and (not best or key(m[1], m[2]) > best["key"]):
+                best = {"name": name, "url": url, "sums": urls["SHA256SUMS"], "release": int(m[2]), "key": key(m[1], m[2])}
+    return release, best
+
+
+def install_update(update):
+    """Downloads the package find_update found, checks it against its release's checksums and installs it; the desktop asks for the administrator's password."""
+    tool = installed_package()[0]
+    sums = download(update["sums"]).decode(errors="replace")
+    want = next((line.split()[0] for line in sums.splitlines() if line.split()[1:] == [update["name"]]), None)
+    body = download(update["url"])
+    if not want or hashlib.sha256(body).hexdigest() != want:
+        raise Failure("The download doesn't match its checksum, so nothing was installed.")
+    with tempfile.TemporaryDirectory(prefix="lsw-update-") as folder:  # Only this user can change it before it is installed.
+        path = os.path.join(folder, update["name"])
+        Path(path).write_bytes(body)
+        run_or_fail(["pkexec", shutil.which(tool) or tool, "install", "-y", path], "install the update")
+
+
+def cmd_update(a):
+    release, update = find_update()
+    if not update:
+        print(f"WingOS-LSW is up to date (release {release}).")
+        return
+    print(f"Release {update['release']} is out ({update['name']}); this is release {release}.")
+    if not a.check:
+        install_update(update)
+        print("Installed. Close WingOS-LSW and open it again to use it.")
+
+
 def default_resources():
     """Memory (GB), processors and disk (GB) for a new Windows on this computer."""
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
@@ -3353,6 +3428,10 @@ def main(argv=None):
     s.add_argument("--with-folder", action="store_true", help="copy what is beside it too, for programs that come as several files")
     s.add_argument("file")
     s.set_defaults(func=cmd_open)
+
+    s = sub.add_parser("update", help="install the newest WingOS-LSW from GitHub, if there is one")
+    s.add_argument("--check", action="store_true", help="only say whether there is one")
+    s.set_defaults(func=cmd_update)
 
     s = sub.add_parser("desktop", help="the whole Windows desktop in one window, like Remote Desktop")
     s.add_argument("machine", nargs="?")
