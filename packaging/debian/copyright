@@ -1,0 +1,9 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: WingOS-LSW
+Source: https://github.com/LavakumarVeludandi/wingos-lsw
+
+Files: *
+Copyright: veludandi
+License: GPL-3.0-or-later
+ On Debian and Ubuntu the full text is in /usr/share/common-licenses/GPL-3.
+ Parts by others are named in NOTICE.

@@ -1,0 +1,21 @@
+Source: wingos-lsw
+Section: utils
+Priority: optional
+Maintainer: veludandi <42834442+LavakumarVeludandi@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), cmake, pkg-config, qt6-base-dev (>= 6.8), qt6-base-private-dev (>= 6.8),
+ freerdp3-dev (>= 3.32), libwinpr3-dev, libusb-1.0-0-dev, libwayland-dev, wayland-protocols, libssl-dev,
+ g++-mingw-w64-x86-64, desktop-file-utils
+Standards-Version: 4.7.0
+Homepage: https://github.com/LavakumarVeludandi/wingos-lsw
+
+Package: wingos-lsw
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}, qt6-wayland, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.7),
+ libglib2.0-bin, systemd, iproute2, libsecret-tools, xdg-utils
+Recommends: podman, fuse-overlayfs, gvfs-backends, gvfs-fuse, libnotify-bin, desktop-file-utils
+Suggests: libvirt-daemon-system, libvirt-clients, qemu-system-x86, swtpm-tools, passt, xorriso
+Description: Windows apps as windows on a Linux Wayland desktop
+ WingOS-LSW runs Windows apps as ordinary windows on a Wayland desktop: each
+ in its own window, in the dock and the app grid, with copy and paste, files
+ and tray icons shared. Windows runs in a Docker or Podman container, a
+ libvirt virtual machine or on another PC.

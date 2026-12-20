@@ -1333,7 +1333,7 @@ def read_only_view(path):
     read-only. Kept mounted for later connections."""
     import hashlib
     if not shutil.which("fuse-overlayfs"):
-        raise Failure("Read-only folders need fuse-overlayfs (sudo dnf install fuse-overlayfs).")
+        raise Failure("Read-only folders need fuse-overlayfs: install it with your package manager.")
     if "," in path or ":" in path:
         raise Failure(f"{path}: a folder with a comma or colon in its path can't be shared read-only.")
     view = Path(os.environ.get("XDG_RUNTIME_DIR") or STATE) / "lsw" / "read-only" / hashlib.sha256(path.encode()).hexdigest()[:16]
