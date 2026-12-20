@@ -14,6 +14,9 @@ mkdir -p "$work/src" "$root/dist"
 git -C "$root" archive HEAD | tar -x -C "$work/src"
 cp -r "$work/src/packaging/debian" "$work/src/debian"
 jobs=${LSW_BUILD_JOBS:-4}
+# Public images: a login saved for something else isn't needed, and may be refused.
+echo '{}' > "$work/auth.json"
+podman pull -q --authfile "$work/auth.json" "docker.io/library/$image" >/dev/null
 nice -n 10 podman run --rm --memory 6g --memory-swap 6g --cpus "$jobs" --security-opt label=disable -v "$work:/deb" -v "$root/dist:/dist" "docker.io/library/$image" bash -euc '
     export DEBIAN_FRONTEND=noninteractive DEB_BUILD_OPTIONS="parallel='"$jobs"'"
     apt-get -qq update; apt-get -qqy install dpkg-dev devscripts equivs >/dev/null 2>&1

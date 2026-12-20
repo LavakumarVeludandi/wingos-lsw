@@ -5,6 +5,10 @@
 override_dh_auto_configure:
 	dh_auto_configure -- -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_LIBEXECDIR=libexec
 
+# Qt's private headers tie the client to this exact Qt.
+override_dh_gencontrol:
+	dh_gencontrol -- -Vqt:Version=$$(qmake6 -query QT_VERSION)
+
 override_dh_auto_test:
 	desktop-file-validate data/*.desktop
 	QT_QPA_PLATFORM=offscreen dh_auto_test
