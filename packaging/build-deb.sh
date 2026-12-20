@@ -28,5 +28,6 @@ nice -n 10 podman run --rm --memory 6g --memory-swap 6g --cpus "$jobs" --securit
     mk-build-deps -i -r -t "apt-get -qqy --no-install-recommends" debian/control >/deb/deps.log 2>&1 || { tail -20 /deb/deps.log; exit 1; }
     dpkg-buildpackage -b -us -uc > /deb/build.log 2>&1 || { grep -iE "error|FAILED" /deb/build.log | head -30; tail -30 /deb/build.log; exit 1; }
     grep -E "tests passed" /deb/build.log
-    cp /deb/wingos-lsw_*.deb /dist/'
+    # GitHub turns "~" into "." in a release's file names: the same here, so the checksums match.
+    for f in /deb/wingos-lsw_*.deb; do b=$(basename "$f"); cp "$f" "/dist/${b//\~/.}"; done'
 ls -l "$root"/dist/*.deb
