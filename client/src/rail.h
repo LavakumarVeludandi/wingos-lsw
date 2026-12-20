@@ -49,6 +49,11 @@ public:
     // reach Windows: a window moved then lands in a layout Windows is about
     // to replace, and is not rescaled for its new monitor.
     bool layoutCurrent() const;
+    // Windows has had time to move its windows for the last change of layout.
+    bool layoutSettled() const { return layoutCurrent() && (!m_laidOut.isValid() || m_laidOut.elapsed() > 3000); }
+    QScreen *screenOf(int monitor) const;
+    void show(RailWindow *window, quint32 state);
+    bool hasOtherAppWindow(const RailWindow *window) const;
     // The part of each screen here that windows maximise into, by screen
     // name in logical units; Windows is given each monitor's as soon as it
     // can take it, and again whenever it or the layout changes.
@@ -207,9 +212,9 @@ private:
     // The monitor a window covers as a full screen window (no frame, the
     // whole of a monitor), or -1.
     int fullScreenMonitor(const RailOrder &state) const;
-    QScreen *screenOf(int monitor) const;
     // A window that went full screen in Windows, or left it.
     void updateFullScreen(RailWindow *window, const RailOrder &state);
+    QElapsedTimer m_laidOut;
     RailWindow *parentFor(quint32 id) const;
     RailWindow *takePlaceholder(quint32 id, const QString &title, bool early);
     QString appIdFor(quint32 id) const;

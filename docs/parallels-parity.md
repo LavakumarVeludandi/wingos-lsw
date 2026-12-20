@@ -20,6 +20,7 @@ The rest can be done from the Linux side over RDP.
 | Force quit a frozen app | From the dash menu | Works: Force Quit in each app's dash menu; a window that closed here but not in Windows has its program ended too | |
 | Move windows between Spaces | Workspaces | Works: the app goes on running, and doesn't pull you back | |
 | The mouse pointer is the host's own | Yes, by what its users report | Works for Windows' 14 standard pointers; one an app draws itself is shown as it is | |
+| Presentations on two screens | Yes | Works with a stand-in for PowerPoint: slides on one screen, presenter view on the other, and swapping them | |
 | Full-screen apps go full screen | The same | Works, on any monitor | |
 | Apps follow each screen's scale | The same | Works, also in the middle of a drag, with a fade once Windows has drawn the app anew; measured on GNOME with 100%, 125%, 150% and 200% | An app that does not support it is scaled by Windows and looks soft |
 

@@ -38,6 +38,9 @@ public:
     // Returns true when the window had to be made again (a popup until now)
     // and is to be shown afresh.
     bool setRemoteFullScreen(bool full, QScreen *screen);
+    // Shows it on the screen of the monitor Windows has it on; full screen and
+    // maximised windows only, the others can't be placed.
+    bool openWhereWindowsHasIt();
     // Where Windows has the window, in its desktop's pixels.
     QRect frame() const { return m_frame; }
     Rail *rail() const { return m_rail; }
@@ -239,6 +242,10 @@ private:
     void updateEdges();
     QPoint m_pressRemote;
     QRect m_resizeStart;
+    // Since it was sent to another screen here; the compositor takes a moment.
+    QElapsedTimer m_sentToScreen;
+    // A maximised window opening on the screen Windows has it on goes through these.
+    enum class Opening { No, FullScreen, Normal, Maximized } m_opening = Opening::No;
     // The compositor is sizing the window (an edge drag, a snap): restarted
     // by each new size, and Windows' own frames wait until it runs out so
     // they don't pull the window back to a size it has already left.

@@ -160,9 +160,15 @@ void showAs(RailWindow *window, quint32 state)
     const QString saved = QGuiApplication::desktopFileName();
     QGuiApplication::setDesktopFileName(window->appId());
     if (window->remoteFullScreen() && state != stateMinimized) {
-        window->showFullScreen();
+        if (!window->openWhereWindowsHasIt()) {
+            window->showFullScreen();
+        }
     } else if (state == stateMaximized) {
-        window->showMaximized();
+        // The first one opens where the desktop opens apps. A further one is
+        // where its app wants it: presenter view, beside the slide show.
+        if (!window->rail()->hasOtherAppWindow(window) || !window->openWhereWindowsHasIt()) {
+            window->showMaximized();
+        }
     } else if (state == stateMinimized) {
         window->showMinimized();
     } else {
@@ -331,6 +337,7 @@ void Rail::relayout(const QList<Monitor> &layout)
     }
     qInfo("lsw-client: Windows' monitors now %s", qPrintable(monitors::describe(layout)));
     m_layout = layout;
+    m_laidOut.start();
     // Windows moves the windows of a monitor that went onto one that is
     // left; each then goes to the monitor of the screen it is on here.
     QTimer::singleShot(1500, this, [this] {
@@ -1227,6 +1234,16 @@ QScreen *Rail::screenOf(int monitor) const
         }
     }
     return nullptr;
+}
+
+void Rail::show(RailWindow *window, quint32 state)
+{
+    showAs(window, state);
+}
+
+bool Rail::hasOtherAppWindow(const RailWindow *window) const
+{
+    return std::any_of(m_windows.cbegin(), m_windows.cend(), [window](const RailWindow *w) { return w != window && !w->isPopup() && !w->loading() && w->isVisible(); });
 }
 
 void Rail::updateFullScreen(RailWindow *w, const RailOrder &s)

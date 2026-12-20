@@ -54,6 +54,8 @@ constexpr int crossingMs = 1000;
 // longest one is waited for.
 constexpr int resizeStepMs = 25;
 constexpr int resizeWaitMs = 250;
+constexpr int sentToScreenMs = 1000;
+constexpr int arriveMs = 100;
 constexpr int crossingFadeMs = 160;
 // How long the loading window takes to fade into the app (board 9.11's
 // closing sequence, wlcomplete to wlapp).
@@ -165,6 +167,9 @@ int RailWindow::monitorHere() const
 {
     const QList<Monitor> &layout = m_rail->layout();
     const int on = m_rail->monitorFor(screen());
+    if (m_fullScreen) {
+        return on;  // Never half on another.
+    }
     const double given = devicePixelRatio();
     // A screen that has just changed itself is not in the layout yet, and
     // its new scale may be another screen's.
@@ -195,6 +200,10 @@ void RailWindow::followScreen()
     }
     if (m_resizing) {
         // Being resized across the edge of its screen: after that.
+        m_screenSettle.start();
+        return;
+    }
+    if (m_sentToScreen.isValid() && m_sentToScreen.elapsed() < sentToScreenMs) {
         m_screenSettle.start();
         return;
     }
@@ -231,7 +240,9 @@ void RailWindow::moveToMonitor(int to, const QSize &logical)
     const bool maximized = (windowStates() & Qt::WindowMaximized) || m_showState == stateMaximized;
     const QSize wanted(int(std::lround(logical.width() * target.scale)), int(std::lround(logical.height() * target.scale)));
     QRect rect;
-    if (maximized) {
+    if (m_fullScreen) {
+        rect = target.rect;
+    } else if (maximized) {
         // Maximised on the screen here: it fills the same space there.
         rect = QRect(target.rect.topLeft(), wanted).intersected(target.rect);
     } else if (m_loading && (m_style & WS_THICKFRAME)) {
@@ -314,7 +325,7 @@ void RailWindow::followSettled()
     if (!there) {
         qInfo("lsw-client: window %08x stayed on its monitor in Windows", m_id);
     }
-    if (off && !m_loading && !maximized) {
+    if (off && !m_loading && !maximized && !m_fullScreen) {
         resize(got);
     }
 }
@@ -584,10 +595,42 @@ bool RailWindow::setRemoteFullScreen(bool full, QScreen *screen)
     return false;
 }
 
+bool RailWindow::openWhereWindowsHasIt()
+{
+    const int to = monitors::at(m_rail->layout(), m_frame);
+    QScreen *screen = m_rail->screenOf(to);
+    if (!screen || m_rail->layout().size() < 2 || !m_id || m_loading || m_popup) {
+        return false;
+    }
+    m_rail->log(m_id, QStringLiteral("opens on the screen Windows has it on, %1").arg(screen->name()));
+    // By its place as well: without one, Qt opens it on the pointer's screen.
+    setScreen(screen);
+    setPosition(screen->geometry().topLeft());
+    m_sentToScreen.start();
+    if (m_fullScreen) {
+        showFullScreen();
+        return true;
+    }
+    // Full screen is the one way Wayland has to name a screen, and only as a
+    // window opens; maximised there a moment later (exposeEvent()).
+    m_opening = Opening::FullScreen;
+    showFullScreen();
+    return true;
+}
+
 void RailWindow::setFrame(const QRect &frame)
 {
     const bool resized = frame.size() != m_frame.size();
+    const int before = m_frame.isValid() ? monitors::at(m_rail->layout(), m_frame) : -1;
     m_frame = frame;
+    // Moved by the app itself (PowerPoint's presenter view and slide show
+    // swapped), not from here.
+    if (const int now = monitors::at(m_rail->layout(), m_frame); before >= 0 && now != before && now != monitorHere() && m_follow.monitor < 0 && !m_moveSize
+        && !m_resizing && isVisible() && !(windowStates() & Qt::WindowMinimized) && m_rail->layoutSettled() && (m_fullScreen || m_showState == stateMaximized)) {
+        // Opened again there: the compositor won't move one it already shows.
+        hide();
+        m_rail->show(this, m_showState);
+    }
     if ((m_minTrack.isValid() || m_maxTrack.isValid())
         && (std::abs(scale() - m_trackScale) > 0.001 || monitors::at(m_rail->layout(), m_frame) != m_trackMonitor)) {
         applyMinMax();
@@ -853,6 +896,7 @@ bool RailWindow::event(QEvent *event)
     case QEvent::Hide:
         // A window shown again is a new toplevel to the compositor.
         m_iconSent = false;
+        m_opening = Opening::No;
         qDeleteAll(m_edges);
         m_edges.clear();
         break;
@@ -887,6 +931,13 @@ bool RailWindow::event(QEvent *event)
         endResize();
         break;
     case QEvent::WindowStateChange:
+        if (m_opening != Opening::No) {
+            if (m_opening != Opening::Maximized || windowStates() != Qt::WindowMaximized) {
+                break;  // Only on its way to maximised, which it is in Windows.
+            }
+            m_opening = Opening::No;
+            QMetaObject::invokeMethod(this, &RailWindow::sizedHere, Qt::QueuedConnection);
+        }
         if (m_id && !m_loading && !m_popup) {
             const bool maximized = windowStates() & Qt::WindowMaximized;
             if (maximized && m_showState != stateMaximized) {
@@ -935,6 +986,28 @@ void RailWindow::exposeEvent(QExposeEvent *)
     m_damage = QRect(QPoint(0, 0), m_hasSurface ? m_surfaceSize : m_frame.size());
     render();
     updateEdges();
+    if (m_opening == Opening::FullScreen) {
+        m_opening = Opening::Normal;
+        // One step at a time: GNOME gives a window taken from full screen
+        // straight to maximised no size at all.
+        QTimer::singleShot(arriveMs, this, [this] {
+            if (m_opening == Opening::Normal) {
+                showNormal();
+            }
+        });
+        QTimer::singleShot(2 * arriveMs, this, [this] {
+            if (m_opening == Opening::Normal) {
+                m_opening = Opening::Maximized;
+                showMaximized();
+            }
+        });
+        QTimer::singleShot(sentToScreenMs, this, [this] {
+            if (m_opening != Opening::No) {
+                m_opening = Opening::No;
+                sizedHere();
+            }
+        });
+    }
     // Shown: now it is on a screen, and Windows may have it on another
     // monitor (an app that opens where it was last time).
     m_screenSettle.start();
@@ -965,7 +1038,7 @@ void RailWindow::resizeEvent(QResizeEvent *event)
 
 void RailWindow::sizedHere()
 {
-    if (m_loading || !m_id || m_popup || m_moveSize || m_fullScreen) {
+    if (m_loading || !m_id || m_popup || m_moveSize || m_fullScreen || m_opening != Opening::No) {
         return;
     }
     // The compositor sized the window itself (snapped to half the screen,
