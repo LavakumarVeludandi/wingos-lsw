@@ -38,7 +38,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "40";
+constexpr char version[] = "41";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1891,21 +1891,25 @@ private:
     std::atomic<ULONG> m_refs{1};
 };
 
-// Whether the point is on Explorer or the desktop, which take files that are
-// not on a disk yet; most other apps want a path.
-bool onExplorer(const int32_t *point)
+HWND windowAt(const int32_t *point)
 {
-    const HWND top = GetAncestor(WindowFromPoint({point[0], point[1]}), GA_ROOT);
+    return GetAncestor(WindowFromPoint({point[0], point[1]}), GA_ROOT);
+}
+
+// Whether it is Explorer or the desktop, which take files that are not on a
+// disk yet; most other apps want a path.
+bool onExplorer(HWND top)
+{
     wchar_t name[64] = {};
     GetClassNameW(top, name, 64);
     const std::wstring kind = name;
     return kind == L"CabinetWClass" || kind == L"Progman" || kind == L"WorkerW";
 }
 
-// Over the fast lane onto Explorer. False when that can't be, with nothing dropped.
-bool dropLent(const int32_t *point, const std::string &id, bool &taken)
+// Over the fast lane onto Explorer, if that is `target`. False when that can't be, with nothing dropped.
+bool dropLent(const int32_t *point, HWND target, const std::string &id, bool &taken)
 {
-    if (id.empty() || !onExplorer(point)) {
+    if (id.empty() || !onExplorer(target)) {
         return false;
     }
     const auto from = std::make_shared<LentFiles>();
@@ -1913,6 +1917,9 @@ bool dropLent(const int32_t *point, const std::string &id, bool &taken)
     if (!from->list()) {
         say("the dropped files aren't on the fast lane");
         return false;
+    }
+    if (windowAt(point) != target) {
+        return false;  // dropThread says so.
     }
     auto *data = new LentData(from);
     SetCursorPos(point[0], point[1]);
@@ -2046,17 +2053,14 @@ DWORD WINAPI dropThread(void *arg)
     if (FAILED(ole)) {
         say("OLE didn't start, error ", std::to_string(ole).c_str());
     }
-    if (dropLent(point, laneId, taken)) {
+    // Getting the files ready can take a while; they are for this window only.
+    const HWND target = windowAt(point);
+    if (dropLent(point, target, laneId, taken)) {
         OleUninitialize();
         return 0;
     }
-    const auto under = [&point] { return GetAncestor(WindowFromPoint({point[0], point[1]}), GA_ROOT); };
-    const HWND target = under();
     std::vector<std::wstring> paths = videosHere(laneId, lines);
-    if (!paths.empty() && under() != target) {
-        say("another window is there now; not dropped");
-        paths.clear();
-    } else if (paths.empty()) {
+    if (paths.empty()) {
         for (size_t i = 1; i < lines.size(); ++i) {
             paths.push_back(L"\\\\tsclient\\lsw-drop\\" + lines[0] + L"\\" + lines[i]);
         }
@@ -2072,7 +2076,9 @@ DWORD WINAPI dropThread(void *arg)
     IShellItemArray *array = nullptr;
     IDataObject *data = nullptr;
     if (!items.empty() && SUCCEEDED(SHCreateShellItemArrayFromIDLists(UINT(items.size()), const_cast<PCIDLIST_ABSOLUTE_ARRAY>(items.data()), &array))
-        && SUCCEEDED(array->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&data)))) {
+        && SUCCEEDED(array->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&data))) && windowAt(point) != target) {
+        say("another window is there now; not dropped");
+    } else if (data) {
         say("dragging to ", (std::to_string(point[0]) + "," + std::to_string(point[1])).c_str());
         SetCursorPos(point[0], point[1]);
         CloseHandle(CreateThread(nullptr, 0, nudgeThread, new Nudge{point[0], point[1], GetCurrentThreadId()}, 0, nullptr));
