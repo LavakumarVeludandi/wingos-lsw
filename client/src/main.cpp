@@ -202,7 +202,8 @@ double askedScale(const QList<QByteArray> &args)
 // Files dropped on Windows: linked into a new folder of the drop folder
 // (nothing is copied, so a film drops as fast as a picture), for lsw-bridge
 // to drag onto the point as Explorer would. False when nothing was sent.
-bool sendDropped(Bridge &bridge, const Options &options, QPoint at, const QStringList &files)
+// `lend` is given those that may go, before that.
+bool sendDropped(Bridge &bridge, const Options &options, QPoint at, const QStringList &files, const std::function<void(const LentFiles::Files &)> &lend = {})
 {
     static int drops = 0;
     const QString folder = QString::number(QDateTime::currentSecsSinceEpoch()) + u'-' + QString::number(++drops);
@@ -211,6 +212,7 @@ bool sendDropped(Bridge &bridge, const Options &options, QPoint at, const QStrin
         return false;
     }
     QStringList names;
+    LentFiles::Files allowed;
     for (const QString &file : files) {
         QString name = QFileInfo(file).fileName();
         if (name.isEmpty() || name.contains(u'\n') || name.contains(u'\\')) {
@@ -246,7 +248,11 @@ bool sendDropped(Bridge &bridge, const Options &options, QPoint at, const QStrin
         }
         if (!refused && QFile::link(target, dir.filePath(folder + u'/' + name))) {
             names.append(name);
+            allowed.append({name, target});
         }
+    }
+    if (!names.isEmpty() && lend) {
+        lend(allowed);
     }
     return !names.isEmpty() && bridge.send(bridgeproto::DropFiles, bridgeproto::dropFiles(at.x(), at.y(), folder, names));
 }
@@ -792,11 +798,12 @@ int main(int argc, char **argv)
             return false;
         }
         dropWindow = id;
-        if (helperRunning >= 39 && lane && lane->ready()) {
-            const auto lent = std::make_shared<LentFiles>(files);
-            client.bridge().send(bridgeproto::LaneFiles, bridgeproto::u32(lane->serve([lent](int fd) { lent->serve(fd); })));
-        }
-        return sendDropped(client.bridge(), options, at, files);
+        return sendDropped(client.bridge(), options, at, files, [&](const LentFiles::Files &allowed) {
+            if (helperRunning >= 39 && lane && lane->ready()) {
+                const auto lent = std::make_shared<LentFiles>(allowed);
+                client.bridge().send(bridgeproto::LaneFiles, bridgeproto::u32(lane->serve([lent](int fd) { lent->serve(fd); })));
+            }
+        });
     };
     rail.dragOutHandler = [&](RailWindow *window, QPoint at) {
         // One at a time; a probe with no answer in ten seconds is given up.

@@ -85,18 +85,18 @@ QByteArray LentFiles::list()
         if (!f.isDir() && !f.isFile()) {
             return true;
         }
-        m_paths.append(f.filePath());
+        m_paths.append(f.canonicalFilePath());
         out += (f.isDir() ? "D\t0\t" : "F\t" + QByteArray::number(f.size()) + '\t') + QByteArray::number(f.lastModified().toSecsSinceEpoch()) + '\t' + as.toUtf8() + '\n';
         return m_paths.size() <= most;
     };
-    for (const QString &file : m_files) {
+    for (const auto &[called, file] : m_files) {
         const QFileInfo top(file);
-        const QString plain = windowsName(top.fileName());
+        const QString root = top.canonicalFilePath(), plain = windowsName(called);
         QString name = plain;
         for (int n = 2; taken.contains(name, Qt::CaseInsensitive); ++n) {
             name = QStringLiteral("%1 %2").arg(n).arg(plain);
         }
-        if (plain.isEmpty()) {
+        if (plain.isEmpty() || root.isEmpty()) {
             continue;
         }
         taken.append(name);
@@ -110,6 +110,9 @@ QByteArray LentFiles::list()
         QDirIterator it(file, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
         while (it.hasNext()) {
             it.next();
+            if (!it.fileInfo().canonicalFilePath().startsWith(root + u'/')) {
+                continue;
+            }
             QStringList parts = dir.relativeFilePath(it.filePath()).split(u'/');
             std::transform(parts.begin(), parts.end(), parts.begin(), windowsName);
             if (!add(it.fileInfo(), name + u'\\' + parts.join(u'\\'))) {
@@ -140,7 +143,13 @@ void LentFiles::serve(int fd)
             }
             continue;
         }
-        const int file = open(QFile::encodeName(path(number)).constData(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        const QByteArray name = QFile::encodeName(path(number));
+        int file = open(name.constData(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        // Still the file that was listed, not a link put in its way since.
+        if (file >= 0 && QFile::encodeName(QFile::symLinkTarget(QStringLiteral("/proc/self/fd/%1").arg(file))) != name) {
+            close(file);
+            file = -1;
+        }
         struct stat about{};
         if (file < 0 || fstat(file, &about) != 0 || !S_ISREG(about.st_mode) || from < 0 || from > about.st_size || lseek(file, from, SEEK_SET) != from) {
             if (file >= 0) {

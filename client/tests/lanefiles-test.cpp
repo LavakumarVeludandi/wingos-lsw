@@ -77,7 +77,7 @@ private Q_SLOTS:
         write(dir.filePath("a/one.txt"), "first");
         write(dir.filePath("b/one.txt"), "second");
         write(dir.filePath("tree/in: side/x.bin"), QByteArray(3000000, 'x'));
-        LentFiles lent({dir.filePath("a/one.txt"), dir.filePath("b/one.txt"), dir.filePath("tree")});
+        LentFiles lent({{"one.txt", dir.filePath("a/one.txt")}, {"one.txt", dir.filePath("b/one.txt")}, {"tree", dir.filePath("tree")}});
         int pair[2];
         socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
         std::thread there([&] { lent.serve(pair[1]); });
@@ -99,6 +99,34 @@ private Q_SLOTS:
         QCOMPARE(size, -1);
         ask(pair[0], 0, 99, size);
         QCOMPARE(size, -1);
+        close(pair[0]);
+        there.join();
+    }
+
+    void linksOutOfTheFolderStayHere()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("secret/key"), "private");
+        write(dir.filePath("tree/a"), "open");
+        write(dir.filePath("tree-2/b"), "beside");
+        QVERIFY(QFile::link(dir.filePath("secret/key"), dir.filePath("tree/key")));
+        QVERIFY(QFile::link(dir.filePath("secret"), dir.filePath("tree/folder")));
+        QVERIFY(QFile::link(dir.filePath("tree-2/b"), dir.filePath("tree/near")));
+        QVERIFY(QFile::link(dir.filePath("tree/a"), dir.filePath("tree/inside")));
+        LentFiles lent({{"tree", dir.filePath("tree")}});
+        const QByteArray list = lent.list();
+        QCOMPARE(list.count('\n'), 3);
+        QVERIFY(list.contains("\ttree\n") && list.contains("\ttree\\a\n") && list.contains("\ttree\\inside\n"));
+        // A link put in a listed file's place.
+        QVERIFY(QFile::remove(dir.filePath("tree/a")) && QFile::link(dir.filePath("secret/key"), dir.filePath("tree/a")));
+        int pair[2];
+        socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+        std::thread there([&] { lent.serve(pair[1]); });
+        for (quint32 number = 1; number < 3; ++number) {
+            qint64 size = 0;
+            ask(pair[0], number, 0, size);
+            QCOMPARE(size, -1);
+        }
         close(pair[0]);
         there.join();
     }

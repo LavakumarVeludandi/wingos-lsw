@@ -11,7 +11,7 @@
 #include <mutex>
 
 // Files dropped on Windows: it may read these and what is in them, nothing
-// else. It asks with a u32 number and a u64 offset, and gets an i64 size (-1:
+// else: a link in a folder that leads out of it is left out. It asks with a u32 number and a u64 offset, and gets an i64 size (-1:
 // can't) and that many bytes. Number 0xffffffff is the list: a line each, F
 // or D, size, time changed (s), path, with tabs between; line n is number n.
 class LentFiles
@@ -20,7 +20,9 @@ public:
     static constexpr quint32 listNumber = 0xffffffff;
     static constexpr int most = 20000;
 
-    explicit LentFiles(const QStringList &files) : m_files(files) {}
+    // Each one's name in Windows, and where it is.
+    using Files = QList<std::pair<QString, QString>>;
+    explicit LentFiles(const Files &files) : m_files(files) {}
     void serve(int fd);
     // Empty when there are more than `most`.
     QByteArray list();
@@ -30,7 +32,7 @@ public:
 private:
     QString path(quint32 number);
 
-    const QStringList m_files;
+    const Files m_files;
     std::mutex m_lock;
     QByteArray m_list;
     QList<QString> m_paths;
