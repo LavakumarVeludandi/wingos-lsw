@@ -46,9 +46,9 @@ APP_FOLDER = "lsw-windows"
 SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps", "camera", "disks", "tray_icons")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
-# Pause when idle: the client disconnects after this long with no window on
-# screen, and the machine pauses after this long with nothing connected.
-IDLE_MINUTES = float(os.environ.get("LSW_IDLE_MINUTES", "10"))
+VERSION = "0.1.0"  # As in CMakeLists.txt.
+# lsw's own settings, with what they are until changed.
+PREFERENCES = {"look": "system", "new_apps": True, "idle_minutes": 10}
 
 
 class Failure(Exception):
@@ -74,6 +74,22 @@ def save(data):
     tmp = CONFIG.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.replace(tmp, CONFIG)
+
+
+def preference(key):
+    return load().get("settings", {}).get(key, PREFERENCES.get(key))
+
+
+def set_preference(key, value):
+    data = load()
+    data.setdefault("settings", {})[key] = value
+    save(data)
+
+
+def idle_minutes():
+    """Pause when idle: the client disconnects after this long with no window on
+    screen, and the machine pauses after this long with nothing connected."""
+    return float(os.environ.get("LSW_IDLE_MINUTES") or preference("idle_minutes"))
 
 
 def machine(data, name):
@@ -330,7 +346,29 @@ def windows_args(args):
     return " ".join(out)
 
 
-def run(name, m, program, args, title=None, app=None):
+def cannot_open_programs(m):
+    """Why a program from Linux can't be opened in this Windows, or None."""
+    if m.get("installing"):
+        return "Still being installed"
+    if setting(m, "isolated"):
+        return "Isolated from Linux: it can't get your files"
+    if not setting(m, "bridge"):
+        return "Its Windows helper is switched off"
+    return None
+
+
+def open_program(name, m, file, folder=False):
+    """A Windows program or installer from Linux, copied into Windows and opened there; with folder, everything beside it too."""
+    path = Path(file).resolve()
+    if not path.is_file() or path.suffix.lower() not in PROGRAM_FILES:
+        raise Failure(f"{path.name} is no Windows program or installer (.exe or .msi).")
+    if why := cannot_open_programs(m):
+        raise Failure(f"{label(name, m)} can't open {path.name}. {why}.")
+    run(name, m, "msiexec.exe" if path.suffix.lower() == ".msi" else path.name, [str(path)], path.stem, copied="folder" if folder else "file")
+
+
+def run(name, m, program, args, title=None, app=None, copied=None):
+    """Opens a program of Windows or, with copied, the one in args, which is in Linux."""
     if app:
         note_opened(name, app["id"])
         program, title = app["program"], title or app["name"]
@@ -346,11 +384,16 @@ def run(name, m, program, args, title=None, app=None):
             raise Failure(f"{title} is a Store app: opening files with it needs lsw's helper in Windows, which is switched off for this machine.")
         # Such an app takes no command line: the helper hands it the files.
         exe, args = ("\\\\tsclient\\lsw-setup\\lsw-bridge.exe", ["--open-store", image, *args]) if args else ("explorer.exe", [program])
+    see = windows_file
+    if copied:
+        # The helper copies it first: an installer that asks for administrator rights may not see Linux' files.
+        exe, args = "\\\\tsclient\\lsw-setup\\lsw-bridge.exe", ["--open-program", *(["--with-folder"] if copied == "folder" else []), *args]
+        see = windows_file if copied == "folder" else lend_file
     if desktop_open(name):
         raise Failure(f"The whole Windows desktop of '{name}' is open, and Windows has one session per account: "
                       "open the app there, or close the desktop to have apps in their own windows.")
     if connected(name):
-        cmdline = windows_args([windows_file(x, name, m) for x in args])
+        cmdline = windows_args([see(x, name, m) for x in args])
         gdbus(name, "Prepare", gvariant_string(app_id), gvariant_string(title), gvariant_string(icon), gvariant_string(image), "uint32 0")
         if "true" not in gdbus(name, "Launch", gvariant_string(exe), gvariant_string(cmdline), "''"):
             raise Failure("lsw-client is still connecting or closing; try again in a moment.")
@@ -360,7 +403,7 @@ def run(name, m, program, args, title=None, app=None):
     make_ready(name, m)
 
     setup = bridge_setup(name, m)  # First: it starts with an empty folder for what is lent.
-    cmdline = windows_args([windows_file(x, name, m) for x in args])
+    cmdline = windows_args([see(x, name, m) for x in args])
     # The option is split at commas and the list at line ends: none of either in it.
     lines = connection_lines(m) + [f"/app:program:{exe},name:{title.replace(',', ' ')}"]
     if cmdline:
@@ -377,7 +420,7 @@ def run(name, m, program, args, title=None, app=None):
     lane = open_lane(m) if setup and setting(m, "bridge") and not setting(m, "isolated") else None
     proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--icon", icon, "--program", image,
                              "--machine", name, "--lsw", str(Path(__file__).resolve()),
-                             *(["--idle-minutes", str(IDLE_MINUTES)] if setting(m, "pause_idle") else []),
+                             *(["--idle-minutes", str(idle_minutes())] if setting(m, "pause_idle") else []),
                              *([] if setting(m, "tray_icons") else ["--no-tray-icons"]),
                              *(setup[0] if setup else []), *(["--lane", str(lane[0].fileno()), lane[1]] if lane else []), "/args-from:stdin"],
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True, pass_fds=[lane[0].fileno()] if lane else [])
@@ -633,7 +676,7 @@ def rdp_connections(m, ss_output=None):
 
 
 def idle_watch(name):
-    """Pauses the machine once nothing has used it for IDLE_MINUTES. One watcher per machine."""
+    """Pauses the machine once nothing has used it for idle_minutes(). One watcher per machine."""
     STATE.mkdir(parents=True, exist_ok=True)
     lock = open(STATE / f"idle-{name}.lock", "w")
     try:
@@ -642,7 +685,7 @@ def idle_watch(name):
         return  # Another watcher has it.
     busy = time.monotonic()
     while True:
-        time.sleep(min(30, IDLE_MINUTES * 60 / 4))
+        time.sleep(min(30, idle_minutes() * 60 / 4))
         try:
             m = load()["machines"][name]
         except KeyError:
@@ -651,7 +694,7 @@ def idle_watch(name):
             return
         if connected(name) or rdp_connections(m):
             busy = time.monotonic()
-        elif time.monotonic() - busy >= IDLE_MINUTES * 60:
+        elif time.monotonic() - busy >= idle_minutes() * 60:
             pause_machine(m)
             return
 
@@ -1092,7 +1135,7 @@ def linux_apps():
             if types:
                 by_type = extensions_by_type() if by_type is None else by_type
                 for t in types:
-                    exts += [x for x in by_type.get(t, []) if x not in exts]
+                    exts += [x for x in by_type.get(t, []) if x not in exts and x not in NOT_OPENED]  # Bottles for .msi would leave Windows asking what opens it.
             apps.append({"id": app_id, "name": e["Name"][:100], "icon": e.get("Icon", ""), "exts": exts[:60], "types": types})
     return sorted(apps, key=lambda a: a["name"].lower())[:400]
 
@@ -1402,6 +1445,23 @@ def windows_file(arg, name, m):
         return lend_folder(name, m, arg)
 
 
+def lend_file(arg, name, m):
+    """One file and nothing beside it, by a link in the folder for drops, under a name Windows takes."""
+    if not os.path.isabs(arg):
+        return arg
+    path = Path(arg).resolve()
+    real = path
+    for f in m.get("folders", []):  # Read-only stays read-only.
+        root = Path(f["path"]).resolve()
+        if f.get("read_only") and path.is_relative_to(root):
+            real = Path(read_only_view(f["path"])) / path.relative_to(root)
+    folder = drop_dir(name) / ("program-" + secrets.token_hex(6))
+    folder.mkdir(parents=True, mode=0o700)
+    link = folder / re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", path.name)
+    link.symlink_to(real)
+    return "\\".join(("\\\\tsclient\\lsw-drop", folder.name, link.name))
+
+
 def desktop_quote(arg):
     """One argument of a desktop file's Exec line."""
     if re.fullmatch(r"[A-Za-z0-9_./:=@+-]+", arg):
@@ -1412,6 +1472,39 @@ def desktop_quote(arg):
 
 def shortcut_path(machine_name, app):
     return APPLICATIONS / f"{window_app_id(machine_name, app)}.desktop"
+
+
+# What Linux calls .exe and .msi files, by the version of its list of types.
+PROGRAM_FILES = (".exe", ".msi")
+PROGRAM_TYPES = ("application/vnd.microsoft.portable-executable", "application/x-msdownload", "application/x-ms-dos-executable", "application/x-msi")
+APP_ENTRY = "org.wingos.lsw.App.desktop"
+
+
+def opens_programs():
+    """Whether .exe and .msi files open with Windows Apps."""
+    return set(mime_defaults(PROGRAM_TYPES).values()) == {APP_ENTRY}
+
+
+def set_opens_programs(on):
+    """Opens .exe and .msi files with Windows Apps, or again with what opened them before (Wine, Bottles)."""
+    if on:
+        before = {t: a for t, a in mime_defaults(PROGRAM_TYPES).items() if a and a != APP_ENTRY}
+        if before:
+            set_preference("programs_before", before)
+        wanted = {t: [APP_ENTRY] for t in PROGRAM_TYPES}
+    else:
+        before = preference("programs_before") or {}
+        wanted = {t: [before[t]] if t in before else [] for t in PROGRAM_TYPES}
+    # The first of the apps named that is still installed, or another one that says it opens the type.
+    code = ("import json,sys\nfrom gi.repository import Gio\nown=sys.argv[1]\nleft=0\nfor t,ids in json.load(sys.stdin).items():\n"
+            " apps=[]\n for i in ids:\n  try: apps.append(Gio.DesktopAppInfo.new(i))\n  except TypeError: pass\n"
+            " if own not in ids: apps+=[a for a in Gio.AppInfo.get_all_for_type(t) if a.get_id()!=own]\n"
+            " if apps: apps[0].set_as_default_for_type(t)\n else: left+=1\nsys.exit(3 if left else 0)")
+    r = subprocess.run(["/usr/bin/python3", "-I", "-c", code, APP_ENTRY], input=json.dumps(wanted), text=True, capture_output=True, cwd="/")
+    if r.returncode:
+        raise Failure("Windows Apps has no entry in the app grid: 'lsw install-desktop' adds it." if on else
+                      "No other app here opens some of these files, so they stay with Windows Apps." if r.returncode == 3 else
+                      "Linux would not change what opens these files.")
 
 
 def mime_defaults(types):
@@ -1428,10 +1521,12 @@ def mime_defaults(types):
 def keeping_defaults(types, work):
     """Runs work(), which gives Windows apps file types. Linux takes the newest app for a type nobody chose one
     for: what opened a type before goes on doing so. Types nothing opened may go to the Windows app."""
+    def ours(entry):
+        return (entry or "").startswith("lsw-") or entry == APP_ENTRY
     before = mime_defaults(types) if types else {}
     work()
     for t, now in (mime_defaults(types) if any(before.values()) else {}).items():
-        if before.get(t) and not before[t].startswith("lsw-") and (now or "").startswith("lsw-"):
+        if before.get(t) and not ours(before[t]) and ours(now):
             subprocess.run(["gio", "mime", t, before[t]], capture_output=True)
 
 
@@ -1555,8 +1650,9 @@ def cmd_sync_apps(a):
     retyped = [a for a in m["apps"] if a["id"] in before and a.get("mime") != before[a["id"]] and has_shortcut(name, a)]
     m["apps_synced"] = True
     save(data)
-    keeping_defaults({t for app in added + retyped for t in app.get("mime") or []},
-                     lambda: ([add_shortcut(name, m, app, refresh=False) for app in added + retyped], refresh_applications()))
+    wanted = added if preference("new_apps") else []
+    keeping_defaults({t for app in wanted + retyped for t in app.get("mime") or []},
+                     lambda: ([add_shortcut(name, m, app, refresh=False) for app in wanted + retyped], refresh_applications()))
     # Entries from before Force Quit get it.
     for app in m.get("apps", []):
         path = shortcut_path(name, app)
@@ -1567,7 +1663,7 @@ def cmd_sync_apps(a):
     if added or removed or retyped:
         refresh_applications()
         ensure_app_folder()
-    if added and not first:
+    if wanted and not first:
         names = ", ".join(app["name"] for app in added[:3]) + (" and more" if len(added) > 3 else "")
         notify("New Windows apps", f"{names}: now in the app grid.")
     print(f"{name}: {len(added)} apps added, {len(removed)} removed.", file=sys.stderr)
@@ -1692,7 +1788,7 @@ def install_desktop():
     (APPLICATIONS / "org.wingos.lsw.App.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=Windows Apps\nGenericName=WingOS – Linux Subsystem for Windows\n"
         "Comment=Windows machines and their apps\n"
-        f"Exec={desktop_quote(str(here / 'lsw-app'))}\nIcon=org.wingos.lsw.App\nCategories=System;\n"
+        f"Exec={desktop_quote(str(here / 'lsw-app'))} %f\nMimeType={';'.join(PROGRAM_TYPES)};\nIcon=org.wingos.lsw.App\nCategories=System;\n"
         "Keywords=Windows;RDP;RemoteApp;WinApps;VM;\nStartupNotify=true\nDBusActivatable=false\n")
     (APPLICATIONS / "lsw.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=WingOS – Linux Subsystem for Windows\nIcon=org.wingos.lsw.App\n"
@@ -1701,7 +1797,7 @@ def install_desktop():
 
 
 def cmd_install_desktop(a):
-    install_desktop()
+    keeping_defaults(PROGRAM_TYPES, install_desktop)
     print("Added 'Windows Apps' to the app grid.")
 
 
@@ -3006,18 +3102,21 @@ def check_machine(name, m):
     return out
 
 
+def check_all(data, only=None):
+    machines = [machine(data, only)] if only else sorted(data["machines"].items())
+    return [("This computer", check_desktop())] + [(label(name, m), check_machine(name, m)) for name, m in machines]
+
+
 def cmd_doctor(a):
     data = load()
-    parts = [("This computer", check_desktop())]
-    machines = [machine(data, a.machine)] if a.machine else sorted(data["machines"].items())
-    parts += [(label(name, m), check_machine(name, m)) for name, m in machines]
+    parts = check_all(data, a.machine)
     broken = False
     for title, checks in parts:
         print(title)
         for what, good, todo, needed in checks:
             print(f"  {'ok     ' if good else 'PROBLEM' if needed else 'missing'}  {what}" + ("" if good else f"\n           {todo}"))
             broken |= needed and not good
-    if not machines:
+    if not data["machines"]:
         print("No Windows yet: 'lsw install' sets one up.")
     if broken:
         raise SystemExit(1)
@@ -3069,6 +3168,11 @@ def cmd_run(a):
         run(name, m, a.program, a.args, a.title)
     else:
         raise Failure("Name a program, or an app with --app.")
+
+
+def cmd_open(a):
+    name, m = machine(load(), a.machine)
+    open_program(name, m, a.file, a.with_folder)
 
 
 def cmd_apps(a):
@@ -3236,6 +3340,12 @@ def main(argv=None):
     s.add_argument("program", nargs="?", help=r"notepad, winword.exe or C:\path\app.exe")
     s.add_argument("args", nargs=argparse.REMAINDER, help="arguments; Linux files become \\\\tsclient\\home paths")
     s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("open", help="open a Windows program or installer (.exe, .msi) that is here, in Windows")
+    s.add_argument("-m", "--machine")
+    s.add_argument("--with-folder", action="store_true", help="copy what is beside it too, for programs that come as several files")
+    s.add_argument("file")
+    s.set_defaults(func=cmd_open)
 
     s = sub.add_parser("desktop", help="the whole Windows desktop in one window, like Remote Desktop")
     s.add_argument("machine", nargs="?")

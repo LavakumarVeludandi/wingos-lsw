@@ -8,6 +8,8 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from .core import CSS, background, escape, lsw
 from .home import HomePage
 from .machine import PAGES, MachineView
+from .program import ProgramWindow
+from .settings import SettingsDialog, apply_look
 from .setup import ExistingPage, SizePage, WaysPage, WelcomePage
 
 APP_ID = "org.wingos.lsw.App"
@@ -30,6 +32,9 @@ class Window(Adw.ApplicationWindow):
         self.narrow.connect("unapply", lambda *_: self.on_narrow(False))
         action = Gio.SimpleAction.new("setup", None)
         action.connect("activate", lambda *_: self.nav.push(WelcomePage(self)))
+        self.add_action(action)
+        action = Gio.SimpleAction.new("settings", None)
+        action.connect("activate", lambda *_: SettingsDialog(self).present(self))
         self.add_action(action)
         self.data = {"default": None, "machines": {}}
         self.load()
@@ -135,23 +140,38 @@ class App(Adw.Application):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
 
     def do_command_line(self, line):
-        """lsw-app [MACHINE [PAGE]]: the tray menu opens a machine's page, also in a window that is open already."""
-        self.do_activate()
+        """lsw-app [MACHINE [PAGE]]: the tray menu opens a machine's page, also in a window that is open already.
+        lsw-app FILE: the file manager opens a Windows program."""
         where = line.get_arguments()[1:3]
+        if where and not lsw.NAME_RE.match(where[0]):
+            window = ProgramWindow(self, line.create_file_for_arg(where[0]).get_path() or where[0])
+            window.present()
+            self.maybe_shot(window)
+            return 0
+        self.do_activate()
         if where and (len(where) < 2 or where[1] in [p[0] for p in PAGES]):
-            self.get_active_window().show_machine(*where)
+            self.main_window().show_machine(*where)
         return 0
 
-    def do_activate(self):
-        window = self.get_active_window()
-        if window:
-            window.present()
-            return
+    def main_window(self):
+        return next((w for w in self.get_windows() if isinstance(w, Window)), None)
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
         css = Gtk.CssProvider()
         css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        apply_look()
+
+    def do_activate(self):
+        if window := self.main_window():
+            window.present()
+            return
         window = Window(self)
         window.present()
+        self.maybe_shot(window)
+
+    def maybe_shot(self, window):
         if os.environ.get("LSW_APP_SHOT"):
             GLib.timeout_add(600, self.for_shot, window)
 
@@ -165,7 +185,14 @@ class App(Adw.Application):
         page = env("LSW_APP_SHOT_PAGE", "home")
         steps = {"setup": lambda: WelcomePage(window), "ways": lambda: WaysPage(window), "size": lambda: SizePage(window, "podman"),
                  "remote": lambda: ExistingPage(window, kind="remote")}
-        if page in steps:
+        if isinstance(window, ProgramWindow):
+            pass
+        elif page in ("settings", "check"):
+            dialog = SettingsDialog(window)
+            dialog.present(window)
+            if page == "check":
+                dialog.on_check()
+        elif page in steps:
             window.nav.push(steps[page]())
         elif page != "home" and window.data["machines"]:
             window.show_machine(window.data["default"] or next(iter(window.data["machines"])), page)

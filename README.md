@@ -112,6 +112,16 @@ lsw share office ~/Projects  # show a folder to Windows as \\tsclient\Projects
 Passwords are kept in the keyring and passed to the client on standard input,
 never on a command line.
 
+## Windows programs and installers
+
+Open an `.exe` or `.msi` from your file manager with **Windows Apps** (or run
+`lsw open setup.exe`): it asks which Windows gets it, the default one chosen,
+copies it there and opens it. Windows' own checks and permission prompts apply,
+and what it installs appears in the app grid. To have a double click do this
+instead of starting Wine or Bottles, switch on *Open .exe and .msi Files* in
+Settings, the gear at the bottom left of Windows Apps. The copies are in
+Windows' temporary folder; those older than a day go the next time.
+
 ## Opening files with Windows apps
 
 Windows apps are in Files' "Open With" for the types they know. They never

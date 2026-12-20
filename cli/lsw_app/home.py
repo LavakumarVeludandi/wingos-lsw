@@ -20,6 +20,9 @@ class HomePage(Adw.NavigationPage):
         view.add_top_bar(header)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         view.set_content(scrolled(self.box))
+        bottom = Gtk.Box(css_classes=["toolbar"])
+        bottom.append(Gtk.Button(icon_name="emblem-system-symbolic", action_name="win.settings", tooltip_text="Settings"))
+        view.add_bottom_bar(bottom)
         self.set_child(view)
         self.fill()
 

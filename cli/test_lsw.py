@@ -5,6 +5,9 @@ import importlib.machinery
 import importlib.util
 import os
 import socket
+import json
+import subprocess
+from unittest import mock
 import unittest
 from pathlib import Path
 
@@ -1047,6 +1050,120 @@ class Isolated(unittest.TestCase):
         self.assertEqual(lsw.device_args(m), ["/sound", "-clipboard"])
 
 
+class ProgramsFromLinux(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.home = Path(self.dir.name)
+        for what, value in (("CONFIG", self.home / "machines.json"), ("APPLICATIONS", self.home / "data" / "applications")):
+            patch = mock.patch.object(lsw, what, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.dict("os.environ", {"XDG_RUNTIME_DIR": str(self.home / "run"), "XDG_DATA_HOME": str(self.home / "data"),
+                                               "XDG_CONFIG_HOME": str(self.home / "config"), "XDG_DATA_DIRS": str(self.home / "none")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def file(self, name):
+        path = self.home / "Downloads" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("MZ")
+        return path
+
+    def opened(self, path, m, **more):
+        sent = []
+        with mock.patch.object(lsw, "desktop_open", return_value=False), mock.patch.object(lsw, "connected", return_value=True), \
+                mock.patch.object(lsw, "gdbus", side_effect=lambda machine, *a: sent.append(a) or "(true,)"):
+            lsw.open_program("pc", m, path, **more)
+        return sent
+
+    def test_one_file_and_nothing_beside_it(self):
+        path = self.file("Setup: new \"x\".exe")
+        self.file("private.txt")
+        prepare, launch = self.opened(path, {"kind": "podman"})
+        self.assertIn("Setup", prepare[4])  # The program whose window is waited for.
+        self.assertIn("lsw-bridge.exe", launch[1])
+        self.assertIn("--open-program", launch[2])
+        (link,) = lsw.drop_dir("pc").glob("program-*/*")
+        self.assertEqual(link.name, "Setup_ new _x_.exe")
+        self.assertEqual(link.resolve(), path.resolve())
+
+    def test_with_its_folder(self):
+        with mock.patch.object(lsw, "notify"):
+            launch = self.opened(self.file("setup.msi"), {"kind": "podman"}, folder=True)[1]
+        self.assertIn("--with-folder", launch[2])
+        (link,) = lsw.drop_dir("pc").iterdir()
+        self.assertEqual(link.resolve(), (self.home / "Downloads").resolve())
+
+    def test_refused(self):
+        for name, m in (("a.txt", {}), ("a.exe", {"isolated": True}), ("a.exe", {"bridge": False}), ("a.exe", {"installing": True})):
+            with self.assertRaises(lsw.Failure):
+                self.opened(self.file(name), {"kind": "podman", **m})
+        with self.assertRaises(lsw.Failure):
+            self.opened(self.home / "gone.exe", {"kind": "podman"})
+
+    def test_read_only_stays_read_only(self):
+        path = self.file("a.exe")
+        with mock.patch.object(lsw, "read_only_view", return_value="/view"):
+            lsw.lend_file(str(path), "pc", {"folders": [{"name": "d", "path": str(path.parent), "read_only": True}]})
+        (link,) = lsw.drop_dir("pc").glob("program-*/*")
+        self.assertEqual(os.readlink(link), "/view/a.exe")
+
+    def entry(self, name):
+        lsw.APPLICATIONS.mkdir(parents=True, exist_ok=True)
+        (lsw.APPLICATIONS / name).write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec=true %f\nMimeType={';'.join(lsw.PROGRAM_TYPES)};\n")
+        lsw.refresh_applications()
+
+    def test_taking_over_from_wine_and_giving_back(self):
+        self.entry("other.desktop")
+        self.entry("wine.desktop")
+        for t in lsw.PROGRAM_TYPES:
+            subprocess.run(["gio", "mime", t, "wine.desktop"], capture_output=True)
+        with self.assertRaises(lsw.Failure):
+            lsw.set_opens_programs(True)  # No entry to open them with.
+        lsw.keeping_defaults(lsw.PROGRAM_TYPES, lambda: self.entry(lsw.APP_ENTRY))
+        self.assertFalse(lsw.opens_programs())
+        lsw.set_opens_programs(True)
+        self.assertTrue(lsw.opens_programs())
+        lsw.set_opens_programs(True)  # Again: what was before isn't forgotten.
+        lsw.set_opens_programs(False)
+        self.assertEqual(set(lsw.mime_defaults(lsw.PROGRAM_TYPES).values()), {"wine.desktop"})
+        lsw.set_opens_programs(True)
+        (lsw.APPLICATIONS / "wine.desktop").unlink()
+        lsw.refresh_applications()
+        lsw.set_opens_programs(False)
+        self.assertEqual(set(lsw.mime_defaults(lsw.PROGRAM_TYPES).values()), {"other.desktop"})
+
+
+class Preferences(unittest.TestCase):
+    def test_kept_beside_the_machines(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"):
+            self.assertEqual(lsw.idle_minutes(), 10)
+            lsw.save({"default": "pc", "machines": {"pc": {}}})
+            lsw.set_preference("idle_minutes", 30)
+            self.assertEqual(lsw.idle_minutes(), 30)
+            self.assertEqual(lsw.load()["default"], "pc")
+
+    def test_new_apps_stay_out_of_the_grid(self):
+        import io, tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), mock.patch.object(lsw, "ICONS", Path(d)), \
+                mock.patch.object(lsw, "APPLICATIONS", Path(d) / "apps"), mock.patch.object(lsw, "ensure_app_folder"), mock.patch.object(lsw, "notify") as notify:
+            lsw.save({"default": "pc", "machines": {"pc": {"apps_synced": True}}})
+            for on, program in ((False, "a"), (True, "b")):
+                lsw.set_preference("new_apps", on)
+                found = [{"name": x, "program": f"C:\\{x}.exe"} for x in ("a", program)]
+                with mock.patch("sys.stdin", io.StringIO(json.dumps({"apps": found}))), mock.patch("sys.stderr", io.StringIO()):
+                    lsw.cmd_sync_apps(type("A", (), {"machine": "pc"}))
+            self.assertEqual([p.name for p in (Path(d) / "apps").glob("*.desktop")], ["lsw-pc-b.desktop"])
+            self.assertEqual(len(lsw.load()["machines"]["pc"]["apps"]), 2)
+            notify.assert_called_once()
+
+    def test_version(self):
+        self.assertIn(f"VERSION {lsw.VERSION} ", (Path(__file__).parent.parent / "CMakeLists.txt").read_text())
+
+
 class LinuxApps(unittest.TestCase):
     def test_list_and_open_with(self):
         import os, tempfile
@@ -1064,6 +1181,8 @@ class LinuxApps(unittest.TestCase):
                 found = lsw.linux_apps()
                 self.assertEqual([a["id"] for a in found], ["viewer"])
                 self.assertEqual(found[0]["types"], ["application/pdf"])
+                with mock.patch.object(lsw, "extensions_by_type", return_value={"application/pdf": ["pdf", "msi", "exe"]}):
+                    self.assertEqual(lsw.linux_apps()[0]["exts"], ["pdf"])  # Windows opens its own programs.
                 with self.assertRaises(lsw.Failure):
                     lsw.open_from_windows("pc", {"linux_apps": True}, "app", "term")
             finally:

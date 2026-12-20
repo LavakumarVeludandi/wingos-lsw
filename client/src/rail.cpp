@@ -41,6 +41,7 @@ constexpr int processWaitMs = 1000;
 // How long another window of the program a loading window waits for may
 // be on screen before the loading window gives way to it.
 constexpr int stepAsideMs = 1500;
+constexpr int promptWaitMs = 1500;
 // How long after a launch is cancelled its app's window is still closed
 // as it comes: Windows may have been waking when it was.
 constexpr int cancelledForMs = 120 * 1000;
@@ -625,6 +626,9 @@ RailWindow *Rail::takePlaceholder(quint32 id, const QString &title, bool early)
             }
         }
     }
+    if (!best && m_prompts.contains(id) && !early) {
+        best = tokens.last();  // What was opened last asks.
+    }
     if (!best) {
         // Otherwise only loading windows that do not know their program may
         // still be this window's. One that does is never given a window
@@ -853,6 +857,9 @@ void Rail::realize(quint32 id)
 {
     Pending &p = m_pending[id];
     const RailOrder &s = p.state;
+    if (m_prompts.contains(id) && s.size.width() > 0 && fullScreenMonitor(s) < 0) {
+        m_deciding.remove(id);  // It has its own size now.
+    }
     if (m_cloaked.contains(id) || m_deciding.contains(id)) {
         return;
     }
@@ -860,6 +867,24 @@ void Rail::realize(quint32 id)
     // here stays above every other window, the desktop's own included, and
     // cannot fill the screen (issue 92: LogMeIn's full screen view).
     const int fullMonitor = fullScreenMonitor(s);
+    // Windows asking for permission: a window of no program it names, over
+    // the whole screen at first and as small as its question a moment later.
+    // Only then is it shown, in place of the loading window of what asks.
+    if (fullMonitor >= 0 && !s.owner && (s.style & ~WS_VISIBLE) == (WS_POPUP | WS_SYSMENU) && s.exStyle == WS_EX_TOPMOST && !m_prompts.contains(id)
+        && !m_bigForGood.contains(id)) {
+        m_prompts.insert(id);
+        m_deciding.insert(id);
+        log(id, QStringLiteral("waits for its size: a permission prompt, or a program over the whole screen"));
+        QTimer::singleShot(promptWaitMs, this, [this, id] {
+            if (m_deciding.remove(id) && m_pending.contains(id) && !m_windows.contains(id)) {
+                m_prompts.remove(id);
+                m_bigForGood.insert(id);
+                realize(id);
+            }
+        });
+        return;
+    }
+    const bool prompt = m_prompts.contains(id);
     const bool popup = fullMonitor < 0 && isPopup(s.style, s.exStyle);
     const QRect rect(s.offset, s.size);
     // Windows 11 draws a window's drop shadow as see-through windows round
@@ -929,7 +954,7 @@ void Rail::realize(quint32 id)
     bool adopted = false;
     const bool early = m_preexisting.contains(id);
     if (topLevel && appSized && shown && !closingOwner && fullMonitor < 0 && (!m_placeholders.isEmpty() || !m_cancelled.isEmpty())) {
-        if (!m_processes.contains(id) && !m_askedProcess.contains(id)) {
+        if (!prompt && !m_processes.contains(id) && !m_askedProcess.contains(id)) {
             // Which program this is decides which loading window it takes;
             // Windows answers within a few milliseconds.
             m_deciding.insert(id);
@@ -1003,7 +1028,7 @@ void Rail::realize(quint32 id)
     Q_EMIT windowShown(id, s.title);
     if (adopted) {
         m_loadingByToken.insert(w->property("token").toUInt(), w);
-        if (!(s.style & WS_THICKFRAME) && !(s.style & WS_MAXIMIZE)) {
+        if (!prompt && !(s.style & WS_THICKFRAME) && !(s.style & WS_MAXIMIZE)) {
             // Its own size, next time, from the start.
             rememberSize(w->appId(), w->logicalSize(s.size));
         }
@@ -1552,11 +1577,13 @@ void Rail::deleted(quint32 id)
     m_deciding.remove(id);
     m_preexisting.remove(id);
     m_parked.remove(id);
+    m_bigForGood.remove(id);
+    const bool prompt = m_prompts.remove(id);
     RailWindow *w = m_windows.take(id);
     if (!w) {
         return;
     }
-    if (!w->isPopup() && w->isVisible()) {
+    if (!w->isPopup() && w->isVisible() && !prompt) {
         rememberSize(w->appId(), w->size());
     }
     // Popups of this window go with it.

@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        51%{?dist}
+Release:        52%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -80,6 +80,12 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-52
+- Windows programs and installers (.exe, .msi) open from Linux, in the Windows you choose; lsw open does the same
+- Settings for lsw itself: the default Windows, .exe and .msi files, new apps in the app grid, pausing, light or dark, a check for problems
+- A permission prompt takes the place of the app's loading window instead of opening behind it
+- .msi files open in Windows again when Linux has an app for them, such as Bottles
+
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-51
 - Windows are drawn whole: no more missing strips after resizing, snapping, restoring or opening
 - Resizing shows finished pictures only; maximising and restoring no longer show black

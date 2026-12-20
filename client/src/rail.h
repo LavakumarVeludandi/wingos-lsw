@@ -293,6 +293,8 @@ private:
     QHash<quint32, qint64> m_born;
     QSet<quint32> m_askedProcess;
     QSet<quint32> m_deciding;
+    QSet<quint32> m_prompts;     // Windows asking for permission
+    QSet<quint32> m_bigForGood;  // looked like it, and stayed full screen
     QSet<quint32> m_cloaked;
     // The apps of the programs being opened, and windows whose app the agent
     // named, which nothing here overrides.

@@ -45,7 +45,7 @@ SWITCH_PAGES = {
     ],
     "behaviour": [
         ("start_at_login", "Start at Login", "Windows is ready by the time you open an app"),
-        ("pause_idle", "Pause When Idle", "After 10 minutes with no Windows app open, then 10 with no connection"),
+        ("pause_idle", "Pause When Idle", "When no Windows app has been open for a while; Settings says how long"),
         ("follow_theme", "Light or Dark as Linux", "Windows and its apps switch when your desktop does"),
         ("tray_icons", "Windows' Tray Icons", "In this desktop's tray; off, their messages still come"),
         ("bridge", "Windows Helper", "Needed for new apps in the app grid, drag and drop, links and disks"),

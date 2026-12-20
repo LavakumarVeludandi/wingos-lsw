@@ -39,7 +39,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "45";
+constexpr char version[] = "46";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1458,6 +1458,74 @@ int openWithStoreApp(const wchar_t *id, int count, wchar_t **files)
         MessageBoxW(nullptr, (std::wstring(L"This app can't open the file.\n\n") + why).c_str(), L"WingOS", MB_OK | MB_ICONWARNING);
     }
     return SUCCEEDED(r) ? 0 : 1;
+}
+
+// Opens a program or installer that is in Linux, as if it had been downloaded
+// here: copied first, since one that runs as administrator may not see Linux'
+// files, and marked as from the internet, so Windows checks it as it does those.
+int openProgram(const std::wstring &file, bool withFolder)
+{
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    wchar_t temp[MAX_PATH];
+    const size_t slash = file.rfind(L'\\');
+    if (!GetTempPathW(MAX_PATH, temp) || slash == std::wstring::npos) {
+        return 1;
+    }
+    const std::wstring root = std::wstring(temp) + L"WingOS programs\\";
+    CreateDirectoryW(root.c_str(), nullptr);
+    // What was opened more than a day ago goes, except what is still running.
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    auto ticks = [](const FILETIME &t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    WIN32_FIND_DATAW found;
+    const HANDLE look = FindFirstFileW((root + L"*").c_str(), &found);
+    for (BOOL more = look != INVALID_HANDLE_VALUE; more; more = FindNextFileW(look, &found)) {
+        if (found.cFileName[0] != L'.' && ticks(found.ftCreationTime) + 24ull * 3600 * 10000000 < ticks(now)) {
+            std::wstring old = root + found.cFileName + L'\0';
+            SHFILEOPSTRUCTW op{};
+            op.wFunc = FO_DELETE;
+            op.pFrom = old.c_str();
+            op.fFlags = FOF_NO_UI;
+            SHFileOperationW(&op);
+        }
+    }
+    if (look != INVALID_HANDLE_VALUE) {
+        FindClose(look);
+    }
+    const std::wstring folder = root + std::to_wstring(ticks(now)), name = file.substr(slash + 1);
+    CreateDirectoryW(folder.c_str(), nullptr);
+    // Windows shows how far it is, and says what went wrong.
+    std::wstring from = (withFolder ? file.substr(0, slash) + L"\\*" : file) + L'\0', to = folder + L'\0';
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_COPY;
+    op.pFrom = from.c_str();
+    op.pTo = to.c_str();
+    op.fFlags = FOF_NOCONFIRMMKDIR;
+    if (const int failed = SHFileOperationW(&op); failed || op.fAnyOperationsAborted) {
+        say("program not copied, error ", std::to_string(failed).c_str());
+        return 1;
+    }
+    const std::wstring copy = folder + L"\\" + name;
+    const HANDLE mark = CreateFileW((copy + L":Zone.Identifier").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (mark != INVALID_HANDLE_VALUE) {
+        const char zone[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        DWORD wrote;
+        WriteFile(mark, zone, sizeof(zone) - 1, &wrote, nullptr);
+        CloseHandle(mark);
+    }
+    SHELLEXECUTEINFOW run{};
+    run.cbSize = sizeof(run);
+    run.fMask = SEE_MASK_NOASYNC;  // Windows says why when it won't open.
+    if (lower(PathFindExtensionW(copy.c_str())) == L".msi") {  // Whatever else says it opens these.
+        run.fMask |= SEE_MASK_CLASSNAME;
+        run.lpClass = L"Msi.Package";
+    }
+    run.lpFile = copy.c_str();
+    run.lpDirectory = folder.c_str();
+    run.nShow = SW_SHOWNORMAL;
+    const bool ok = ShellExecuteExW(&run);
+    say("program from Linux opened, error ", std::to_string(ok ? 0 : GetLastError()).c_str());
+    return ok ? 0 : 1;
 }
 
 // The AppList payload (client/src/bridgeproto.h, parseApps).
@@ -3932,6 +4000,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     if (argv && argc > 2) {
         if (wcscmp(argv[1], L"--open-store") == 0 && argc > 3) {
             return openWithStoreApp(argv[2], argc - 3, argv + 3);
+        }
+        if (wcscmp(argv[1], L"--open-program") == 0) {
+            return openProgram(argv[argc - 1], wcscmp(argv[2], L"--with-folder") == 0);
         }
         if (wcscmp(argv[1], L"--open-in-linux") == 0) {
             return askHelper(OpenLinuxFile, argv[2]);
