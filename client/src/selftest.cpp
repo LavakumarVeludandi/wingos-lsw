@@ -1,10 +1,14 @@
 #include "selftest.h"
+#include "desktopwindow.h"
 
 #include "input.h"
 #include "client.h"
 #include "rail.h"
 #include "railwindow.h"
 
+#include <QCoreApplication>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QCoreApplication>
 #include <QDir>
 #include <QGuiApplication>
@@ -51,6 +55,29 @@ void key(QWindow *w, int evdev, bool down)
     QKeyEvent e(down ? QEvent::KeyPress : QEvent::KeyRelease, 0, Qt::NoModifier, quint32(evdev + 8), 0, 0);
     QCoreApplication::sendEvent(w, &e);
 }
+}
+
+void startDesktopSelfTest(DesktopWindow *window)
+{
+    const QString dropped = qEnvironmentVariable("LSW_TEST_DROP");
+    if (dropped.isEmpty()) {
+        return;
+    }
+    QTimer::singleShot(qEnvironmentVariableIntValue("LSW_TEST_DROP_AFTER"), window, [=] {
+        QMimeData files;
+        files.setUrls({QUrl::fromLocalFile(dropped)});
+        QDropEvent drop(QPointF(window->width() / 2.0, window->height() / 2.0), Qt::CopyAction, &files, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &drop);
+        qInfo("lsw-client: test: the drop was %s", drop.isAccepted() ? "taken" : "refused");
+        // LSW_TEST_DUMP: what Windows shows a while later.
+        if (const QString dump = qEnvironmentVariable("LSW_TEST_DUMP"); !dump.isEmpty()) {
+            QTimer::singleShot(5000, window, [=] {
+                window->client()->withPrimary([&](const uchar *data, int stride, QSize size) {
+                    QImage(data, size.width(), size.height(), stride, QImage::Format_RGB32).save(dump + QStringLiteral("/desktop.png"));
+                });
+            });
+        }
+    });
 }
 
 void startSelfTest(Rail *rail, Client *client)

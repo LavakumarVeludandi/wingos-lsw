@@ -8,6 +8,7 @@
 
 #include <memory>
 
+class Client;
 class DesktopSession;
 
 // The whole Windows desktop in one window, for "Open Windows desktop" in
@@ -32,11 +33,15 @@ public:
 
     // FreeRDP's arguments as xfreerdp3 takes them, the password among them.
     bool start(const QList<QByteArray> &args, QString *error);
+    Client *client() const;
+    void setTakesFiles(bool on) { m_takesFiles = on; }
 
 Q_SIGNALS:
     // The session ended; `code` is FreeRDP's reason, empty when it ended
     // normally.
     void ended(const QString &code);
+    // Files dropped from Linux, at that point of Windows' screen.
+    void filesDropped(QPoint at, const QStringList &files);
 
 protected:
     bool event(QEvent *event) override;
@@ -70,6 +75,7 @@ private:
     int m_wheelX = 0;
     int m_wheelY = 0;
     bool m_connected = false;
+    bool m_takesFiles = false;
     QTimer m_barHide;
     bool m_bar = false;
     bool m_barPressed = false;

@@ -1,5 +1,6 @@
 #pragma once
 
+class DesktopWindow;
 class Rail;
 class Client;
 
@@ -16,3 +17,5 @@ class Client;
 //   LSW_TEST_DUMP   folder for <window id>.png, written after typing
 //   LSW_TEST_QUIT   seconds after typing to end the session
 void startSelfTest(Rail *rail, Client *client);
+// LSW_TEST_DROP: that file dropped in the middle of the whole desktop, LSW_TEST_DROP_AFTER ms from now.
+void startDesktopSelfTest(DesktopWindow *window);

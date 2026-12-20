@@ -37,7 +37,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "36";
+constexpr char version[] = "37";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -138,6 +138,7 @@ bool sendNow(uint8_t type, const std::string &payload)
 
 DWORD WINAPI watchThread(void *arg);
 DWORD WINAPI dropThread(void *arg);
+void renew();
 DWORD WINAPI foldersThread(void *arg);
 void sendLinksToLinux(bool on);
 void forceQuit(uint32_t pid, const std::string &storeApp);
@@ -224,6 +225,9 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     }
     if (type == Hello) {
         say("lsw-client says hello, version ", payload.substr(0, 16).c_str());
+        if (std::atoi(payload.substr(0, 16).c_str()) > std::atoi(version)) {
+            renew();
+        }
     } else if (type == ClipHtml && payload.size() > 8 && payload.size() - 8 <= maxHtml) {
         uint64_t hash = 0;
         for (int i = 0; i < 8; ++i) {
@@ -2797,8 +2801,11 @@ DWORD WINAPI watchThread(void *arg)
 }
 
 // Asks the helper running in this session to quit, and waits until it has.
-void stopRunning()
+// Other sessions' (the whole desktop has one of its own) only to uninstall.
+void stopRunning(bool everywhere)
 {
+    DWORD here = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &here);
     if (HANDLE quit = OpenEventW(EVENT_MODIFY_STATE, FALSE, quitName)) {
         SetEvent(quit);
         CloseHandle(quit);
@@ -2812,9 +2819,9 @@ void stopRunning()
     PROCESSENTRY32W p{};
     p.dwSize = sizeof(p);
     for (BOOL more = Process32FirstW(all, &p); more; more = Process32NextW(all, &p)) {
-        // Any session's: Windows lets us end only this account's, and an
-        // old one left over in an ended session still holds the file.
-        if (p.th32ProcessID == GetCurrentProcessId() || lstrcmpiW(p.szExeFile, L"lsw-bridge.exe") != 0) {
+        DWORD session = 0;
+        if (p.th32ProcessID == GetCurrentProcessId() || lstrcmpiW(p.szExeFile, L"lsw-bridge.exe") != 0
+            || (!everywhere && ProcessIdToSessionId(p.th32ProcessID, &session) && session != here)) {
             continue;
         }
         HANDLE old = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, p.th32ProcessID);
@@ -2844,6 +2851,34 @@ std::wstring installFolder()
     return std::wstring(base) + L"\\WingOS";
 }
 
+// The installed program, as it was when this one started.
+FILETIME installedAt()
+{
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    GetFileAttributesExW((installFolder() + L"\\lsw-bridge.exe").c_str(), GetFileExInfoStandard, &data);
+    return data.ftLastWriteTime;
+}
+FILETIME startedFrom{};
+
+// A newer helper was installed from another session: it takes over here too.
+void renew()
+{
+    const FILETIME now = installedAt();
+    if (now.dwLowDateTime == 0 || CompareFileTime(&now, &startedFrom) == 0) {
+        return;  // Nothing newer there: it would only start this one again.
+    }
+    say("a newer helper is installed; it takes over");
+    const std::wstring target = installFolder() + L"\\lsw-bridge.exe";
+    std::wstring line = L"\"" + target + L"\" --renew";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(target.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
 // Copies this program to the user's own folder, starts it at sign-in and
 // now; an older one running gives way. No administrator rights needed.
 int install()
@@ -2859,13 +2894,24 @@ int install()
         return 1;
     }
     say("installing, version ", version);
-    stopRunning();
+    stopRunning(false);
+    // What an earlier update moved out of the way, once nothing runs from it.
+    WIN32_FIND_DATAW old{};
+    if (HANDLE find = FindFirstFileW((folder + L"\\lsw-bridge-old-*.exe").c_str(), &old); find != INVALID_HANDLE_VALUE) {
+        do {
+            DeleteFileW((folder + L"\\" + old.cFileName).c_str());
+        } while (FindNextFileW(find, &old));
+        FindClose(find);
+    }
     bool copied = false;
     for (int i = 0; i < 20 && !copied; ++i) {
         copied = CopyFileW(self, target.c_str(), FALSE);
         if (!copied) {
             Sleep(250);
-            stopRunning();  // At sign-in Windows may have started the old one just now.
+            stopRunning(false);  // At sign-in Windows may have started the old one just now.
+            // Another session's runs from it: a running program can't be
+            // overwritten, but it can be renamed.
+            MoveFileW(target.c_str(), (folder + L"\\lsw-bridge-old-" + std::to_wstring(GetTickCount()) + L".exe").c_str());
         }
     }
     if (!copied) {
@@ -2889,7 +2935,7 @@ int install()
 
 int uninstall()
 {
-    stopRunning();
+    stopRunning(true);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, runKey, runValue);
     unregisterShell();
     const std::wstring folder = installFolder();
@@ -2903,6 +2949,9 @@ int uninstall()
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
+    // Points are real pixels, as lsw-client sends them: unsaid, Windows
+    // stretches them for this program on a scaled screen, and drops land elsewhere.
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     char path[MAX_PATH];
     const DWORD n = GetTempPathA(MAX_PATH, path);
     if (n > 0 && n < MAX_PATH - 20) {
@@ -2943,6 +2992,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
             return asEdge(argc, argv);
         }
     }
+    if (argv && argc > 1 && wcscmp(argv[1], L"--renew") == 0) {
+        stopRunning(false);
+    }
+    startedFrom = installedAt();
     // One per session.
     HANDLE single = CreateMutexW(nullptr, TRUE, mutexName);
     if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {

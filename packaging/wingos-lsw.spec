@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        32%{?dist}
+Release:        33%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -79,6 +79,11 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-33
+- Files dropped on Windows apps land where they were let go on scaled screens and on a second screen
+- Files can be dropped on the whole Windows desktop too, and a notice says so when a drop didn't work
+- One press of Back leads from a Windows to the app's start page
+
 * Sat Dec 19 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-32
 - Copying from and to Windows' disks in Files is much faster with Podman and Docker: a connection of its own, encrypted, with the old way behind it (for Windows installed by lsw 0.1.0-25 or later: others may refuse their disks)
 - Opening an app soon after Windows started no longer ends with nothing open

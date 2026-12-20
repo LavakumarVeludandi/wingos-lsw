@@ -561,11 +561,12 @@ def open_desktop(name, m):
     binary = client_binary()
     password = lookup_password(name)
     make_ready(name, m)
-    lines = connection_lines(m) + ["/dynamic-resolution", f"/title:{name} – Windows", f"/p:{password}"]
+    drops, drive = drop_setup(name, m) if setting(m, "bridge") and not setting(m, "isolated") else ([], None)
+    lines = connection_lines(m) + ([drive] if drive else []) + ["/dynamic-resolution", f"/title:{name} – Windows", f"/p:{password}"]
     STATE.mkdir(parents=True, exist_ok=True)
     log = open(STATE / f"desktop-{name}.log", "ab")
     env = dict(os.environ, QT_QPA_PLATFORM="wayland")
-    proc = subprocess.Popen([binary, "--desktop", "--app-id", f"lsw-{name}-desktop", "/args-from:stdin"],
+    proc = subprocess.Popen([binary, "--desktop", "--app-id", f"lsw-{name}-desktop", *drops, "/args-from:stdin"],
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True)
     proc.stdin.write(("\n".join(lines) + "\n").encode())
     proc.stdin.close()
@@ -1075,6 +1076,21 @@ def drop_dir(name):
     return Path(os.environ.get("XDG_RUNTIME_DIR") or STATE) / "lsw" / f"drop-{name}"
 
 
+def drop_setup(name, m):
+    """What dropping files on Windows needs: (lsw-client's options, the drive Windows finds them on)."""
+    # Links to the files, one folder per drop (rmtree takes the links away,
+    # never what they point to).
+    drop = drop_dir(name)
+    shutil.rmtree(drop, ignore_errors=True)
+    drop.mkdir(parents=True, mode=0o700)
+    # Files from read-only folders go through the read-only view.
+    views = []
+    for f in m.get("folders", []):
+        if f.get("read_only"):
+            views += ["--read-only-view", str(Path(f["path"]).resolve()), read_only_view(f["path"])]
+    return ["--drop-dir", str(drop), *views], f"/drive:lsw-drop,{drop}"
+
+
 def bridge_setup(name, m):
     """Client options to install (or remove) lsw-bridge in Windows, from a folder of its own."""
     wanted = setting(m, "bridge")
@@ -1096,11 +1112,6 @@ def bridge_setup(name, m):
         # Nothing of Linux's: no drops, no drags out, links stay in Windows
         # and its folders are its own again.
         return (["--bridge-setup", "install", "--isolated", "--links", "off", "--same-folders", "off"], [f"/drive:lsw-setup,{folder}"])
-    # Files dropped on Windows apps: links to them, one folder per drop
-    # (rmtree takes the links away, never what they point to).
-    drop = drop_dir(name)
-    shutil.rmtree(drop, ignore_errors=True)
-    drop.mkdir(parents=True, mode=0o700)
     # Files dragged out of Windows apps land here, on disk (a film would
     # fill a memory-backed folder), until the next connection.
     out = out_dir(name)
@@ -1119,14 +1130,10 @@ def bridge_setup(name, m):
         apps = ["--linux-apps-dir", str(folder / "linux-apps")]
     if setting(m, "disks"):
         apps.append("--disks")
-    # Dropped files from read-only folders go through the read-only view.
-    views = []
-    for f in m.get("folders", []):
-        if f.get("read_only"):
-            views += ["--read-only-view", str(Path(f["path"]).resolve()), read_only_view(f["path"])]
-    return (["--bridge-setup", "install", "--drop-dir", str(drop), "--out-dir", str(out)] + links + apps + views
+    drops, drop_drive = drop_setup(name, m)
+    return (["--bridge-setup", "install", "--out-dir", str(out)] + drops + links + apps
             + (["--same-folders", folders] if folders else []),
-            [f"/drive:lsw-setup,{folder}", f"/drive:lsw-drop,{drop}", f"/drive:lsw-out,{out}"])
+            [f"/drive:lsw-setup,{folder}", drop_drive, f"/drive:lsw-out,{out}"])
 
 
 def device_args(m):

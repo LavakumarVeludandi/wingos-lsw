@@ -198,6 +198,67 @@ double askedScale(const QList<QByteArray> &args)
     return 0;
 }
 
+// Files dropped on Windows: linked into a new folder of the drop folder
+// (nothing is copied, so a film drops as fast as a picture), for lsw-bridge
+// to drag onto the point as Explorer would. False when nothing was sent.
+bool sendDropped(Bridge &bridge, const Options &options, QPoint at, const QStringList &files)
+{
+    static int drops = 0;
+    const QString folder = QString::number(QDateTime::currentSecsSinceEpoch()) + u'-' + QString::number(++drops);
+    const QDir dir(options.dropDir);
+    if (!dir.mkpath(folder)) {
+        return false;
+    }
+    QStringList names;
+    for (const QString &file : files) {
+        QString name = QFileInfo(file).fileName();
+        if (name.isEmpty() || name.contains(u'\n') || name.contains(u'\\')) {
+            continue;
+        }
+        for (int n = 2; names.contains(name, Qt::CaseInsensitive); ++n) {
+            name = QStringLiteral("%1 %2").arg(n).arg(QFileInfo(file).fileName());
+        }
+        QString target = QFileInfo(file).canonicalFilePath();
+        bool refused = target.isEmpty();
+        for (const auto &[real, view] : std::as_const(options.readOnly)) {
+            if (target == real || target.startsWith(real + u'/')) {
+                target = view + target.mid(real.size());
+                break;
+            }
+            if (real.startsWith(target + u'/')) {
+                refused = true;  // A folder holding a read-only one: not given writable.
+            }
+        }
+        // A dropped folder, while some folder is read-only: it may hold
+        // no link at all, and every folder in it must be readable, or
+        // Windows could write through a link that wasn't seen.
+        if (!refused && !options.readOnly.isEmpty() && QFileInfo(target).isDir() && !(QFileInfo(target).isReadable() && QFileInfo(target).isExecutable())) {
+            refused = true;
+        }
+        if (!refused && !options.readOnly.isEmpty() && QFileInfo(target).isDir()
+            && !std::any_of(options.readOnly.cbegin(), options.readOnly.cend(), [&](const auto &p) { return target.startsWith(p.second); })) {
+            QDirIterator it(target, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+            while (!refused && it.hasNext()) {
+                const QFileInfo entry(it.next());
+                refused = entry.isSymLink() || (entry.isDir() && !(entry.isReadable() && entry.isExecutable()));
+            }
+        }
+        if (!refused && QFile::link(target, dir.filePath(folder + u'/' + name))) {
+            names.append(name);
+        }
+    }
+    return !names.isEmpty() && bridge.send(bridgeproto::DropFiles, bridgeproto::dropFiles(at.x(), at.y(), folder, names));
+}
+
+void notDropped(const QString &why)
+{
+    QDBusMessage notify = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
+                                                         QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+    notify << QStringLiteral("WingOS – Linux Subsystem for Windows") << quint32(0) << QString() << QStringLiteral("The files weren't dropped") << why << QStringList()
+           << QVariantMap() << -1;
+    QDBusConnection::sessionBus().asyncCall(notify);
+}
+
 // Reads the arguments (password last) from standard input, keeps the
 // window's title out of them, and runs until the window closes or the
 // session ends.
@@ -238,6 +299,36 @@ int runDesktop(QGuiApplication &app, const Options &options)
             }
             QCoreApplication::quit();
         });
+        int helper = 0;
+        QElapsedTimer open;
+        open.start();
+        QObject::connect(window.client(), &Client::bridgeMessage, &app, [&](quint8 type, const QByteArray &payload) {
+            if (type == bridgeproto::Hello) {
+                helper = payload.toInt();
+                qInfo("lsw-client: lsw-bridge %d is running on the Windows desktop", helper);
+                // An older one changes itself for a newer one installed meanwhile.
+                window.client()->bridge().send(bridgeproto::Hello, QByteArray::number(bridgeproto::helperVersion));
+            } else if (type == bridgeproto::DropDone && payload.size() == 1) {
+                qInfo("lsw-client: %s", payload[0] ? "Windows took the drop" : "nothing there took the drop");
+                if (!payload[0]) {
+                    notDropped(QStringLiteral("What is under the pointer in Windows doesn't take them. Copy and paste may work."));
+                }
+            }
+        });
+        // Without --drop-dir Windows gets nothing of Linux's (isolated), or has no helper.
+        window.setTakesFiles(!options.dropDir.isEmpty());
+        QObject::connect(&window, &DesktopWindow::filesDropped, &app, [&](QPoint at, const QStringList &files) {
+            // Windows starts the helper a while after signing in. One before 37
+            // misses the point on a scaled screen; only an app's connection brings a new one.
+            if (helper == 0 && open.elapsed() < 60000) {
+                notDropped(QStringLiteral("Windows is still starting. Try again in half a minute."));
+            } else if (helper < 37) {
+                notDropped(QStringLiteral("Open any Windows app once, then sign out of this desktop and open it again: lsw's helper in Windows is missing or old. Copy and paste works."));
+            } else if (!sendDropped(window.client()->bridge(), options, at, files)) {
+                notDropped(QStringLiteral("They couldn't be handed to Windows."));
+            }
+        });
+        startDesktopSelfTest(&window);
         const bool started = window.start(args, &error);
         for (QByteArray &a : args) {
             a.fill('\0');
@@ -598,6 +689,9 @@ int main(int argc, char **argv)
             client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
         } else if (type == bridgeproto::DropDone && payload.size() == 1) {
             qInfo("lsw-client: %s", payload[0] ? "the app took the drop" : "nothing there took the drop");
+            if (!payload[0]) {
+                notDropped(QStringLiteral("What is under the pointer in Windows doesn't take them. Copy and paste may work."));
+            }
             // The helper stepped in front for the drop; the app comes back.
             if (dropWindow) {
                 client.activate(dropWindow, true);
@@ -686,59 +780,12 @@ int main(int argc, char **argv)
             });
         }
     });
-    // Files dropped on a Windows app: linked into a new folder of the drop
-    // folder (nothing is copied, so a film drops as fast as a picture), and
-    // lsw-bridge drags them onto the point as Explorer would.
     rail.dropHandler = [&](quint32 id, QPoint at, const QStringList &files) {
         if (helperRunning < 12 || options.dropDir.isEmpty()) {
             return false;
         }
         dropWindow = id;
-        static int drops = 0;
-        const QString folder = QString::number(QDateTime::currentSecsSinceEpoch()) + u'-' + QString::number(++drops);
-        const QDir dir(options.dropDir);
-        if (!dir.mkpath(folder)) {
-            return false;
-        }
-        QStringList names;
-        for (const QString &file : files) {
-            QString name = QFileInfo(file).fileName();
-            if (name.isEmpty() || name.contains(u'\n') || name.contains(u'\\')) {
-                continue;
-            }
-            for (int n = 2; names.contains(name, Qt::CaseInsensitive); ++n) {
-                name = QStringLiteral("%1 %2").arg(n).arg(QFileInfo(file).fileName());
-            }
-            QString target = QFileInfo(file).canonicalFilePath();
-            bool refused = target.isEmpty();
-            for (const auto &[real, view] : std::as_const(options.readOnly)) {
-                if (target == real || target.startsWith(real + u'/')) {
-                    target = view + target.mid(real.size());
-                    break;
-                }
-                if (real.startsWith(target + u'/')) {
-                    refused = true;  // A folder holding a read-only one: not given writable.
-                }
-            }
-            // A dropped folder, while some folder is read-only: it may hold
-            // no link at all, and every folder in it must be readable, or
-            // Windows could write through a link that wasn't seen.
-            if (!refused && !options.readOnly.isEmpty() && QFileInfo(target).isDir() && !(QFileInfo(target).isReadable() && QFileInfo(target).isExecutable())) {
-                refused = true;
-            }
-            if (!refused && !options.readOnly.isEmpty() && QFileInfo(target).isDir()
-                && !std::any_of(options.readOnly.cbegin(), options.readOnly.cend(), [&](const auto &p) { return target.startsWith(p.second); })) {
-                QDirIterator it(target, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-                while (!refused && it.hasNext()) {
-                    const QFileInfo entry(it.next());
-                    refused = entry.isSymLink() || (entry.isDir() && !(entry.isReadable() && entry.isExecutable()));
-                }
-            }
-            if (!refused && QFile::link(target, dir.filePath(folder + u'/' + name))) {
-                names.append(name);
-            }
-        }
-        return !names.isEmpty() && client.bridge().send(bridgeproto::DropFiles, bridgeproto::dropFiles(at.x(), at.y(), folder, names));
+        return sendDropped(client.bridge(), options, at, files);
     };
     rail.dragOutHandler = [&](RailWindow *window, QPoint at) {
         // One at a time; a probe with no answer in ten seconds is given up.

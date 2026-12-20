@@ -5,6 +5,9 @@
 #include "input.h"
 #include "pointer.h"
 
+#include <QDropEvent>
+#include <QMimeData>
+#include <QUrl>
 #include <QCursor>
 #include <QFontMetricsF>
 #include <QGuiApplication>
@@ -94,6 +97,11 @@ bool DesktopWindow::start(const QList<QByteArray> &args, QString *error)
     return true;
 }
 
+Client *DesktopWindow::client() const
+{
+    return m_session->client();
+}
+
 QSize DesktopWindow::physicalSize() const
 {
     return (QSizeF(size()) * devicePixelRatio()).toSize();
@@ -165,6 +173,26 @@ bool DesktopWindow::event(QEvent *event)
 {
     if (event->type() == QEvent::UpdateRequest) {
         render();
+        return true;
+    }
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) {
+        auto *drop = static_cast<QDropEvent *>(event);
+        QStringList files;
+        for (const QUrl &url : drop->mimeData()->urls()) {
+            if (url.isLocalFile()) {
+                files.append(url.toLocalFile());
+            }
+        }
+        if (!m_takesFiles || !m_connected || files.isEmpty()) {
+            drop->ignore();
+            return true;
+        }
+        // Copied, never moved.
+        drop->setDropAction(Qt::CopyAction);
+        drop->accept();
+        if (event->type() == QEvent::Drop) {
+            Q_EMIT filesDropped(toRemote(drop->position()), files);
+        }
         return true;
     }
     if (event->type() == QEvent::Leave && m_bar && !m_barHide.isActive()) {
