@@ -266,6 +266,20 @@ void notDropped(const QString &why)
     QDBusConnection::sessionBus().asyncCall(notify);
 }
 
+// For sendDropped: offers the files over the fast lane, where there is one.
+std::function<void(const LentFiles::Files &)> lendOver(std::optional<Lane> &lane, Bridge &bridge, int helper)
+{
+    return [&lane, &bridge, helper](const LentFiles::Files &allowed) {
+        if (helper >= 39 && lane && !lane->ready()) {
+            lane->offer();  // Dropped just after the helper came.
+        }
+        if (helper >= 39 && lane && lane->ready()) {
+            const auto lent = std::make_shared<LentFiles>(allowed);
+            bridge.send(bridgeproto::LaneFiles, bridgeproto::u32(lane->serve([lent](int fd) { lent->serve(fd); })));
+        }
+    };
+}
+
 // Reads the arguments (password last) from standard input, keeps the
 // window's title out of them, and runs until the window closes or the
 // session ends.
@@ -306,6 +320,10 @@ int runDesktop(QGuiApplication &app, const Options &options)
             }
             QCoreApplication::quit();
         });
+        std::optional<Lane> lane;
+        if (options.lane > 2) {
+            lane.emplace(window.client(), options.lane, options.laneAddress == QLatin1String("gateway") ? QString() : options.laneAddress);
+        }
         int helper = 0;
         QElapsedTimer open;
         open.start();
@@ -316,6 +334,15 @@ int runDesktop(QGuiApplication &app, const Options &options)
                 qInfo("lsw-client: lsw-bridge %d is running on the Windows desktop", helper);
                 // An older one changes itself for a newer one installed meanwhile.
                 window.client()->bridge().send(bridgeproto::Hello, QByteArray::number(bridgeproto::helperVersion));
+                if (lane) {
+                    lane->closeAll();
+                    // Later, as for the app windows: an old helper may still be leaving.
+                    QTimer::singleShot(2000, window.client(), [&lane, &helper] {
+                        if (helper >= 39 && !lane->ready()) {
+                            lane->offer();
+                        }
+                    });
+                }
             } else if (type == bridgeproto::Pointer && payload.size() == 5) {
                 window.pointerNamed(payload);
             } else if (type == bridgeproto::DropDone && payload.size() == 1) {
@@ -334,7 +361,7 @@ int runDesktop(QGuiApplication &app, const Options &options)
                 notDropped(QStringLiteral("Windows is still starting. Try again in half a minute."));
             } else if (helper < 37) {
                 notDropped(QStringLiteral("Open any Windows app once, then sign out of this desktop and open it again: lsw's helper in Windows is missing or old. Copy and paste works."));
-            } else if (!sendDropped(window.client()->bridge(), options, at, files)) {
+            } else if (!sendDropped(window.client()->bridge(), options, at, files, lendOver(lane, window.client()->bridge(), helper))) {
                 notDropped(QStringLiteral("They couldn't be handed to Windows."));
             }
         });
@@ -656,6 +683,9 @@ int main(int argc, char **argv)
         if (type == bridgeproto::Hello) {
             qInfo("lsw-client: lsw-bridge %s is running in Windows", payload.left(32).constData());
             helperRunning = payload.toInt();
+            if (lane) {
+                lane->closeAll();
+            }
             rail.setPointerNames(helperRunning >= 38);
             rail.setNotificationsForwarded(helperRunning >= 29 && !options.isolated);
             // A little later: right after an upgrade the old helper may still
@@ -677,8 +707,7 @@ int main(int argc, char **argv)
                     client.bridge().send(bridgeproto::Details, "facts");
                     client.bridge().send(bridgeproto::Details, "usage");
                 }
-                if (version >= 36 && lane) {
-                    lane->closeAll();
+                if (version >= 36 && lane && !lane->ready()) {
                     lane->offer();
                 }
                 if (version >= 31 && disks) {
@@ -798,12 +827,7 @@ int main(int argc, char **argv)
             return false;
         }
         dropWindow = id;
-        return sendDropped(client.bridge(), options, at, files, [&](const LentFiles::Files &allowed) {
-            if (helperRunning >= 39 && lane && lane->ready()) {
-                const auto lent = std::make_shared<LentFiles>(allowed);
-                client.bridge().send(bridgeproto::LaneFiles, bridgeproto::u32(lane->serve([lent](int fd) { lent->serve(fd); })));
-            }
-        });
+        return sendDropped(client.bridge(), options, at, files, lendOver(lane, client.bridge(), helperRunning));
     };
     rail.dragOutHandler = [&](RailWindow *window, QPoint at) {
         // One at a time; a probe with no answer in ten seconds is given up.

@@ -38,7 +38,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "39";
+constexpr char version[] = "40";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1938,6 +1938,95 @@ bool dropLent(const int32_t *point, const std::string &id, bool &taken)
     return true;
 }
 
+// A video for an app that wants a path (PowerPoint): copied to this computer's
+// temporary folder over the fast lane first, as reading it from \\\\tsclient
+// takes minutes. Only large videos: an app may open what it is given and save
+// to it, and that has to reach the file in Linux. Empty when it can't be.
+std::vector<std::wstring> videosHere(const std::string &id, const std::vector<std::wstring> &lines)
+{
+    static const std::set<std::wstring> kinds{L"mp4", L"m4v", L"mov", L"avi", L"mkv", L"wmv", L"webm", L"mpg", L"mpeg", L"m2ts", L"mts", L"3gp"};
+    for (size_t i = 1; i < lines.size(); ++i) {
+        if (!kinds.count(lower(lines[i].substr(lines[i].find_last_of(L'.') + 1)))) {
+            return {};
+        }
+    }
+    LentFiles from;
+    from.id = id;
+    if (id.empty() || !from.list() || from.files.size() != lines.size() - 1) {
+        say("the dropped videos aren't on the fast lane");
+        return {};
+    }
+    uint64_t all = 0;
+    for (const auto &f : from.files) {
+        if (f.folder || f.path.find_first_of(L"\\/:") != std::wstring::npos) {
+            return {};
+        }
+        all += f.size;
+    }
+    wchar_t temp[MAX_PATH + 1] = {};
+    ULARGE_INTEGER room{};
+    if (all < 16 * 1024 * 1024) {
+        return {};
+    }
+    if (!GetTempPathW(MAX_PATH, temp) || !GetDiskFreeSpaceExW(temp, &room, nullptr, nullptr) || room.QuadPart < all + (uint64_t(1) << 30)) {
+        say("no room in Windows to copy the dropped videos first, free MB ", std::to_string(room.QuadPart >> 20).c_str());
+        return {};
+    }
+    const std::wstring base = std::wstring(temp) + L"lsw-drop";
+    CreateDirectoryW(base.c_str(), nullptr);
+    // Those of earlier days; what an app still has open stays.
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    const auto remove = [](std::wstring folder) {
+        folder.push_back(L'\0');
+        SHFILEOPSTRUCTW op{};
+        op.wFunc = FO_DELETE;
+        op.pFrom = folder.c_str();
+        op.fFlags = FOF_NO_UI;
+        SHFileOperationW(&op);
+    };
+    WIN32_FIND_DATAW old;
+    if (const HANDLE find = FindFirstFileW((base + L"\\*").c_str(), &old); find != INVALID_HANDLE_VALUE) {
+        do {
+            if (old.cFileName[0] != L'.' && fileTime(now) > fileTime(old.ftCreationTime) + 24 * uint64_t(36000000000)) {
+                remove(base + L"\\" + old.cFileName);
+            }
+        } while (FindNextFileW(find, &old));
+        FindClose(find);
+    }
+    const std::wstring folder = base + L"\\" + lines[0];
+    if (!CreateDirectoryW(folder.c_str(), nullptr)) {
+        say("no folder for the dropped videos, error ", std::to_string(GetLastError()).c_str());
+        return {};
+    }
+    std::vector<std::wstring> paths;
+    std::vector<char> block(1024 * 1024);
+    for (uint32_t i = 0; i < from.files.size(); ++i) {
+        paths.push_back(folder + L"\\" + from.files[i].path);
+        const HANDLE file = CreateFileW(paths.back().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        int64_t left = 0;
+        auto link = file == INVALID_HANDLE_VALUE ? nullptr : from.ask(i, 0, left);
+        bool ok = link != nullptr;
+        while (ok && left > 0) {
+            const auto n = DWORD(std::min<int64_t>(left, int64_t(block.size())));
+            DWORD done = 0;
+            ok = link->read(block.data(), n) && WriteFile(file, block.data(), n, &done, nullptr) && done == n;
+            left -= n;
+        }
+        if (file != INVALID_HANDLE_VALUE) {
+            CloseHandle(file);
+        }
+        if (!ok) {
+            say("a dropped video couldn't be copied over the fast lane");
+            remove(folder);
+            return {};
+        }
+        from.spare = std::move(link);
+    }
+    say("videos copied over the fast lane, files ", std::to_string(paths.size()).c_str());
+    return paths;
+}
+
 DWORD WINAPI dropThread(void *arg)
 {
     const auto [payload, laneId] = *static_cast<std::pair<std::string, std::string> *>(arg);
@@ -1961,9 +2050,19 @@ DWORD WINAPI dropThread(void *arg)
         OleUninitialize();
         return 0;
     }
+    const auto under = [&point] { return GetAncestor(WindowFromPoint({point[0], point[1]}), GA_ROOT); };
+    const HWND target = under();
+    std::vector<std::wstring> paths = videosHere(laneId, lines);
+    if (!paths.empty() && under() != target) {
+        say("another window is there now; not dropped");
+        paths.clear();
+    } else if (paths.empty()) {
+        for (size_t i = 1; i < lines.size(); ++i) {
+            paths.push_back(L"\\\\tsclient\\lsw-drop\\" + lines[0] + L"\\" + lines[i]);
+        }
+    }
     std::vector<PIDLIST_ABSOLUTE> items;
-    for (size_t i = 1; i < lines.size(); ++i) {
-        const std::wstring path = L"\\\\tsclient\\lsw-drop\\" + lines[0] + L"\\" + lines[i];
+    for (const std::wstring &path : paths) {
         if (PIDLIST_ABSOLUTE item = ILCreateFromPathW(path.c_str())) {
             items.push_back(item);
         } else {

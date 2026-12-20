@@ -297,6 +297,7 @@ void Lane::failed(quint32 id)
 
 void Lane::closeAll()
 {
+    m_offered = false;
     m_back.clear();
     std::lock_guard guard(m_state->lock);
     for (const int fd : std::as_const(m_state->waiting)) {

@@ -566,8 +566,12 @@ def open_desktop(name, m):
     STATE.mkdir(parents=True, exist_ok=True)
     log = open(STATE / f"desktop-{name}.log", "ab")
     env = dict(os.environ, QT_QPA_PLATFORM="wayland")
-    proc = subprocess.Popen([binary, "--desktop", "--app-id", f"lsw-{name}-desktop", *drops, "/args-from:stdin"],
-                            stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True)
+    lane = open_lane(m) if drops else None
+    proc = subprocess.Popen([binary, "--desktop", "--app-id", f"lsw-{name}-desktop", *drops,
+                             *(["--lane", str(lane[0].fileno()), lane[1]] if lane else []), "/args-from:stdin"],
+                            stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True, pass_fds=[lane[0].fileno()] if lane else [])
+    if lane:
+        lane[0].close()  # The client's now.
     proc.stdin.write(("\n".join(lines) + "\n").encode())
     proc.stdin.close()
     desktop_pid_file(name).write_text(f"{proc.pid}\n")

@@ -34,6 +34,7 @@ public:
     quint32 serve(std::function<void(int)> service);
     // The helper couldn't connect for `id`.
     void failed(quint32 id);
+    // Until the next offer().
     void closeAll();
     // When something last went through, in ms since the epoch.
     qint64 lastTraffic() const;

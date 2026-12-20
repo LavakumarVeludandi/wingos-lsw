@@ -4,6 +4,7 @@
 import importlib.machinery
 import importlib.util
 import os
+import socket
 import unittest
 from pathlib import Path
 
@@ -705,6 +706,33 @@ class FirstApp(unittest.TestCase):
     def test_a_line_break_adds_no_option(self):
         with self.assertRaises(lsw.Failure):
             self.given(["a\n/drive:all,/"])
+
+
+class DesktopLane(unittest.TestCase):
+    """The whole desktop has the fast lane, but not when Windows is isolated."""
+
+    def opened(self, **settings):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, socket.socket() as s, mock.patch.object(lsw, "connected", return_value=False), mock.patch.object(lsw, "make_ready"), \
+                mock.patch.object(lsw, "lookup_password", return_value="x"), mock.patch.object(lsw, "desktop_open", return_value=False), \
+                mock.patch.object(lsw, "drop_setup", return_value=(["--drop-dir", d], "/drive:lsw-drop")), mock.patch.object(lsw, "client_binary", return_value="client"), \
+                mock.patch.object(lsw, "open_lane", return_value=(s, "gateway")), mock.patch.object(lsw, "STATE", Path(d)), mock.patch.object(lsw.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            popen.return_value.pid = 1
+            fd = s.fileno()
+            lsw.open_desktop("pc", {"kind": "podman", "host": "h", "port": 1, "user": "u", **settings})
+            return fd, popen.call_args
+
+    def test_given(self):
+        fd, call = self.opened()
+        command = call.args[0]
+        self.assertEqual(command[command.index("--lane") + 1:][:2], [str(fd), "gateway"])
+        self.assertEqual(call.kwargs["pass_fds"], [fd])
+
+    def test_isolated(self):
+        _, call = self.opened(isolated=True)
+        self.assertNotIn("--lane", call.args[0])
 
 
 class DownloadProgress(unittest.TestCase):
