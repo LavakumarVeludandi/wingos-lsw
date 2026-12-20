@@ -68,6 +68,8 @@ public Q_SLOTS:
 
     // Asks Windows what it uses now; the answer goes to lsw's details file.
     bool RefreshDetails();
+    // Asks the helper for Windows' apps now; they go to lsw sync-apps.
+    bool FindApps();
 
 Q_SIGNALS:
     void WindowAdded(qulonglong windowId, const QString &title);

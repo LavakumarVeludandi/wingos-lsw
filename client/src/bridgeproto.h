@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 47;
+inline constexpr int helperVersion = 48;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -132,6 +132,8 @@ enum Type : quint8 {
     // Client to helper: connect over the lane for this u32 number, to read the
     // files copied in Windows just now (CopiedFiles in lanefiles.h).
     ClipRead = 34,
+    // Client to helper, empty: send AppTypes and AppList now (version 48).
+    AppsAgain = 35,
 };
 
 inline constexpr char lentMark[] = "lsw-lent";

@@ -349,7 +349,7 @@ class MachineView(Adw.NavigationPage):
 
     def no_apps(self):
         group = Adw.PreferencesGroup(title="Apps", description="This machine's apps aren't listed yet.", margin_top=16)
-        find = Gtk.Button(label="Find Apps in Windows", halign=Gtk.Align.START, css_classes=["pill", "suggested-action"],
+        find = Gtk.Button(label="Sync Apps", halign=Gtk.Align.START, css_classes=["pill", "suggested-action"],
                           sensitive=not self.m.get("installing"))
         find.connect("clicked", self.on_find_apps)
         group.add(find)
@@ -376,11 +376,15 @@ class MachineView(Adw.NavigationPage):
             return page
         for title, description, chosen in (
                 ("Pinned", None, [a for a in apps if a.get("pinned")]),
-                ("All Apps", "New apps you install in Windows appear here by themselves.", [a for a in apps if a.get("source") != "found"]),
+                ("All Apps", "Apps you install or remove in Windows show here by themselves while it is connected, and when it next connects.", [a for a in apps if a.get("source") != "found"]),
                 ("Other Programs", "Found on Windows' disk by WinApps.", [a for a in apps if a.get("source") == "found"])):
             if not chosen:
                 continue
             group = Adw.PreferencesGroup(title=title, description=description)
+            if title == "All Apps":
+                sync = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"], tooltip_text="Sync Apps with Windows Now")
+                sync.connect("clicked", self.on_find_apps)
+                group.set_header_suffix(sync)
             for app in chosen:
                 row = self.app_row(app)
                 group.add(row)
@@ -521,7 +525,7 @@ class MachineView(Adw.NavigationPage):
         trouble = Adw.PreferencesGroup(title="Trouble")
         for title, subtitle, callback, style in (
                 ("Show the Log", "When something doesn't open", self.on_log, []),
-                ("Find Apps Again", "Asks Windows for its list of apps", self.on_find_apps, []),
+                ("Sync Apps", "Asks Windows for its list of apps now", self.on_find_apps, []),
                 ("Forget This Machine…", "Windows itself isn't touched", self.on_remove, []),
                 *([("Delete This Windows…", "With its apps and every file in it", self.on_delete, ["error"])] if m.get("created") else [])):
             row = Adw.ActionRow(title=title, subtitle=subtitle, activatable=True, css_classes=style)
@@ -648,7 +652,7 @@ class MachineView(Adw.NavigationPage):
         if self.found_apps:
             return
         self.found_apps = True
-        self.window.toast("Asking Windows for its apps. This takes a minute…")
+        self.window.toast("Asking Windows for its apps…" if lsw.connected(self.name) else "Asking Windows for its apps. This takes a minute…")
 
         def done(count, error):
             self.found_apps = False

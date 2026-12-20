@@ -451,7 +451,16 @@ def find_apps(name, m):
     if desktop_open(name):
         raise Failure(f"The whole Windows desktop of '{name}' is open: close it first, Windows has one session per account.")
     if connected(name):
-        raise Failure(f"'{name}' is in use: its apps are listed by themselves in a moment.")
+        # The open connection asks its helper; the client saves the list as ever.
+        before = m.get("apps_synced_at")
+        if gdbus(name, "FindApps") != "(true,)":
+            raise Failure(f"'{name}' is still connecting: its apps are listed by themselves in a moment.")
+        for _ in range(60):
+            time.sleep(0.5)
+            m = machine(load(), name)[1]
+            if m.get("apps_synced_at") != before:
+                return len(m.get("apps", []))
+        raise Failure("Windows did not send its list of apps. Its helper may be older: it is updated the next time Windows connects.")
     if not setting(m, "bridge"):
         raise Failure("The list comes from lsw's helper in Windows, which is switched off for this machine.")
     setup = bridge_setup(name, m)
@@ -1656,6 +1665,7 @@ def cmd_sync_apps(a):
     added, removed = sync_apps(name, m, [f for f in found if isinstance(f, dict)])
     retyped = [a for a in m["apps"] if a["id"] in before and a.get("mime") != before[a["id"]] and has_shortcut(name, a)]
     m["apps_synced"] = True
+    m["apps_synced_at"] = time.time()
     save(data)
     wanted = added if preference("new_apps") else []
     keeping_defaults({t for app in wanted + retyped for t in app.get("mime") or []},
@@ -3389,7 +3399,7 @@ def main(argv=None):
     for option, unit in (("memory", "GB"), ("cpus", None), ("disk", "GB")):
         s.add_argument(f"--{option}", type=int, help=unit)
     s.set_defaults(func=cmd_compose)
-    s = sub.add_parser("find-apps", help="list the apps in a machine's Windows again")
+    s = sub.add_parser("find-apps", help="sync a machine's apps with Windows now (also done by itself while connected)")
     s.add_argument("machine", nargs="?")
     s.set_defaults(func=cmd_find_apps)
     sub.add_parser("autostart").set_defaults(func=cmd_autostart)  # at login

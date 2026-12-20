@@ -1172,6 +1172,27 @@ class Preferences(unittest.TestCase):
         self.assertIn(f"VERSION {lsw.VERSION} ", (Path(__file__).parent.parent / "CMakeLists.txt").read_text())
 
 
+class SyncApps(unittest.TestCase):
+    def test_now_while_connected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
+                mock.patch.object(lsw, "desktop_open", return_value=False), mock.patch.object(lsw, "connected", return_value=True), \
+                mock.patch("time.sleep"):
+            lsw.save({"default": "pc", "machines": {"pc": {"apps": [], "apps_synced_at": 1}}})
+
+            def helper_answers(name, method):  # The client runs lsw sync-apps a moment later.
+                data = lsw.load()
+                data["machines"]["pc"].update(apps=[{"id": "a"}, {"id": "b"}], apps_synced_at=2)
+                lsw.save(data)
+                return "(true,)"
+            with mock.patch.object(lsw, "gdbus", side_effect=helper_answers):
+                self.assertEqual(lsw.find_apps("pc", lsw.load()["machines"]["pc"]), 2)
+            with mock.patch.object(lsw, "gdbus", return_value="(true,)"):  # An older helper never answers.
+                self.assertRaises(lsw.Failure, lsw.find_apps, "pc", lsw.load()["machines"]["pc"])
+            with mock.patch.object(lsw, "gdbus", return_value="(false,)"):
+                self.assertRaises(lsw.Failure, lsw.find_apps, "pc", lsw.load()["machines"]["pc"])
+
+
 class Updates(unittest.TestCase):
     D = "https://github.com/LavakumarVeludandi/wingos-lsw/releases/download/"
 

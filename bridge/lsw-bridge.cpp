@@ -39,7 +39,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "47";
+constexpr char version[] = "48";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -48,7 +48,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
                    Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27,
-                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33, ClipRead = 34 };
+                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33, ClipRead = 34, AppsAgain = 35 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -193,6 +193,10 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     // The list itself is in \\tsclient\lsw-setup\linux-apps.
     if (type == LinuxApps && payload == "ready") {
         CloseHandle(CreateThread(nullptr, 0, linuxAppsThread, nullptr, 0, nullptr));
+        return;
+    }
+    if (type == AppsAgain) {
+        SetEvent(connectedEvent);  // appsThread lists them as when a connection starts.
         return;
     }
     if (type == ForceQuit && payload.size() >= 4 && payload.size() < 4 + 512) {

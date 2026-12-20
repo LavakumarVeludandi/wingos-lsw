@@ -83,8 +83,21 @@ class Window(Adw.ApplicationWindow):
 
     def tick(self):
         if self.is_visible() and not self.is_suspended():  # Also while another window is in front.
+            self.follow_apps()
             (self.machine_page() or self.home).refresh()
         return True
+
+    def follow_apps(self):
+        """Windows' apps synced in the background (lsw sync-apps) show without reopening the window."""
+        apps = lambda data: {name: m.get("apps") for name, m in data["machines"].items()}
+        try:
+            now = lsw.load()
+        except lsw.Failure:
+            return
+        if now["machines"].keys() != self.data["machines"].keys():
+            self.reload()  # One came or went.
+        elif apps(now) != apps(self.data):
+            self.changed()
 
     def toast(self, text):
         self.toasts.add_toast(Adw.Toast(title=escape(text), timeout=4))

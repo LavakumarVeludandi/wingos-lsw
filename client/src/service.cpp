@@ -115,6 +115,11 @@ bool Service::RefreshDetails()
     return m_connected && m_client->bridge().send(bridgeproto::Details, "usage");
 }
 
+bool Service::FindApps()
+{
+    return m_connected && m_client->bridge().send(bridgeproto::AppsAgain, QByteArray());
+}
+
 QString Service::Placements()
 {
     return QString::fromUtf8(QJsonDocument(Rail::placements()).toJson(QJsonDocument::Compact));

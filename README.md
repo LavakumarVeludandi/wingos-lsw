@@ -153,7 +153,7 @@ Windows needs a licence of your own; enter it in Windows' Settings.
 lsw install                  # download and set up Windows here, all by itself
 lsw install work --using libvirt   # or podman, docker; --memory, --cpus, --disk
 lsw limits work --memory 8 --cpus 4   # how much it may use, from its next start
-lsw find-apps work           # list its apps again
+lsw find-apps work           # sync its apps with Windows now
 lsw delete work              # delete a Windows lsw installed, files and all
 lsw setup-script > windows-setup.bat   # readies another Windows PC; run it there
 lsw adopt-winapps            # use an existing WinApps setup, or:
