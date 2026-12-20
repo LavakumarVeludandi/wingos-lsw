@@ -1103,6 +1103,14 @@ class ProgramsFromLinux(unittest.TestCase):
         with self.assertRaises(lsw.Failure):
             self.opened(self.home / "gone.exe", {"kind": "podman"})
 
+    def test_a_line_break_in_the_name_adds_no_option(self):
+        path = self.file("a\ndrive:all,\n.exe")
+        title = self.opened(path, {"kind": "podman"})[0][2]
+        self.assertNotRegex(title, r"\n|\\n")
+        with self.assertRaises(lsw.Failure):
+            lsw.client_options(["/app:program:a\n/drive:all,/"])
+        self.assertEqual(lsw.client_options(["/a", "/b"]), b"/a\n/b\n")
+
     def test_read_only_stays_read_only(self):
         path = self.file("a.exe")
         with mock.patch.object(lsw, "read_only_view", return_value="/view"):

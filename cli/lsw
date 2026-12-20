@@ -367,6 +367,13 @@ def open_program(name, m, file, folder=False):
     run(name, m, "msiexec.exe" if path.suffix.lower() == ".msi" else path.name, [str(path)], path.stem, copied="folder" if folder else "file")
 
 
+def client_options(lines):
+    """lsw-client's options as it reads them, one in a line: a line break in one would add another."""
+    if any(re.search(r"[\r\n\0]", line) for line in lines):
+        raise Failure("A name, path or password with a line break in it can't be passed to Windows.")
+    return ("\n".join(lines) + "\n").encode()
+
+
 def run(name, m, program, args, title=None, app=None, copied=None):
     """Opens a program of Windows or, with copied, the one in args, which is in Linux."""
     if app:
@@ -375,7 +382,7 @@ def run(name, m, program, args, title=None, app=None, copied=None):
     exe, app_id, stem = program_parts(program)
     if app:
         app_id = window_app_id(name, app)
-    title = title or stem
+    title = re.sub(r"[\x00-\x1f\x7f]", " ", title or stem)  # A file's name can have a line break in it.
     icon = (app or {}).get("icon", "")
     image = re.split(r"[\\/]", exe)[-1]
     if STORE_APP.fullmatch(program):
@@ -426,7 +433,7 @@ def run(name, m, program, args, title=None, app=None, copied=None):
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True, pass_fds=[lane[0].fileno()] if lane else [])
     if lane:
         lane[0].close()  # The client's now.
-    proc.stdin.write(("\n".join(lines) + "\n").encode())
+    proc.stdin.write(client_options(lines))
     proc.stdin.close()
     try:
         code = proc.wait(timeout=3)
@@ -459,7 +466,7 @@ def find_apps(name, m):
         proc = subprocess.Popen([binary, "--list-apps", "--machine", name, "--lsw", str(Path(__file__).resolve()), *setup[0], "/args-from:stdin"],
                                 stdin=subprocess.PIPE, stdout=log, stderr=log, env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
         try:
-            proc.communicate(("\n".join(lines) + "\n").encode(), timeout=120)
+            proc.communicate(client_options(lines), timeout=120)
         except subprocess.TimeoutExpired:
             proc.terminate()
             proc.wait()
@@ -649,7 +656,7 @@ def open_desktop(name, m):
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True, pass_fds=[lane[0].fileno()] if lane else [])
     if lane:
         lane[0].close()  # The client's now.
-    proc.stdin.write(("\n".join(lines) + "\n").encode())
+    proc.stdin.write(client_options(lines))
     proc.stdin.close()
     desktop_pid_file(name).write_text(f"{proc.pid}\n")
     try:

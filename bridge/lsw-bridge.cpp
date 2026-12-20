@@ -39,7 +39,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "46";
+constexpr char version[] = "47";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1460,6 +1460,39 @@ int openWithStoreApp(const wchar_t *id, int count, wchar_t **files)
     return SUCCEEDED(r) ? 0 : 1;
 }
 
+// Marks every file in a folder as from the internet, as Windows does with what
+// it unpacks: the checks then cover what a program brings along, too.
+bool markFromInternet(const std::wstring &folder)
+{
+    WIN32_FIND_DATAW found;
+    const HANDLE look = FindFirstFileW((folder + L"\\*").c_str(), &found);
+    if (look == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    bool ok = true;
+    do {
+        const std::wstring name = found.cFileName, path = folder + L"\\" + name;
+        if (name == L"." || name == L"..") {
+            continue;
+        }
+        if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            ok = !(found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && markFromInternet(path);
+            continue;
+        }
+        SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);  // Read-only in Linux is here, too.
+        const HANDLE mark = CreateFileW((path + L":Zone.Identifier").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        const char zone[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        DWORD wrote = 0;
+        ok = mark != INVALID_HANDLE_VALUE && WriteFile(mark, zone, sizeof(zone) - 1, &wrote, nullptr) && wrote == sizeof(zone) - 1;
+        if (mark != INVALID_HANDLE_VALUE) {
+            CloseHandle(mark);
+        }
+    } while (ok && FindNextFileW(look, &found));
+    ok = ok && GetLastError() == ERROR_NO_MORE_FILES;
+    FindClose(look);
+    return ok;
+}
+
 // Opens a program or installer that is in Linux, as if it had been downloaded
 // here: copied first, since one that runs as administrator may not see Linux'
 // files, and marked as from the internet, so Windows checks it as it does those.
@@ -1506,12 +1539,10 @@ int openProgram(const std::wstring &file, bool withFolder)
         return 1;
     }
     const std::wstring copy = folder + L"\\" + name;
-    const HANDLE mark = CreateFileW((copy + L":Zone.Identifier").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-    if (mark != INVALID_HANDLE_VALUE) {
-        const char zone[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
-        DWORD wrote;
-        WriteFile(mark, zone, sizeof(zone) - 1, &wrote, nullptr);
-        CloseHandle(mark);
+    if (!markFromInternet(folder)) {
+        say("program from Linux not opened: its files could not be marked");
+        MessageBoxW(nullptr, L"The program was copied, but not opened: Windows could not mark it as coming from outside, so it would not be checked.", L"WingOS", MB_OK | MB_ICONWARNING);
+        return 1;
     }
     SHELLEXECUTEINFOW run{};
     run.cbSize = sizeof(run);

@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 46;
+inline constexpr int helperVersion = 47;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
