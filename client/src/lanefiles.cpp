@@ -80,6 +80,7 @@ QByteArray LentFiles::list()
     m_paths.clear();
     QByteArray out;
     QStringList taken;
+    int seen = 0;
     const auto add = [&](const QFileInfo &f, const QString &as) {
         // Nothing else has contents: a pipe would never end.
         if (!f.isDir() && !f.isFile()) {
@@ -107,10 +108,16 @@ QByteArray LentFiles::list()
             continue;
         }
         const QDir dir(file);
-        QDirIterator it(file, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
+        QDirIterator it(file, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             it.next();
-            if (!it.fileInfo().canonicalFilePath().startsWith(root + u'/')) {
+            if (++seen > most) {
+                return {};
+            }
+            // A linked folder isn't entered: it could be the whole disk, and
+            // one from in here is copied where it really is.
+            const QFileInfo entry = it.fileInfo();
+            if (entry.isSymLink() && (entry.isDir() || !entry.canonicalFilePath().startsWith(root + u'/'))) {
                 continue;
             }
             QStringList parts = dir.relativeFilePath(it.filePath()).split(u'/');

@@ -113,6 +113,7 @@ private Q_SLOTS:
         QVERIFY(QFile::link(dir.filePath("secret"), dir.filePath("tree/folder")));
         QVERIFY(QFile::link(dir.filePath("tree-2/b"), dir.filePath("tree/near")));
         QVERIFY(QFile::link(dir.filePath("tree/a"), dir.filePath("tree/inside")));
+        QVERIFY(QFile::link("/", dir.filePath("tree/everything")) && QFile::link(dir.filePath("tree"), dir.filePath("tree/loop")));
         LentFiles lent({{"tree", dir.filePath("tree")}});
         const QByteArray list = lent.list();
         QCOMPARE(list.count('\n'), 3);
@@ -129,6 +130,16 @@ private Q_SLOTS:
         }
         close(pair[0]);
         there.join();
+    }
+
+    void tooManyIsNoList()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("tree")));
+        for (int i = 0; i <= LentFiles::most; ++i) {
+            QVERIFY(QFile::link("/nowhere", dir.filePath("tree/%1").arg(i)));
+        }
+        QVERIFY(LentFiles({{"tree", dir.filePath("tree")}}).list().isEmpty());
     }
 
     void aDragOutArrivesWhole()

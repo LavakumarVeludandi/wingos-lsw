@@ -11,7 +11,7 @@
 #include <mutex>
 
 // Files dropped on Windows: it may read these and what is in them, nothing
-// else: a link in a folder that leads out of it is left out. It asks with a u32 number and a u64 offset, and gets an i64 size (-1:
+// else: links in a folder to other folders, or out of it, are left out. It asks with a u32 number and a u64 offset, and gets an i64 size (-1:
 // can't) and that many bytes. Number 0xffffffff is the list: a line each, F
 // or D, size, time changed (s), path, with tabs between; line n is number n.
 class LentFiles
