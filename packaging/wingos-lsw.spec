@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        37%{?dist}
+Release:        38%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -79,6 +79,10 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-38
+- Files dropped on Explorer or the Windows desktop, and files dragged out of Windows, are copied over the encrypted fast lane
+- A drop on a window that has just opened waits until Windows has that window in its place
+
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-37
 - Presentations on two screens: the slide show and presenter view each fill the screen Windows has them on, also when they are swapped
 

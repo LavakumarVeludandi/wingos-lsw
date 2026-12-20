@@ -29,6 +29,9 @@ public:
     bool ready() const;
     // Joins a connection here to one the helper makes for `id`. When none comes, back() gets it again.
     void carry(quint32 id, int socket, std::function<void(int)> back);
+    // Gives every connection the helper makes for the number it returns to
+    // `service`, on a thread of its own, with a socket to close (lanefiles.h).
+    quint32 serve(std::function<void(int)> service);
     // The helper couldn't connect for `id`.
     void failed(quint32 id);
     void closeAll();

@@ -595,6 +595,16 @@ bool RailWindow::setRemoteFullScreen(bool full, QScreen *screen)
     return false;
 }
 
+void RailWindow::whenInPlace(std::function<void()> then, int tries)
+{
+    const bool there = m_follow.monitor < 0 && !m_sizeSettle.isActive() && !m_resizing && !m_moveSize && monitors::at(m_rail->layout(), m_frame) == monitorHere();
+    if (there || tries == 0) {
+        then();
+        return;
+    }
+    QTimer::singleShot(50, this, [this, then = std::move(then), tries] { whenInPlace(then, tries - 1); });
+}
+
 bool RailWindow::openWhereWindowsHasIt()
 {
     const int to = monitors::at(m_rail->layout(), m_frame);
@@ -871,7 +881,7 @@ bool RailWindow::event(QEvent *event)
         }
         drop->setDropAction(Qt::CopyAction);
         drop->accept();
-        m_rail->dropFiles(this, urls, false, toRemote(drop->position()));
+        whenInPlace([this, urls, at = drop->position()] { m_rail->dropFiles(this, urls, false, toRemote(at)); });
         return true;
     }
     case QEvent::NativeGesture:

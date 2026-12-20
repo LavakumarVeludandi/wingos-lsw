@@ -10,6 +10,7 @@
 #include <QTimer>
 
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -73,6 +74,7 @@ struct Lane::State {
     std::mutex lock;
     QByteArray secret;
     QHash<quint32, int> waiting;  // Connections here that wait for Windows' side.
+    std::map<quint32, std::function<void(int)>> services;
     std::set<int> open;           // Sockets being carried, to end them.
     std::atomic<int> greeting{0};
     std::atomic<qint64> traffic{0};
@@ -175,6 +177,13 @@ void Lane::State::greet(int fd)
                 local = it.value();
                 waiting.erase(it);
                 open.insert({fd, local});
+            } else if (const auto service = services.find(id); service != services.end()) {
+                int pair[2];
+                if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+                    local = pair[0];
+                    open.insert({fd, local});
+                    std::thread(service->second, pair[1]).detach();
+                }
             }
         }
     }
@@ -250,6 +259,19 @@ void Lane::carry(quint32 id, int socket, std::function<void(int)> back)
     m_back.insert(id, std::move(back));
     m_client->bridge().send(bridgeproto::LaneOpen, bridgeproto::u32(id));
     QTimer::singleShot(waitMs, this, [this, id] { failed(id); });
+}
+
+quint32 Lane::serve(std::function<void(int)> service)
+{
+    // Far from carry()'s numbers, which count up from 1.
+    static quint32 last = 0xf0000000;
+    std::lock_guard guard(m_state->lock);
+    m_state->services.emplace(++last, std::move(service));
+    // A drop still being copied is seldom this many drags old.
+    while (m_state->services.size() > 64) {
+        m_state->services.erase(m_state->services.begin());
+    }
+    return last;
 }
 
 void Lane::failed(quint32 id)

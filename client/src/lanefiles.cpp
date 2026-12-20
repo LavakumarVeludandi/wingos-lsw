@@ -1,0 +1,216 @@
+#include "lanefiles.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
+#include <QtEndian>
+
+#include <algorithm>
+#include <vector>
+
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace
+{
+constexpr size_t blockSize = 1024 * 1024, stepSize = 256 * 1024;
+
+bool readAll(int fd, void *to, size_t size)
+{
+    for (auto *p = static_cast<char *>(to); size > 0;) {
+        const ssize_t n = recv(fd, p, size, 0);
+        if (n <= 0) {
+            return false;
+        }
+        p += n;
+        size -= size_t(n);
+    }
+    return true;
+}
+
+bool sendAll(int fd, const void *from, size_t size)
+{
+    for (auto *p = static_cast<const char *>(from); size > 0;) {
+        const ssize_t n = send(fd, p, size, MSG_NOSIGNAL);
+        if (n <= 0) {
+            return false;
+        }
+        p += n;
+        size -= size_t(n);
+    }
+    return true;
+}
+
+bool sendSize(int fd, qint64 size)
+{
+    const qint64 out = qToLittleEndian(size);
+    return sendAll(fd, &out, sizeof(out));
+}
+
+// A path from Windows that stays inside the folder it is for.
+bool inside(const QString &path)
+{
+    const QStringList parts = path.split(u'/');
+    return std::none_of(parts.cbegin(), parts.cend(), [](const QString &p) { return p.isEmpty() || p == QLatin1String(".") || p == QLatin1String("..") || p.contains(QChar(0)); });
+}
+}
+
+QString LentFiles::windowsName(QString name)
+{
+    for (QChar &c : name) {
+        if (c.unicode() < 32 || QStringLiteral("<>:\"/\\|?*").contains(c)) {
+            c = u'_';
+        }
+    }
+    if (name.endsWith(u'.') || name.endsWith(u' ')) {
+        name.back() = u'_';
+    }
+    return name;
+}
+
+QByteArray LentFiles::list()
+{
+    std::lock_guard guard(m_lock);
+    if (!m_list.isEmpty()) {
+        return m_list;
+    }
+    m_paths.clear();
+    QByteArray out;
+    QStringList taken;
+    const auto add = [&](const QFileInfo &f, const QString &as) {
+        // Nothing else has contents: a pipe would never end.
+        if (!f.isDir() && !f.isFile()) {
+            return true;
+        }
+        m_paths.append(f.filePath());
+        out += (f.isDir() ? "D\t0\t" : "F\t" + QByteArray::number(f.size()) + '\t') + QByteArray::number(f.lastModified().toSecsSinceEpoch()) + '\t' + as.toUtf8() + '\n';
+        return m_paths.size() <= most;
+    };
+    for (const QString &file : m_files) {
+        const QFileInfo top(file);
+        const QString plain = windowsName(top.fileName());
+        QString name = plain;
+        for (int n = 2; taken.contains(name, Qt::CaseInsensitive); ++n) {
+            name = QStringLiteral("%1 %2").arg(n).arg(plain);
+        }
+        if (plain.isEmpty()) {
+            continue;
+        }
+        taken.append(name);
+        if (!add(top, name)) {
+            return {};
+        }
+        if (!top.isDir()) {
+            continue;
+        }
+        const QDir dir(file);
+        QDirIterator it(file, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
+        while (it.hasNext()) {
+            it.next();
+            QStringList parts = dir.relativeFilePath(it.filePath()).split(u'/');
+            std::transform(parts.begin(), parts.end(), parts.begin(), windowsName);
+            if (!add(it.fileInfo(), name + u'\\' + parts.join(u'\\'))) {
+                return {};
+            }
+        }
+    }
+    return m_list = out;
+}
+
+QString LentFiles::path(quint32 number)
+{
+    std::lock_guard guard(m_lock);
+    return m_paths.value(number);
+}
+
+void LentFiles::serve(int fd)
+{
+    std::vector<char> block(blockSize);
+    char ask[12];
+    while (readAll(fd, ask, sizeof(ask))) {
+        const quint32 number = qFromLittleEndian<quint32>(ask);
+        const qint64 from = qFromLittleEndian<qint64>(ask + 4);
+        if (number == listNumber) {
+            const QByteArray all = list();
+            if (!sendSize(fd, all.isEmpty() ? -1 : all.size()) || !sendAll(fd, all.constData(), size_t(all.size()))) {
+                break;
+            }
+            continue;
+        }
+        const int file = open(QFile::encodeName(path(number)).constData(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        struct stat about{};
+        if (file < 0 || fstat(file, &about) != 0 || !S_ISREG(about.st_mode) || from < 0 || from > about.st_size || lseek(file, from, SEEK_SET) != from) {
+            if (file >= 0) {
+                close(file);
+            }
+            if (!sendSize(fd, -1)) {
+                break;
+            }
+            continue;
+        }
+        posix_fadvise(file, from, 0, POSIX_FADV_SEQUENTIAL);
+        qint64 left = about.st_size - from;
+        bool ok = sendSize(fd, left);
+        while (ok && left > 0) {
+            const ssize_t n = read(file, block.data(), size_t(std::min<qint64>(left, qint64(block.size()))));
+            ok = n > 0 && sendAll(fd, block.data(), size_t(n));  // Shorter than it was: cut off, so it isn't taken for whole.
+            left -= n;
+        }
+        close(file);
+        if (!ok) {
+            break;
+        }
+    }
+    close(fd);
+}
+
+void receiveFiles(int fd, const QString &into)
+{
+    quint32 number = 0;
+    char kind = 0;
+    bool ok = readAll(fd, &number, sizeof(number));
+    const QString folder = into + u'/' + QString::number(qFromLittleEndian(number));
+    ok = ok && QDir().mkpath(folder);
+    std::vector<char> block(stepSize);
+    while (ok && (ok = readAll(fd, &kind, 1)) && kind != 'E') {
+        quint16 length = 0;
+        qint64 about[2];
+        ok = (kind == 'F' || kind == 'D') && readAll(fd, &length, sizeof(length));
+        QByteArray name(qFromLittleEndian(length), '\0');
+        ok = ok && readAll(fd, name.data(), size_t(name.size())) && readAll(fd, about, sizeof(about));
+        const QString path = QString::fromUtf8(name);
+        if (!ok || !inside(path)) {
+            ok = false;
+            break;
+        }
+        const QByteArray to = QFile::encodeName(folder + u'/' + path);
+        if (kind == 'D') {
+            ok = QDir().mkpath(folder + u'/' + path);
+            continue;
+        }
+        const int file = open(to.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0666);
+        ok = file >= 0;
+        for (qint64 left = qFromLittleEndian(about[0]); ok && left > 0;) {
+            const size_t n = size_t(std::min<qint64>(left, qint64(block.size())));
+            ok = readAll(fd, block.data(), n);
+            for (size_t at = 0; ok && at < n;) {
+                const ssize_t done = write(file, block.data() + at, n - at);
+                ok = done > 0;
+                at += ok ? size_t(done) : 0;
+            }
+            ok = ok && sendAll(fd, "\2", 1);
+            left -= qint64(n);
+        }
+        if (file >= 0) {
+            const timespec times[2] = {{0, UTIME_OMIT}, {time_t(qFromLittleEndian(about[1])), 0}};
+            futimens(file, times);
+            ok = close(file) == 0 && ok;
+        }
+    }
+    const char answer = ok ? 1 : 0;
+    sendAll(fd, &answer, 1);
+    close(fd);
+}

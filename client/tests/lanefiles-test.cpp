@@ -1,0 +1,141 @@
+#include "lanefiles.h"
+
+#include <QDir>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QtEndian>
+
+#include <thread>
+
+#include <sys/socket.h>
+#include <unistd.h>
+
+// Files between Windows and Linux over the fast lane, Linux's end of it.
+class LaneFilesTest : public QObject
+{
+    Q_OBJECT
+
+private:
+    static void write(const QString &path, const QByteArray &what)
+    {
+        QDir().mkpath(QFileInfo(path).path());
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(what);
+    }
+    static QByteArray read(const QString &path)
+    {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("none");
+    }
+    static QByteArray ask(int fd, quint32 number, qint64 from, qint64 &size)
+    {
+        char out[12];
+        qToLittleEndian(number, out);
+        qToLittleEndian(from, out + 4);
+        send(fd, out, sizeof(out), 0);
+        size = -2;
+        recv(fd, &size, sizeof(size), MSG_WAITALL);
+        QByteArray in(std::max<qint64>(size, 0), '\0');
+        if (size > 0) {
+            recv(fd, in.data(), size_t(size), MSG_WAITALL);
+        }
+        return in;
+    }
+    static QByteArray entry(char kind, const QByteArray &path, const QByteArray &what = {})
+    {
+        const quint16 length = qToLittleEndian(quint16(path.size()));
+        const qint64 about[2] = {qToLittleEndian(qint64(what.size())), qToLittleEndian(qint64(1700000000))};
+        return QByteArray(1, kind) + QByteArray(reinterpret_cast<const char *>(&length), 2) + path + QByteArray(reinterpret_cast<const char *>(about), 16) + what;
+    }
+    static inline int steps = 0;
+    // What lsw answers, for a drag numbered 7.
+    static int receive(const QString &into, const QByteArray &entries)
+    {
+        int pair[2];
+        socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+        std::thread there(receiveFiles, pair[1], into);
+        const quint32 number = qToLittleEndian(7u);
+        send(pair[0], &number, 4, 0);
+        send(pair[0], entries.constData(), size_t(entries.size()), MSG_NOSIGNAL);
+        shutdown(pair[0], SHUT_WR);
+        char answer = 9;
+        steps = -1;
+        do {
+            ++steps;
+            recv(pair[0], &answer, 1, MSG_WAITALL);
+        } while (answer == 2);
+        there.join();
+        close(pair[0]);
+        return answer;
+    }
+
+private Q_SLOTS:
+    void windowsReadsWhatWasDropped()
+    {
+        QTemporaryDir dir;
+        write(dir.filePath("a/one.txt"), "first");
+        write(dir.filePath("b/one.txt"), "second");
+        write(dir.filePath("tree/in: side/x.bin"), QByteArray(3000000, 'x'));
+        LentFiles lent({dir.filePath("a/one.txt"), dir.filePath("b/one.txt"), dir.filePath("tree")});
+        int pair[2];
+        socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+        std::thread there([&] { lent.serve(pair[1]); });
+        qint64 size = 0;
+        const QList<QByteArray> lines = ask(pair[0], LentFiles::listNumber, 0, size).split('\n');
+        QCOMPARE(lines.size(), 6);  // The last is empty.
+        QVERIFY(lines[0].startsWith("F\t5\t") && lines[0].endsWith("\tone.txt"));
+        QVERIFY(lines[1].startsWith("F\t6\t") && lines[1].endsWith("\t2 one.txt"));
+        QVERIFY(lines[2].startsWith("D\t0\t") && lines[2].endsWith("\ttree"));
+        QVERIFY(lines[3].startsWith("D\t0\t") && lines[3].endsWith("\ttree\\in_ side"));
+        QVERIFY(lines[4].startsWith("F\t3000000\t") && lines[4].endsWith("\ttree\\in_ side\\x.bin"));
+        QCOMPARE(ask(pair[0], 1, 0, size), "second");
+        QCOMPARE(ask(pair[0], 0, 3, size), "st");
+        QCOMPARE(ask(pair[0], 4, 0, size), QByteArray(3000000, 'x'));
+        // Not a file, and no such number.
+        ask(pair[0], 2, 0, size);
+        QCOMPARE(size, -1);
+        ask(pair[0], 5, 0, size);
+        QCOMPARE(size, -1);
+        ask(pair[0], 0, 99, size);
+        QCOMPARE(size, -1);
+        close(pair[0]);
+        there.join();
+    }
+
+    void aDragOutArrivesWhole()
+    {
+        QTemporaryDir dir;
+        QCOMPARE(receive(dir.path(), entry('F', "a.txt", "hello") + entry('D', "sub") + entry('F', "sub/ü.bin", QByteArray(2500000, 'y')) + 'E'), 1);
+        QCOMPARE(steps, 11);  // 5 bytes, and 2.5 MB.
+        QCOMPARE(read(dir.filePath("7/a.txt")), "hello");
+        QCOMPARE(read(dir.filePath("7/sub/ü.bin")), QByteArray(2500000, 'y'));
+        QCOMPARE(QFileInfo(dir.filePath("7/a.txt")).lastModified().toSecsSinceEpoch(), 1700000000);
+        // Cut off.
+        QCOMPARE(receive(dir.path(), entry('F', "b.txt", "hello")), 0);
+        QCOMPARE(receive(dir.path(), entry('F', "c.txt", "hello").chopped(2)), 0);
+    }
+
+    void nothingIsWrittenElsewhere()
+    {
+        QTemporaryDir dir;
+        for (const QByteArray &path : {QByteArray("../x"), QByteArray("/tmp/lsw-x"), QByteArray("a/../../x"), QByteArray(""), QByteArray("a//x"), QByteArray("x\0y", 3)}) {
+            QCOMPARE(receive(dir.path(), entry('F', path, "no") + 'E'), 0);
+            QCOMPARE(receive(dir.path(), entry('D', path) + 'E'), 0);
+        }
+        QVERIFY(QFile::link(dir.filePath("outside"), dir.filePath("7/link")));
+        QCOMPARE(receive(dir.path(), entry('F', "link", "no") + 'E'), 0);
+        QVERIFY(!QFile::exists(dir.filePath("outside")) && !QFile::exists(dir.filePath("x")) && !QFile::exists("/tmp/lsw-x"));
+    }
+
+    void namesWindowsTakes()
+    {
+        QCOMPARE(LentFiles::windowsName("a:b?.txt"), "a_b_.txt");
+        QCOMPARE(LentFiles::windowsName("end."), "end_");
+        QCOMPARE(LentFiles::windowsName("line\nbreak\t"), "line_break_");
+        QCOMPARE(LentFiles::windowsName("Grüße (1).pdf"), "Grüße (1).pdf");
+    }
+};
+
+QTEST_GUILESS_MAIN(LaneFilesTest)
+#include "lanefiles-test.moc"

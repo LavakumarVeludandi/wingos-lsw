@@ -2,6 +2,8 @@
 
 #include "loading.h"
 
+#include <functional>
+
 #include <QBackingStore>
 #include <QElapsedTimer>
 #include <QImage>
@@ -56,6 +58,9 @@ public:
         m_hasLocalPosition = true;
     }
     // In Windows' move or size loop from the app's own title bar or edge.
+    // Calls once Windows has the window where it is here, or after a while:
+    // a point in it means nothing to Windows before.
+    void whenInPlace(std::function<void()> then, int tries = 80);
     bool movingHere() const { return m_moveSize || m_resizing; }
     quint32 owner() const { return m_owner; }
     quint32 style() const { return m_style; }

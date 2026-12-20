@@ -16,6 +16,7 @@
 #include "client.h"
 #include "disks.h"
 #include "lane.h"
+#include "lanefiles.h"
 #include "clipboard.h"
 #include "desktopwindow.h"
 #include "rail.h"
@@ -791,6 +792,10 @@ int main(int argc, char **argv)
             return false;
         }
         dropWindow = id;
+        if (helperRunning >= 39 && lane && lane->ready()) {
+            const auto lent = std::make_shared<LentFiles>(files);
+            client.bridge().send(bridgeproto::LaneFiles, bridgeproto::u32(lane->serve([lent](int fd) { lent->serve(fd); })));
+        }
         return sendDropped(client.bridge(), options, at, files);
     };
     rail.dragOutHandler = [&](RailWindow *window, QPoint at) {
@@ -801,6 +806,9 @@ int main(int argc, char **argv)
         dragOut.asked.start();
         dragOut.window = window;
         dragOut.at = at;
+        if (helperRunning >= 39 && lane && lane->ready()) {
+            client.bridge().send(bridgeproto::LaneFiles, bridgeproto::u32(lane->serve([into = options.outDir](int fd) { receiveFiles(fd, into); })));
+        }
         client.bridge().send(bridgeproto::DragProbe, bridgeproto::point(at.x(), at.y()));
     };
     // Sent again with the helper's hello, for one that wasn't listening yet.

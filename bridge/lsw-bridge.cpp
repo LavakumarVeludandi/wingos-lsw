@@ -15,6 +15,7 @@
 #include <ole2.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+#include <shldisp.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
@@ -37,7 +38,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "38";
+constexpr char version[] = "39";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -46,7 +47,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
                    Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27,
-                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31 };
+                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -157,12 +158,20 @@ uint64_t fileTime(const FILETIME &t);
 // The drag-out thread and what it is told (see "drags out").
 DWORD dragOutThread = 0;
 constexpr UINT probeMessage = WM_APP + 2;
+std::atomic<uint32_t> dragLane{0};  // Where that drag's files go over the fast lane.
+uint32_t numberAt(const std::string &in, size_t at);
 constexpr UINT endMessage = WM_APP + 3;
 
 void handle(HANDLE, uint8_t type, const std::string &payload)
 {
+    static std::string laneFiles;  // For the drop or drag that comes next.
+    if (type == LaneFiles && payload.size() == 4) {
+        laneFiles = payload;
+        return;
+    }
     if (type == DropFiles && payload.size() > 8 && payload.size() < 1024 * 1024) {
-        CloseHandle(CreateThread(nullptr, 0, dropThread, new std::string(payload), 0, nullptr));
+        CloseHandle(CreateThread(nullptr, 0, dropThread, new std::pair<std::string, std::string>(payload, laneFiles), 0, nullptr));
+        laneFiles.clear();
         return;
     }
     // The list itself is in \\tsclient\lsw-setup\linux-apps.
@@ -211,6 +220,8 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     if (type == DragProbe && payload.size() == 8 && dragOutThread) {
         int32_t at[2];
         std::memcpy(at, payload.data(), 8);
+        dragLane = laneFiles.empty() ? 0 : numberAt(laneFiles, 0);
+        laneFiles.clear();
         PostThreadMessageW(dragOutThread, probeMessage, WPARAM(at[0]), LPARAM(at[1]));
         return;
     }
@@ -1528,10 +1539,409 @@ std::wstring wide(const std::string &s)
     return out;
 }
 
+// One connection over the fast lane that ends here rather than at Windows'
+// file sharing, for files (client/src/lanefiles.h).
+class LaneLink
+{
+public:
+    explicit LaneLink(const std::string &id)
+    {
+        EnterCriticalSection(&laneLock);
+        const std::string secret = laneSecret, address = laneAddress;
+        const uint32_t port = lanePort;
+        LeaveCriticalSection(&laneLock);
+        Carried keys;
+        if (secret.empty() || (m_socket = connectTo(address.empty() ? gateway() : address, port, 2000)) == INVALID_SOCKET || !greet(m_socket, id, secret, keys)) {
+            return;
+        }
+        m_seal = std::make_unique<LaneCipher>(keys.sealKey);
+        m_open = std::make_unique<LaneCipher>(keys.openKey);
+        ok = true;
+    }
+    ~LaneLink() { closesocket(m_socket); }
+    LaneLink(const LaneLink &) = delete;
+    LaneLink &operator=(const LaneLink &) = delete;
+
+    bool write(const void *from, size_t size)
+    {
+        for (auto *p = static_cast<const char *>(from); ok && size > 0;) {
+            const auto n = uint32_t(std::min<size_t>(size, frameMost));
+            std::memcpy(m_out.data(), &n, 4);
+            std::memcpy(m_out.data() + 4, p, n);
+            ok = m_seal->run(m_out.data(), n, true) && sendAll(m_socket, m_out.data(), 4 + n + 16);
+            p += n;
+            size -= n;
+        }
+        return ok;
+    }
+    bool read(void *to, size_t size)
+    {
+        for (auto *p = static_cast<char *>(to); ok && size > 0;) {
+            if (m_at == m_have) {
+                uint32_t n = 0;
+                ok = receiveInto(m_socket, m_in.data(), 4) && (std::memcpy(&n, m_in.data(), 4), n > 0 && n <= frameMost) && receiveInto(m_socket, m_in.data() + 4, n + 16)
+                    && m_open->run(m_in.data(), n, false);
+                m_at = 0;
+                m_have = ok ? n : 0;
+                continue;
+            }
+            const size_t n = std::min(size, m_have - m_at);
+            std::memcpy(p, m_in.data() + 4 + m_at, n);
+            m_at += n;
+            p += n;
+            size -= n;
+        }
+        return ok;
+    }
+
+    bool ok = false;
+
+private:
+    SOCKET m_socket = INVALID_SOCKET;
+    std::unique_ptr<LaneCipher> m_seal, m_open;
+    std::vector<char> m_in = std::vector<char>(4 + frameMost + 16), m_out = std::vector<char>(4 + frameMost + 16);
+    size_t m_at = 0, m_have = 0;
+};
+
+// Files in Linux, read over the fast lane.
+struct LentFiles {
+    struct File {
+        std::wstring path;
+        bool folder;
+        uint64_t size;
+        int64_t changed;  // Seconds since 1970.
+    };
+    std::string id;
+    std::vector<File> files;
+    std::unique_ptr<LaneLink> spare;  // Between two files.
+    DWORD lastRead = GetTickCount();
+
+    // A connection that is about to send a file from `from` on, `left` bytes of it.
+    std::unique_ptr<LaneLink> ask(uint32_t number, uint64_t from, int64_t &left)
+    {
+        lastRead = GetTickCount();
+        char out[12];
+        std::memcpy(out, &number, 4);
+        std::memcpy(out + 4, &from, 8);
+        for (int i = 0; i < 2; ++i) {
+            std::unique_ptr<LaneLink> link = spare ? std::move(spare) : std::make_unique<LaneLink>(id);
+            if (link->ok && link->write(out, sizeof(out)) && link->read(&left, sizeof(left))) {
+                return left < 0 ? nullptr : std::move(link);
+            }
+        }
+        return nullptr;
+    }
+
+    bool list()
+    {
+        int64_t size = 0;
+        auto link = ask(0xffffffff, 0, size);
+        if (!link || size > 64 * 1024 * 1024) {
+            return false;
+        }
+        std::string text(size_t(size), '\0');
+        if (!link->read(text.data(), text.size())) {
+            return false;
+        }
+        spare = std::move(link);
+        for (size_t at = 0; at < text.size();) {
+            const size_t end = std::min(text.find('\n', at), text.size()), one = text.find('\t', at), two = text.find('\t', one + 1), three = text.find('\t', two + 1);
+            if (three == std::string::npos || three > end) {
+                return false;
+            }
+            File f{wide(text.substr(three + 1, end - three - 1)), text[at] == 'D', std::strtoull(text.c_str() + one, nullptr, 10), std::strtoll(text.c_str() + two, nullptr, 10)};
+            if (f.path.size() >= MAX_PATH) {
+                return false;  // Longer than a drag can name.
+            }
+            files.push_back(std::move(f));
+            at = end + 1;
+        }
+        return !files.empty();
+    }
+};
+
+// One of them, as whoever takes the drop reads it.
+class LentStream : public IStream
+{
+public:
+    LentStream(std::shared_ptr<LentFiles> from, uint32_t number) : m_from(std::move(from)), m_number(number) {}
+    virtual ~LentStream()
+    {
+        if (m_link && m_link->ok && m_left == 0) {
+            m_from->spare = std::move(m_link);
+        }
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override
+    {
+        if (id == IID_IUnknown || id == IID_ISequentialStream || id == IID_IStream) {
+            *out = static_cast<IStream *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG left = --m_refs;
+        if (left == 0) {
+            delete this;
+        }
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE Read(void *to, ULONG size, ULONG *got) override
+    {
+        if (got) {
+            *got = 0;
+        }
+        if (!m_link && !(m_link = m_from->ask(m_number, m_at, m_left))) {
+            return STG_E_READFAULT;
+        }
+        const auto n = ULONG(std::min<int64_t>(size, m_left));
+        if (!m_link->read(to, n)) {
+            return STG_E_READFAULT;  // Cut off: never taken for the end.
+        }
+        m_from->lastRead = GetTickCount();
+        m_left -= n;
+        m_at += n;
+        if (got) {
+            *got = n;
+        }
+        return n == size ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER by, DWORD origin, ULARGE_INTEGER *now) override
+    {
+        const int64_t to = by.QuadPart + (origin == STREAM_SEEK_CUR ? int64_t(m_at) : origin == STREAM_SEEK_END ? int64_t(m_from->files[m_number].size) : 0);
+        if (to < 0) {
+            return STG_E_INVALIDFUNCTION;
+        }
+        if (uint64_t(to) != m_at) {
+            m_at = uint64_t(to);
+            m_link.reset();
+        }
+        if (now) {
+            now->QuadPart = m_at;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG *about, DWORD) override
+    {
+        *about = {};
+        about->type = STGTY_STREAM;
+        about->cbSize.QuadPart = m_from->files[m_number].size;
+        about->grfMode = STGM_READ;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void *, ULONG, ULONG *) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream *, ULARGE_INTEGER, ULARGE_INTEGER *, ULARGE_INTEGER *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return STG_E_INVALIDFUNCTION; }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return STG_E_INVALIDFUNCTION; }
+    HRESULT STDMETHODCALLTYPE Clone(IStream **) override { return E_NOTIMPL; }
+
+private:
+    std::shared_ptr<LentFiles> m_from;
+    uint32_t m_number;
+    std::unique_ptr<LaneLink> m_link;
+    uint64_t m_at = 0;
+    int64_t m_left = 0;
+    std::atomic<ULONG> m_refs{1};
+};
+
+// What is dragged: the files by name, and each one's contents when asked.
+// Explorer copies them in the background, with its own progress.
+class LentData : public IDataObject, public IDataObjectAsyncCapability
+{
+public:
+    explicit LentData(std::shared_ptr<LentFiles> from) : m_from(std::move(from)) {}
+    virtual ~LentData() = default;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override
+    {
+        if (id == IID_IUnknown || id == IID_IDataObject) {
+            *out = static_cast<IDataObject *>(this);
+        } else if (id == __uuidof(IDataObjectAsyncCapability)) {
+            *out = static_cast<IDataObjectAsyncCapability *>(this);
+        } else {
+            *out = nullptr;
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG left = --m_refs;
+        if (left == 0) {
+            delete this;
+        }
+        return left;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetData(FORMATETC *want, STGMEDIUM *out) override
+    {
+        *out = {};
+        const HRESULT known = QueryGetData(want);
+        if (known != S_OK) {
+            return known;
+        }
+        if (want->cfFormat == contents()) {
+            if (want->lindex < 0 || size_t(want->lindex) >= m_from->files.size() || m_from->files[size_t(want->lindex)].folder) {
+                return DV_E_LINDEX;
+            }
+            out->tymed = TYMED_ISTREAM;
+            out->pstm = new LentStream(m_from, uint32_t(want->lindex));
+            return S_OK;
+        }
+        const bool names = want->cfFormat == group();
+        const size_t size = names ? sizeof(FILEGROUPDESCRIPTORW) + (m_from->files.size() - 1) * sizeof(FILEDESCRIPTORW) : sizeof(DWORD);
+        out->hGlobal = GlobalAlloc(GHND, size);
+        if (!out->hGlobal) {
+            return E_OUTOFMEMORY;
+        }
+        out->tymed = TYMED_HGLOBAL;
+        void *at = GlobalLock(out->hGlobal);
+        if (names) {
+            auto *all = static_cast<FILEGROUPDESCRIPTORW *>(at);
+            all->cItems = UINT(m_from->files.size());
+            for (size_t i = 0; i < m_from->files.size(); ++i) {
+                const LentFiles::File &f = m_from->files[i];
+                FILEDESCRIPTORW &d = all->fgd[i];
+                d.dwFlags = DWORD(FD_ATTRIBUTES | FD_WRITESTIME | FD_PROGRESSUI | FD_UNICODE | (f.folder ? 0 : FD_FILESIZE));
+                d.dwFileAttributes = f.folder ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+                d.nFileSizeHigh = DWORD(f.size >> 32);
+                d.nFileSizeLow = DWORD(f.size);
+                const uint64_t time = uint64_t(f.changed + 11644473600) * 10000000;
+                d.ftLastWriteTime = {DWORD(time), DWORD(time >> 32)};
+                std::wcsncpy(d.cFileName, f.path.c_str(), MAX_PATH - 1);
+            }
+        } else {
+            *static_cast<DWORD *>(at) = DROPEFFECT_COPY;
+        }
+        GlobalUnlock(out->hGlobal);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC *want) override
+    {
+        if (want->dwAspect != DVASPECT_CONTENT) {
+            return DV_E_DVASPECT;
+        }
+        if (want->cfFormat == contents()) {
+            return want->tymed & TYMED_ISTREAM ? S_OK : DV_E_TYMED;
+        }
+        if (want->cfFormat == group() || want->cfFormat == effect()) {
+            return want->tymed & TYMED_HGLOBAL ? S_OK : DV_E_TYMED;
+        }
+        return DV_E_FORMATETC;
+    }
+    HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD way, IEnumFORMATETC **out) override
+    {
+        if (way != DATADIR_GET) {
+            return E_NOTIMPL;
+        }
+        const FORMATETC all[] = {{group(), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
+                                 {contents(), nullptr, DVASPECT_CONTENT, -1, TYMED_ISTREAM},
+                                 {effect(), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}};
+        return SHCreateStdEnumFmtEtc(UINT(std::size(all)), all, out);
+    }
+    HRESULT STDMETHODCALLTYPE SetData(FORMATETC *, STGMEDIUM *, BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC *, STGMEDIUM *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC *, FORMATETC *out) override
+    {
+        out->ptd = nullptr;
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC *, DWORD, IAdviseSink *, DWORD *) override { return OLE_E_ADVISENOTSUPPORTED; }
+    HRESULT STDMETHODCALLTYPE DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+    HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA **) override { return OLE_E_ADVISENOTSUPPORTED; }
+
+    HRESULT STDMETHODCALLTYPE SetAsyncMode(BOOL) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetAsyncMode(BOOL *is) override
+    {
+        *is = TRUE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE StartOperation(IBindCtx *) override
+    {
+        copying = true;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE InOperation(BOOL *is) override
+    {
+        *is = copying;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE EndOperation(HRESULT, IBindCtx *, DWORD) override
+    {
+        copying = false;
+        return S_OK;
+    }
+
+    bool copying = false;
+
+private:
+    static CLIPFORMAT group() { return CLIPFORMAT(RegisterClipboardFormatW(L"FileGroupDescriptorW")); }
+    static CLIPFORMAT contents() { return CLIPFORMAT(RegisterClipboardFormatW(L"FileContents")); }
+    static CLIPFORMAT effect() { return CLIPFORMAT(RegisterClipboardFormatW(L"Preferred DropEffect")); }
+
+    std::shared_ptr<LentFiles> m_from;
+    std::atomic<ULONG> m_refs{1};
+};
+
+// Whether the point is on Explorer or the desktop, which take files that are
+// not on a disk yet; most other apps want a path.
+bool onExplorer(const int32_t *point)
+{
+    const HWND top = GetAncestor(WindowFromPoint({point[0], point[1]}), GA_ROOT);
+    wchar_t name[64] = {};
+    GetClassNameW(top, name, 64);
+    const std::wstring kind = name;
+    return kind == L"CabinetWClass" || kind == L"Progman" || kind == L"WorkerW";
+}
+
+// Over the fast lane onto Explorer. False when that can't be, with nothing dropped.
+bool dropLent(const int32_t *point, const std::string &id, bool &taken)
+{
+    if (id.empty() || !onExplorer(point)) {
+        return false;
+    }
+    const auto from = std::make_shared<LentFiles>();
+    from->id = id;
+    if (!from->list()) {
+        say("the dropped files aren't on the fast lane");
+        return false;
+    }
+    auto *data = new LentData(from);
+    SetCursorPos(point[0], point[1]);
+    CloseHandle(CreateThread(nullptr, 0, nudgeThread, new Nudge{point[0], point[1], GetCurrentThreadId()}, 0, nullptr));
+    DropSource source;
+    DWORD effect = DROPEFFECT_NONE;
+    const HRESULT done = DoDragDrop(data, &source, DROPEFFECT_COPY, &effect);
+    taken = done == DRAGDROP_S_DROP && (effect != DROPEFFECT_NONE || data->copying);
+    say(taken ? "drop taken over the fast lane, files " : "drop not taken over the fast lane, files ", std::to_string(from->files.size()).c_str());
+    sendNow(DropDone, std::string(1, taken ? '\1' : '\0'));
+    // Explorer reads the files through this thread, until it has them all; it
+    // may first wait for an answer ("Replace the file?").
+    while (data->copying && GetTickCount() - from->lastRead < 60 * 60 * 1000) {
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 1000, QS_ALLINPUT);
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    say("the drop is copied");
+    data->Release();
+    return true;
+}
+
 DWORD WINAPI dropThread(void *arg)
 {
-    const std::string payload = *static_cast<std::string *>(arg);
-    delete static_cast<std::string *>(arg);
+    const auto [payload, laneId] = *static_cast<std::pair<std::string, std::string> *>(arg);
+    delete static_cast<std::pair<std::string, std::string> *>(arg);
     int32_t point[2];
     std::memcpy(point, payload.data(), 8);
     std::vector<std::wstring> lines;
@@ -1546,6 +1956,10 @@ DWORD WINAPI dropThread(void *arg)
     const HRESULT ole = OleInitialize(nullptr);
     if (FAILED(ole)) {
         say("OLE didn't start, error ", std::to_string(ole).c_str());
+    }
+    if (dropLent(point, laneId, taken)) {
+        OleUninitialize();
+        return 0;
     }
     std::vector<PIDLIST_ABSOLUTE> items;
     for (size_t i = 1; i < lines.size(); ++i) {
@@ -1597,10 +2011,97 @@ std::wstring outFolder(uint32_t number)
     return L"\\\\tsclient\\lsw-out\\" + std::to_wstring(number);
 }
 
+// One file or folder, and what is in it, over the fast lane (lanefiles.h).
+// `ahead`: how many steps lsw hasn't said it has.
+bool sendTree(LaneLink &link, const std::wstring &path, const std::string &as, int &ahead)
+{
+    WIN32_FILE_ATTRIBUTE_DATA about{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &about) || as.size() > 0xffff) {
+        return false;
+    }
+    const bool folder = about.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    LARGE_INTEGER size{};
+    if (!folder) {
+        file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (file == INVALID_HANDLE_VALUE || !GetFileSizeEx(file, &size)) {
+            CloseHandle(file);
+            return false;
+        }
+    }
+    const auto length = uint16_t(as.size());
+    const int64_t facts[2] = {size.QuadPart, int64_t(fileTime(about.ftLastWriteTime) / 10000000) - 11644473600};
+    std::string head(1, folder ? 'D' : 'F');
+    head.append(reinterpret_cast<const char *>(&length), 2);
+    head += as;
+    head.append(reinterpret_cast<const char *>(facts), sizeof(facts));
+    bool ok = link.write(head.data(), head.size());
+    if (!folder) {
+        std::vector<char> block(256 * 1024);
+        for (int64_t left = size.QuadPart; ok && left > 0;) {
+            const auto step = DWORD(std::min<int64_t>(left, int64_t(block.size())));
+            DWORD got = 0;
+            ok = ReadFile(file, block.data(), step, &got, nullptr) && got == step && link.write(block.data(), got);
+            left -= got;
+            char has = 0;
+            if (ok && ++ahead > 8) {
+                ok = link.read(&has, 1) && has == 2;
+                --ahead;
+            }
+        }
+        CloseHandle(file);
+        return ok;
+    }
+    WIN32_FIND_DATAW entry;
+    HANDLE find = ok ? FindFirstFileW((path + L"\\*").c_str(), &entry) : INVALID_HANDLE_VALUE;
+    if (find == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    do {
+        const std::wstring name = entry.cFileName;
+        // A link to a folder may lead back to this one.
+        if (name == L"." || name == L".." || ((entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))) {
+            continue;
+        }
+        ok = sendTree(link, path + L"\\" + name, as + "/" + utf8(name), ahead);
+    } while (ok && FindNextFileW(find, &entry));
+    FindClose(find);
+    return ok;
+}
+
+// The dragged files (each path ends in a zero) over the fast lane; false
+// when that can't be, or didn't work to the end.
+bool sendFiles(uint32_t laneId, uint32_t number, const std::wstring &paths)
+{
+    if (!laneId) {
+        return false;
+    }
+    LaneLink link(withNumber(laneId, ""));
+    bool ok = link.ok && link.write(&number, 4);
+    int ahead = 0;
+    for (size_t at = 0; ok && at < paths.size() && paths[at];) {
+        const std::wstring path = paths.c_str() + at;
+        ok = sendTree(link, path, utf8(path.substr(path.find_last_of(L'\\') + 1)), ahead);
+        at += path.size() + 1;
+    }
+    char answer = 2;
+    ok = ok && link.write("E", 1);
+    while (ok && answer == 2) {
+        ok = link.read(&answer, 1);
+    }
+    return ok && answer == 1;
+}
+
 // Real files (Explorer, most apps): copied with the shell, folders and all.
 DWORD WINAPI copyFilesThread(void *arg)
 {
     auto *job = static_cast<std::pair<uint32_t, std::wstring> *>(arg);
+    if (sendFiles(dragLane, job->first, job->second)) {
+        say("dragged out over the fast lane, drag ", std::to_string(job->first).c_str());
+        sendNow(DragCopied, withNumber(job->first, "\1"));
+        delete job;
+        return 0;
+    }
     const std::wstring to = outFolder(job->first);
     CreateDirectoryW(to.c_str(), nullptr);
     const std::wstring target = to + L'\0';

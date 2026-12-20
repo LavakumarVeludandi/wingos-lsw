@@ -46,7 +46,7 @@ qt_add_executable(lsw-client
     src/wayland.cpp src/wayland.h
     src/screens.cpp src/screens.h
     src/disks.cpp src/disks.h
-    src/lane.cpp src/lane.h src/lanecipher.h
+    src/lane.cpp src/lane.h src/lanecipher.h src/lanefiles.cpp src/lanefiles.h
     ${PROTOCOL_SOURCES}
 )
 target_include_directories(lsw-client PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
@@ -91,4 +91,8 @@ if(BUILD_TESTING)
     target_include_directories(lane-test PRIVATE src)
     target_link_libraries(lane-test PRIVATE Qt6::Test PkgConfig::CRYPTO)
     add_test(NAME lane COMMAND lane-test)
+    qt_add_executable(lanefiles-test tests/lanefiles-test.cpp src/lanefiles.cpp src/lanefiles.h)
+    target_include_directories(lanefiles-test PRIVATE src)
+    target_link_libraries(lanefiles-test PRIVATE Qt6::Test)
+    add_test(NAME lanefiles COMMAND lanefiles-test)
 endif()
