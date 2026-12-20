@@ -1,4 +1,5 @@
 #include "railwindow.h"
+#include "edges.h"
 #include "style.h"
 #include "wayland.h"
 #include "client.h"
@@ -49,6 +50,10 @@ constexpr int crossingQuietMs = 70;
 constexpr int crossingOddQuietMs = 250;
 constexpr int crossingPiecesMs = 500;
 constexpr int crossingMs = 1000;
+// While a window is resized: between two sizes sent to Windows, and the
+// longest one is waited for.
+constexpr int resizeStepMs = 25;
+constexpr int resizeWaitMs = 250;
 constexpr int crossingFadeMs = 160;
 // How long the loading window takes to fade into the app (board 9.11's
 // closing sequence, wlcomplete to wlapp).
@@ -131,6 +136,13 @@ RailWindow::RailWindow(Rail *rail, Client *client, const QString &appId)
         m_crossing.fade.start();
         requestUpdate();
     });
+    m_resizeWait.setSingleShot(true);
+    connect(&m_resizeWait, &QTimer::timeout, this, [this] {
+        m_resizeAsked = QSize();
+        if (m_resizing) {
+            resizeStep();
+        }
+    });
     m_frameSettle.setSingleShot(true);
     m_frameSettle.setInterval(frameSettleMs);
     connect(&m_frameSettle, &QTimer::timeout, this, &RailWindow::frameSettled);
@@ -181,7 +193,7 @@ void RailWindow::followScreen()
     if (!m_rail->layoutCurrent()) {
         return;
     }
-    if (m_moveSize && m_moveSizeType != RAIL_WMSZ_MOVE) {
+    if (m_resizing) {
         // Being resized across the edge of its screen: after that.
         m_screenSettle.start();
         return;
@@ -508,6 +520,7 @@ void RailWindow::unadopt()
 void RailWindow::setRemoteState(quint32 id, quint32 style, quint32 exStyle, bool popup)
 {
     m_id = id;
+    const bool resizable = (style ^ m_style) & WS_THICKFRAME;
     m_style = style;
     m_exStyle = exStyle;
     m_layered = (exStyle & WS_EX_LAYERED) && popup;
@@ -524,6 +537,9 @@ void RailWindow::setRemoteState(quint32 id, quint32 style, quint32 exStyle, bool
         // Menus and tooltips are popups of the window they belong to; they
         // never take the keyboard from it, which Windows keeps routing.
         setFlags(popup ? (Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus) : (Qt::Window | Qt::FramelessWindowHint));
+    }
+    if (resizable) {
+        updateEdges();
     }
 }
 
@@ -587,6 +603,10 @@ void RailWindow::setFrame(const QRect &frame)
     if (m_restoreSize.isValid() && !(windowStates() & Qt::WindowMaximized)) {
         return;  // setShowState() sets this one right.
     }
+    if (m_resizing) {
+        resizeAnswered();
+        return;
+    }
     if (m_moveSize || m_sizeSettle.isActive()) {
         // An answer to a size already left behind; sizeSettled() catches up.
         return;
@@ -606,7 +626,7 @@ void RailWindow::setShowState(quint32 state)
     // Restored in Windows to the size and monitor it had there before.
     const QSize wanted = m_restoreSize;
     m_restoreSize = QSize();
-    if (wanted != size() || (windowStates() & (Qt::WindowMaximized | Qt::WindowMinimized)) || m_follow.monitor >= 0 || m_moveSize) {
+    if (wanted != size() || (windowStates() & (Qt::WindowMaximized | Qt::WindowMinimized)) || m_follow.monitor >= 0 || m_moveSize || m_resizing) {
         return;
     }
     if (const int to = monitorHere(); to >= 0 && to != monitors::at(m_rail->layout(), m_frame)) {
@@ -822,7 +842,7 @@ bool RailWindow::event(QEvent *event)
         // a drag: Windows draws it at that one from now on, as apps here do.
         m_crossing.shown = false;
         m_damage = QRect(QPoint(0, 0), m_hasSurface ? m_surfaceSize : m_frame.size());
-        if (m_moveSize && m_moveSizeType == RAIL_WMSZ_MOVE && monitorHere() != monitors::at(m_rail->layout(), m_frame)) {
+        if (m_moveSize && monitorHere() != monitors::at(m_rail->layout(), m_frame)) {
             // Out of Windows' own move loop first; endLocalMoveSize() goes on.
             finishMoveSize();
             m_screenSettle.start();
@@ -833,6 +853,8 @@ bool RailWindow::event(QEvent *event)
     case QEvent::Hide:
         // A window shown again is a new toplevel to the compositor.
         m_iconSent = false;
+        qDeleteAll(m_edges);
+        m_edges.clear();
         break;
     case QEvent::UpdateRequest:
         m_updateQueued = false;
@@ -862,6 +884,7 @@ bool RailWindow::event(QEvent *event)
         if (m_moveSize) {
             finishMoveSize();
         }
+        endResize();
         break;
     case QEvent::WindowStateChange:
         if (m_id && !m_loading && !m_popup) {
@@ -888,6 +911,7 @@ bool RailWindow::event(QEvent *event)
             if (!maximized && m_showState == stateMaximized) {
                 m_client->sysCommand(m_id, SC_RESTORE);
             }
+            updateEdges();
         }
         break;
     default:
@@ -910,6 +934,7 @@ void RailWindow::exposeEvent(QExposeEvent *)
     }
     m_damage = QRect(QPoint(0, 0), m_hasSurface ? m_surfaceSize : m_frame.size());
     render();
+    updateEdges();
     // Shown: now it is on a screen, and Windows may have it on another
     // monitor (an app that opens where it was last time).
     m_screenSettle.start();
@@ -926,11 +951,9 @@ void RailWindow::resizeEvent(QResizeEvent *event)
     if (m_hasSurface) {
         m_damage = QRect(QPoint(0, 0), m_surfaceSize);
     }
-    if (m_moveSize && m_moveSizeType != RAIL_WMSZ_MOVE) {
-        m_sizeSettle.start();
-    }
+    updateEdges();
     const QSize has = logicalSize(m_frame.size());
-    if (m_id && !m_popup && !m_moveSize && !m_fullScreen && m_follow.monitor < 0 && m_frame.isValid()
+    if (m_id && !m_popup && !m_moveSize && !m_resizing && !m_fullScreen && m_follow.monitor < 0 && m_frame.isValid()
         && (std::abs(has.width() - event->size().width()) > 2 || std::abs(has.height() - event->size().height()) > 2)) {
         // Maximised, restored or snapped: Windows needs a moment to draw it.
         beginCrossing(QSize(int(std::lround(event->size().width() * scale())), int(std::lround(event->size().height() * scale()))));
@@ -949,7 +972,10 @@ void RailWindow::sizedHere()
     // maximised): Windows follows, unless the window is on its way to
     // another monitor, which sets its size there.
     if (windowStates() & Qt::WindowMaximized) {
+        m_resizing = {};
         sendWorkArea(size());
+    } else if (m_resizing) {
+        resizeStep();
     } else if (logicalSize(m_frame.size()) != size() && m_frame.isValid() && m_follow.monitor < 0) {
         if (m_showState == stateMaximized) {
             // On its way back from maximised: setShowState() goes on.
@@ -1049,7 +1075,7 @@ void RailWindow::renderRemote()
     // On its way to a screen at another scale, the last picture is still the
     // size for the one before: it fills the window until Windows has drawn it anew.
     const QSize drawn = m_hasSurface ? m_surfaceSize : m_frame.size();
-    const bool fill = m_follow.monitor >= 0 && (std::abs(drawn.width() / scale() - logical.width()) > 2 || std::abs(drawn.height() / scale() - logical.height()) > 2);
+    const bool fill = m_resizing ? (drawn - QSizeF(QSizeF(logical) * scale()).toSize()) != QSize(0, 0) : m_follow.monitor >= 0 && (std::abs(drawn.width() / scale() - logical.width()) > 2 || std::abs(drawn.height() / scale() - logical.height()) > 2);
     QRegion logicalDamage;
     if (fill || crossing) {
         logicalDamage = QRect(QPoint(0, 0), logical);
@@ -1151,6 +1177,7 @@ void RailWindow::renderRemote()
         if (!m_hasContent) {
             m_hasContent = true;
             m_rail->windowDrawn(this);
+            updateEdges();
         }
     }
     if (before > 0 && !waiting) {
@@ -1215,6 +1242,9 @@ void RailWindow::mouseMoveEvent(QMouseEvent *event)
             return;
         }
         finishMoveSize();
+    }
+    if (event->buttons() == Qt::NoButton) {
+        endResize();
     }
     m_rail->pointerOver(scale());
     const QPoint remote = toRemote(event->position());
@@ -1305,16 +1335,13 @@ void RailWindow::focusOutEvent(QFocusEvent *)
 
 void RailWindow::beginLocalMoveSize(quint16 type)
 {
-    bool started = false;
     if (type == RAIL_WMSZ_MOVE) {
-        started = startSystemMove();
+        m_moveSize = startSystemMove();
     } else if (const Qt::Edges edges = edgesFor(type)) {
-        started = startSystemResize(edges);
-    }
-    if (started) {
-        m_moveSize = true;
-        m_moveSizeType = type;
-        m_moveSizeStart = m_frame;
+        // Windows' own resize loop has the button; it is ended where it
+        // began, as the window is resized here and Windows told the sizes.
+        m_client->sendMouse(PTR_FLAGS_BUTTON1, m_pressRemote.x(), m_pressRemote.y());
+        beginResize(edges);
     }
 }
 
@@ -1395,31 +1422,93 @@ void RailWindow::finishMoveSize(bool release)
     if (release) {
         m_client->sendMouse(PTR_FLAGS_BUTTON1, m_pressRemote.x(), m_pressRemote.y());
     }
-    if (m_moveSizeType == RAIL_WMSZ_MOVE) {
+}
+
+void RailWindow::beginResize(Qt::Edges edges)
+{
+    if (!startSystemResize(edges)) {
         return;
     }
-    // Windows' answers to the size below wait for the window to settle.
+    m_resizing = edges;
+    m_resizeStart = m_frame;
+    m_resizeAsked = QSize();
+}
+
+void RailWindow::resizeStep()
+{
+    // One size at a time: the next goes once Windows has answered, so a slow
+    // app skips sizes rather than falling behind.
+    const QSize wanted(int(std::lround(width() * scale())), int(std::lround(height() * scale())));
+    if (m_resizeAsked.isValid() || wanted == m_frame.size()) {
+        return;
+    }
+    m_resizeAsked = wanted;
+    m_resizeWait.start(resizeWaitMs);
+    QRect next(m_resizeStart.topLeft(), wanted);
+    if (m_resizing & Qt::LeftEdge) {
+        next.moveLeft(m_resizeStart.left() + m_resizeStart.width() - wanted.width());
+    }
+    if (m_resizing & Qt::TopEdge) {
+        next.moveTop(m_resizeStart.top() + m_resizeStart.height() - wanted.height());
+    }
+    m_client->moveWindow(m_id, next);
+}
+
+void RailWindow::resizeAnswered()
+{
+    if (m_resizeAsked.isValid()) {
+        m_resizeWait.start(std::min(m_resizeWait.remainingTime(), resizeStepMs));
+    }
+}
+
+void RailWindow::endResize()
+{
+    if (!m_resizing) {
+        return;
+    }
+    // Windows' answers to the last size wait for the window to settle.
     m_sizeSettle.start();
-    const QSize remote(int(std::lround(width() * scale())), int(std::lround(height() * scale())));
-    const Qt::Edges edges = edgesFor(m_moveSizeType);
-    QRect next(m_moveSizeStart.topLeft(), remote);
-    if (edges & Qt::LeftEdge) {
-        next.moveLeft(m_moveSizeStart.left() + m_moveSizeStart.width() - remote.width());
+    m_resizeAsked = QSize();
+    resizeStep();
+    m_resizing = {};
+    m_resizeWait.stop();
+    m_damage = QRect(QPoint(0, 0), m_hasSurface ? m_surfaceSize : m_frame.size());
+    scheduleRender();
+}
+
+void RailWindow::updateEdges()
+{
+    const bool wanted = m_id && !m_loading && !m_popup && !m_fullScreen && m_hasContent && (m_style & WS_THICKFRAME) && isVisible()
+        && !(windowStates() & (Qt::WindowMaximized | Qt::WindowFullScreen | Qt::WindowMinimized));
+    if (!wanted) {
+        qDeleteAll(m_edges);
+        m_edges.clear();
+        return;
     }
-    if (edges & Qt::TopEdge) {
-        next.moveTop(m_moveSizeStart.top() + m_moveSizeStart.height() - remote.height());
+    if (m_edges.isEmpty()) {
+        for (const Qt::Edge side : {Qt::TopEdge, Qt::BottomEdge, Qt::LeftEdge, Qt::RightEdge}) {
+            auto *strip = new EdgeStrip(this, side);
+            strip->pressed = [this](Qt::Edges edges) {
+                m_rail->windowActivated(this, true);
+                beginResize(edges);
+            };
+            strip->free = [this] { endResize(); };
+            m_edges.append(strip);
+        }
+        // Only now: showing one exposes this window, which comes back here.
+        for (EdgeStrip *strip : QList(m_edges)) {
+            strip->show();
+        }
+        return;
     }
-    if (next != m_frame) {
-        m_client->moveWindow(m_id, next);
+    for (EdgeStrip *strip : std::as_const(m_edges)) {
+        strip->fit();
     }
 }
 
 void RailWindow::sizeSettled()
 {
-    if (m_moveSize) {
-        // The drag may still be going on: the next size the compositor
-        // gives is sent to Windows as it comes, as for a snap.
-        finishMoveSize();
+    if (m_moveSize || m_resizing) {
         return;
     }
     // Windows' last frame came while the window was still being sized:
@@ -1439,7 +1528,7 @@ void RailWindow::frameSettled()
         || (windowStates() & (Qt::WindowMaximized | Qt::WindowFullScreen | Qt::WindowMinimized))) {
         return;
     }
-    if (m_loading || m_moveSize || m_sizeSettle.isActive()) {
+    if (m_loading || m_moveSize || m_resizing || m_sizeSettle.isActive()) {
         // Still being handed over or sized here: looked at again after.
         m_frameSettle.start();
         return;

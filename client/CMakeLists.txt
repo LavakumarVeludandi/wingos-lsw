@@ -33,7 +33,7 @@ qt_standard_project_setup(REQUIRES 6.8)
 
 qt_add_executable(lsw-client
     src/main.cpp
-    src/railwindow.cpp src/railwindow.h
+    src/railwindow.cpp src/railwindow.h src/edges.h
     src/desktopwindow.cpp src/desktopwindow.h
     src/rail.cpp src/rail.h
     src/loading.cpp src/loading.h
@@ -82,6 +82,10 @@ if(BUILD_TESTING)
     target_include_directories(pointer-test PRIVATE src)
     target_link_libraries(pointer-test PRIVATE Qt6::Test Qt6::Gui)
     add_test(NAME pointer COMMAND pointer-test)
+    qt_add_executable(edges-test tests/edges-test.cpp src/edges.h)
+    target_include_directories(edges-test PRIVATE src)
+    target_link_libraries(edges-test PRIVATE Qt6::Test Qt6::Gui)
+    add_test(NAME edges COMMAND edges-test)
     # What the fast lane's encryption lets through.
     qt_add_executable(lane-test tests/lane-test.cpp src/lanecipher.h)
     target_include_directories(lane-test PRIVATE src)

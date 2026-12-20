@@ -14,6 +14,7 @@
 
 class Client;
 class QPainter;
+class EdgeStrip;
 class Rail;
 
 // One window on the desktop. It starts either as a Windows app's window
@@ -52,7 +53,7 @@ public:
         m_hasLocalPosition = true;
     }
     // In Windows' move or size loop from the app's own title bar or edge.
-    bool movingHere() const { return m_moveSize; }
+    bool movingHere() const { return m_moveSize || m_resizing; }
     quint32 owner() const { return m_owner; }
     quint32 style() const { return m_style; }
     quint32 exStyle() const { return m_exStyle; }
@@ -226,9 +227,18 @@ private:
     int m_wheelY = 0;
     int m_pinch = 0;
     bool m_moveSize = false;
-    quint16 m_moveSizeType = 0;
+    // Being resized here, by these sides.
+    Qt::Edges m_resizing;
+    QSize m_resizeAsked;
+    QTimer m_resizeWait;
+    QList<EdgeStrip *> m_edges;
+    void beginResize(Qt::Edges edges);
+    void resizeStep();
+    void resizeAnswered();
+    void endResize();
+    void updateEdges();
     QPoint m_pressRemote;
-    QRect m_moveSizeStart;
+    QRect m_resizeStart;
     // The compositor is sizing the window (an edge drag, a snap): restarted
     // by each new size, and Windows' own frames wait until it runs out so
     // they don't pull the window back to a size it has already left.
