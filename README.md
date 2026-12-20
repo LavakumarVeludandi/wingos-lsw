@@ -47,7 +47,7 @@ What is missing, and what Parallels does that lsw doesn't yet:
 ## Installing
 
 **Fedora 45:** download the package from the
-[releases page](https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows/releases)
+[releases page](https://github.com/LavakumarVeludandi/wingos-lsw/releases)
 and install it with `sudo dnf install ./wingos-lsw-*.rpm`. `lsw doctor` then
 says whether this desktop lacks anything.
 

@@ -6,7 +6,7 @@ from gi.repository import Adw, Gtk
 from .core import background, escape, lsw
 
 LOOKS = (("system", "As the Desktop", Adw.ColorScheme.DEFAULT), ("light", "Light", Adw.ColorScheme.FORCE_LIGHT), ("dark", "Dark", Adw.ColorScheme.FORCE_DARK))
-WEBSITE = "https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows"
+WEBSITE = "https://github.com/LavakumarVeludandi/wingos-lsw"
 
 
 def apply_look():

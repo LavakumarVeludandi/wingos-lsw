@@ -3,7 +3,7 @@ Version:        0.1.0
 Release:        54%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
-URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
+URL:            https://github.com/LavakumarVeludandi/wingos-lsw
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  cmake
