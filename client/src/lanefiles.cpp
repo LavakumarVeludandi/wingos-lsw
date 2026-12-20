@@ -240,7 +240,8 @@ bool CopiedFiles::read(const QString &path, qint64 size, quint64 changed, qint64
 void CopiedFiles::run(int fd)
 {
     std::unique_lock guard(m_lock);
-    if (m_ended) {
+    // One connection only, whatever Windows does: end() waits for one.
+    if (m_ended || m_running) {
         close(fd);
         return;
     }

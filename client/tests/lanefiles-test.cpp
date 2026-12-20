@@ -228,6 +228,13 @@ private Q_SLOTS:
         QCOMPARE(send(pair[0], "llo", 3, 0), 3);
         QCOMPARE(send(pair[0], &none, 8, 0), 8);
         QTRY_COMPARE(count(), 2);
+        // A second connection is turned away, and end() still waits for the first.
+        int second[2];
+        socketpair(AF_UNIX, SOCK_STREAM, 0, second);
+        copied.run(second[1]);
+        char nothing = 0;
+        QCOMPARE(recv(second[0], &nothing, 1, 0), 0);
+        close(second[0]);
         QVERIFY(copied.read("a", 5, 7, 0, 5, note));
         copied.end();
         there.join();

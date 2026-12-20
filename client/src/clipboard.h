@@ -110,7 +110,7 @@ private:
     void respond(const QByteArray &data);
     QList<QUrl> windowsFiles();
     void dropWindowsFiles();
-    void endCopied();
+    quint32 endCopied();
 
     std::mutex m_lock;
     CliprdrClientContext *m_context = nullptr;
@@ -178,5 +178,7 @@ private:
     std::mutex m_copiedLock;
     std::shared_ptr<CopiedFiles> m_copied;
     QList<CopiedFile> m_copiedList;
+    quint32 m_copiedEpoch = 0;  // One more with each end: a list from before it isn't read.
+    quint32 m_fileListEpoch = 0;  // That of m_fileList; the window's thread only.
     pcCliprdrClientFileContentsRequest m_askContents = nullptr;
 };

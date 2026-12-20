@@ -192,6 +192,7 @@ Clipboard::Clipboard(QObject *parent)
 
 Clipboard::~Clipboard()
 {
+    endCopied();
     m_worker.waitForDone();
     if (m_files) {
         cliprdr_file_context_free(m_files);
@@ -312,7 +313,7 @@ UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FO
         return context->ClientFormatListResponse(context, &response);
     }
     // The files Windows offered before are gone, whatever this list holds.
-    self->endCopied();
+    const quint32 epoch = self->endCopied();
     const bool filesWork = cliprdr_file_context_notify_new_server_format_list(self->m_files) == CHANNEL_RC_OK
         && cliprdr_file_context_has_local_support(self->m_files);
     quint32 files = 0;
@@ -347,7 +348,7 @@ UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FO
     self->replaceOffer();
     QMetaObject::invokeMethod(
         self,
-        [self, text, html, rtf, image, files] {
+        [self, text, html, rtf, image, files, epoch] {
             // Something was copied in Windows: that is what it has now.
             self->m_dropped.clear();
             self->m_dropEnd.stop();
@@ -361,6 +362,7 @@ UINT Clipboard::serverFormatList(CliprdrClientContext *context, const CLIPRDR_FO
             self->m_rtf.clear();
             self->m_image.clear();
             self->m_fileList.clear();
+            self->m_fileListEpoch = epoch;
             if (self->m_requested && QDateTime::currentMSecsSinceEpoch() - self->m_requestedAt < answerMs) {
                 // The answer still on its way is about the copy before this
                 // one. Answers do not say what they are for, so asking now
@@ -441,17 +443,21 @@ UINT Clipboard::clientFileContents(CliprdrClientContext *context, const CLIPRDR_
     return self->m_askContents(context, request);
 }
 
-void Clipboard::endCopied()
+// The number of what comes next.
+quint32 Clipboard::endCopied()
 {
+    quint32 epoch = 0;
     std::shared_ptr<CopiedFiles> copied;
     {
         std::lock_guard lock(m_copiedLock);
         copied.swap(m_copied);
         m_copiedList.clear();
+        epoch = ++m_copiedEpoch;
     }
     if (copied) {
         copied->end();
     }
+    return epoch;
 }
 
 UINT Clipboard::serverDataResponse(CliprdrClientContext *context, const CLIPRDR_FORMAT_DATA_RESPONSE *response)
@@ -618,12 +624,23 @@ QList<QUrl> Clipboard::windowsFiles()
                          quint64(f.ftLastWriteTime.dwHighDateTime) << 32 | f.ftLastWriteTime.dwLowDateTime});
         }
         const auto copied = std::make_shared<CopiedFiles>();
+        std::shared_ptr<CopiedFiles> before;
+        bool current = false;
         {
             std::lock_guard lock(m_copiedLock);
-            m_copied = copied;
-            m_copiedList = list;
+            // Not when something else was copied, or the connection ended, meanwhile.
+            current = m_fileListEpoch == m_copiedEpoch;
+            if (current) {
+                before = std::exchange(m_copied, copied);
+                m_copiedList = list;
+            }
         }
-        readCopied(copied);
+        if (before) {
+            before->end();
+        }
+        if (current) {
+            readCopied(copied);
+        }
     }
     std::free(files);
     return urls;
