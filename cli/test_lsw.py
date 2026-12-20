@@ -290,7 +290,7 @@ class AppWindow(unittest.TestCase):
 
     def test_isolate_overrules_all_but_these(self):
         self.assertEqual(set(lsw.SWITCHES) - self.core["OVERRULED"],
-                         {"sound", "start_at_login", "pause_idle", "bridge", "isolated", "share_home"})
+                         {"sound", "start_at_login", "pause_idle", "bridge", "isolated", "share_home", "tray_icons"})
 
 
 class Certificates(unittest.TestCase):
@@ -849,6 +849,29 @@ class Disks(unittest.TestCase):
         for i in at[:2]:
             self.assertEqual(lines[i + 1], "if errorlevel 1 goto nodisks")
 
+    def test_links_for_every_file_manager(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw.Path, "home", return_value=Path(d)):
+            there = Path(d) / "gvfs" / "smb-share:port=1,server=pc.localhost,share=c$"
+            other = Path(d) / "gvfs" / "smb-share:port=2,server=pc2.localhost,share=c$"
+            for p in (there, other):
+                p.mkdir(parents=True)
+                (p / "file").write_text("x")
+            lsw.link_disk("pc", {"label": "My/PC"}, "C", str(there))
+            lsw.link_disk("pc", {"label": "My/PC"}, "D", None)  # Without gvfs-fuse.
+            lsw.link_disk("pc2", {}, "C", str(other))
+            mine = Path(d) / "Windows Disks" / "My-PC"
+            self.assertEqual([x.name for x in mine.iterdir()], ["C"])
+            self.assertEqual((mine / "C" / "file").read_text(), "x")
+            (mine / "note").write_text("the user's")
+            lsw.unlink_disks("pc")
+            self.assertEqual([x.name for x in mine.iterdir()], ["note"])
+            self.assertTrue((mine.parent / "pc2" / "C" / "file").exists())
+            lsw.unlink_disks("pc2")
+            self.assertFalse((mine.parent / "pc2").exists())
+            self.assertTrue((there / "file").exists() and (other / "file").exists())
+
     def test_not_mounted_when_isolated_or_off(self):
         from unittest import mock
         for m in ({"kind": "podman", "isolated": True}, {"kind": "podman", "disks": False}):
@@ -894,6 +917,42 @@ class StoreApps(unittest.TestCase):
                 self.assertEqual(sent[3][2], lsw.gvariant_string('--open-store Microsoft.WindowsCalculator_8wekyb3d8bbwe!App "\\\\tsclient\\tmp/a b"'))
                 with self.assertRaises(lsw.Failure):
                     lsw.run("pc", {"bridge": False}, None, ["/tmp/x"], app=app)
+
+
+class Doctor(unittest.TestCase):
+    def run_doctor(self, desktop, machines):
+        from unittest import mock
+        import contextlib, io
+        out, code = io.StringIO(), 0
+        with mock.patch.object(lsw, "load", return_value={"machines": machines}), mock.patch.object(lsw, "check_desktop", return_value=desktop), \
+                contextlib.redirect_stdout(out):
+            try:
+                lsw.cmd_doctor(mock.Mock(machine=None))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue()
+
+    def test_only_what_is_needed_is_a_problem(self):
+        code, text = self.run_doctor([("Tray", False, "Turn it on.", False), ("Keyring", True, "unseen", True)], {})
+        self.assertEqual(code, 0)
+        self.assertIn("missing  Tray\n           Turn it on.", text)
+        self.assertNotIn("unseen", text)
+        self.assertEqual(self.run_doctor([("Keyring", False, "Install it.", True)], {})[0], 1)
+
+    def test_machine(self):
+        from unittest import mock
+        pc = {"kind": "remote", "host": "h", "port": 1}
+        with mock.patch.object(lsw, "lookup_password", side_effect=lsw.Failure("No password")), mock.patch.object(lsw, "port_open", return_value=False), \
+                mock.patch.object(lsw, "runtime_state", return_value=("unknown", "")):
+            self.assertEqual([c[1] for c in lsw.check_machine("pc", pc)], [False, False])
+        with mock.patch.object(lsw, "lookup_password", return_value="x"), mock.patch.object(lsw, "local_way", return_value=""), \
+                mock.patch.object(lsw, "runtime_state", return_value=("stopped", "")), mock.patch.object(lsw, "port_open") as asked:
+            self.assertTrue(all(c[1] for c in lsw.check_machine("pod", {"kind": "podman"})))
+            asked.assert_not_called()  # A stopped one can't answer, and that is no fault.
+
+    def test_tray_icons(self):
+        self.assertTrue(lsw.setting({"kind": "remote"}, "tray_icons"))
+        self.assertIn("no tray icons", lsw.lent({"kind": "podman", "tray_icons": False}))
 
 
 class StartAtLogin(unittest.TestCase):

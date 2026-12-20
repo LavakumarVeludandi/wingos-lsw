@@ -28,7 +28,9 @@ It is part of WingOS and also works on its own on any Wayland desktop.
   machine, and pages for each one, as in Windows' Settings: what it is, what it
   uses, what it shares, and what needs attention
 - Windows installed by itself, in a container or a virtual machine
-- Windows' disks in Files, and Store apps next to the others
+- Windows' disks in Files and in the folder Windows Disks, and Store apps next
+  to the others
+- `lsw doctor`, which says what this desktop or a machine lacks and what to do
 
 What is missing, and what Parallels does that lsw doesn't yet:
 [docs/parallels-parity.md](docs/parallels-parity.md). Desktop support:

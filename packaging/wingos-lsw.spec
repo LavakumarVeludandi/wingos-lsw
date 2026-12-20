@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        47%{?dist}
+Release:        48%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-linux-subsystem-for-windows
@@ -39,6 +39,7 @@ Requires:       libsecret
 # Running Windows here: a container, or a virtual machine.
 Recommends:     podman
 Recommends:     gvfs-smb
+Recommends:     gvfs-fuse
 Suggests:       libvirt-daemon-driver-qemu
 Suggests:       libvirt-client
 Suggests:       swtpm
@@ -79,6 +80,11 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-48
+- Windows' disks for every file manager and program, in the folder Windows Disks while Windows is connected
+- lsw doctor says what this desktop and each machine lack, and what to do about it
+- A switch for Windows' tray icons, for each machine
+
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-47
 - Store apps such as Photos, Paint and Media Player open files, and are in "Open With" for the types they take
 

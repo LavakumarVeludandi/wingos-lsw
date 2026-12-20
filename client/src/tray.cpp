@@ -96,7 +96,9 @@ void Tray::order(const TrayOrder &o)
     }
     if (!o.icon.isNull()) {
         item->setIcon(o.icon);
-        item->show();
+        if (iconsShown) {
+            item->show();
+        }
     }
     if (o.hasMessage) {
         notify(key, o);

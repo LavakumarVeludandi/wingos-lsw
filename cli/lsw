@@ -43,7 +43,7 @@ ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
 AUTOSTART = CONFIG_HOME / "autostart" / "org.wingos.lsw.autostart.desktop"
 APP_FOLDER = "lsw-windows"
-SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps", "camera", "disks")
+SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps", "camera", "disks", "tray_icons")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 # Pause when idle: the client disconnects after this long with no window on
@@ -378,6 +378,7 @@ def run(name, m, program, args, title=None, app=None):
     proc = subprocess.Popen([binary, "--app-id", app_id, "--title", title, "--icon", icon, "--program", image,
                              "--machine", name, "--lsw", str(Path(__file__).resolve()),
                              *(["--idle-minutes", str(IDLE_MINUTES)] if setting(m, "pause_idle") else []),
+                             *([] if setting(m, "tray_icons") else ["--no-tray-icons"]),
                              *(setup[0] if setup else []), *(["--lane", str(lane[0].fileno()), lane[1]] if lane else []), "/args-from:stdin"],
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True, pass_fds=[lane[0].fileno()] if lane else [])
     if lane:
@@ -458,8 +459,36 @@ def gio_wait(start, seconds=60):
     return result[0]
 
 
+def disk_links():
+    """The folder that shows Windows' disks to every program, not only to GNOME's: a link to each, where gvfs
+    has it as a plain folder. Links, not mounts: deleting or searching the home folder stays out of Windows."""
+    return Path.home() / "Windows Disks"
+
+
+def unlink_disks(name):
+    """Takes this machine's links away, whatever it was called then; never anything else put there."""
+    for folder in [f for f in disk_links().glob("*") if f.is_dir() and not f.is_symlink()]:
+        for link in folder.iterdir():
+            if link.is_symlink() and re.search(rf"/gvfs/smb-share:.*\bserver={re.escape(name)}\.localhost\b", os.readlink(link), re.IGNORECASE):
+                link.unlink()
+        for empty in (folder, disk_links()):
+            try:
+                empty.rmdir()
+            except OSError:
+                break  # Something is in it still.
+
+
+def link_disk(name, m, letter, there):
+    """there: the disk's folder as gvfs has it, or None without gvfs-fuse."""
+    link = disk_links() / label(name, m).replace("/", "-").lstrip(".") / letter
+    if there and not os.path.lexists(link):
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(there)
+
+
 def unmount_disks(name, keep_port=None):
     from gi.repository import Gio
+    unlink_disks(name)
     for mount, port in disk_mounts(name):
         if port != keep_port:
             gio_wait(lambda done, mount=mount: mount.unmount_with_operation(Gio.MountUnmountFlags.FORCE, None, None, done, "unmount_with_operation_finish"), 15)
@@ -497,6 +526,8 @@ def cmd_mount_disks(a):
         disk = Gio.File.new_for_uri(f"smb://{name}.localhost:{a.port}/{letter}$/")
         error = gio_wait(lambda done: disk.mount_enclosing_volume(Gio.MountMountFlags.NONE, op, None, done, "mount_enclosing_volume_finish"))
         print(f"lsw: Windows' disk {letter}: {error or 'in Files'}", file=sys.stderr)
+        if not error or disk.query_exists(None):  # There already, when only the helper connected anew.
+            link_disk(name, m, letter, disk.get_path())
 
 
 def warn_memory(name, m):
@@ -824,7 +855,7 @@ def setting(m, key):
         return bool(m[key])
     # Printers and sound are no secret from a machine on this computer; a
     # remote PC gets them only when asked.
-    return {"sound": True, "printers": m.get("kind") != "remote", "bridge": m.get("kind") != "remote",
+    return {"sound": True, "tray_icons": True, "printers": m.get("kind") != "remote", "bridge": m.get("kind") != "remote",
             "links_in_linux": m.get("kind") != "remote", "follow_theme": m.get("kind") != "remote",
             "linux_apps": m.get("kind") != "remote", "disks": m.get("kind") != "remote"}.get(key, False)
 
@@ -1693,6 +1724,8 @@ def lent(m):
         parts.append("helper")
     if setting(m, "start_at_login"):
         parts.append("starts at login")
+    if not setting(m, "tray_icons"):
+        parts.append("no tray icons")
     if setting(m, "same_folders"):
         parts.append("same folders as Linux")
     if setting(m, "links_in_linux"):
@@ -2907,6 +2940,88 @@ def cmd_status(a):
     print(f"  connected: {status['connected']}; {shown} windows on screen, {parked} kept hidden")
 
 
+def bus_offers(name):
+    """Whether something answers to a name on the session bus, or would once asked."""
+    if bus_has(name):
+        return True
+    r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
+                        "--method", "org.freedesktop.DBus.ListActivatableNames"], text=True, capture_output=True)
+    return f"'{name}'" in r.stdout
+
+
+def tray_shown():
+    watcher = "org.kde.StatusNotifierWatcher"
+    r = subprocess.run(["gdbus", "call", "--session", "--dest", watcher, "--object-path", "/StatusNotifierWatcher",
+                        "--method", "org.freedesktop.DBus.Properties.Get", watcher, "IsStatusNotifierHostRegistered"], text=True, capture_output=True)
+    return "true" in r.stdout
+
+
+def check_desktop():
+    """What lsw needs of this desktop: (what, it is there, what to do, whether lsw needs it to run at all)."""
+    def found(look):
+        try:
+            return bool(look())
+        except Failure:
+            return False
+    gnome = "gnome" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+    debian = " (gvfs-backends on Debian and Ubuntu)"
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or "/nonexistent")
+    return [
+        ("Wayland session", os.environ.get("WAYLAND_DISPLAY"), "Log in to a Wayland session: Windows apps can't be shown on X11.", True),
+        ("The Windows client", found(client_binary), "Reinstall lsw: lsw-client is missing.", True),
+        ("The Windows helper", bridge_exe(), "Reinstall lsw: lsw-bridge.exe is missing. Without it: no drag and drop, new apps, links or disks.", False),
+        ("Keyring for passwords", shutil.which("secret-tool") and bus_offers("org.freedesktop.secrets"),
+         "Install libsecret (libsecret-tools on Debian and Ubuntu) and a keyring, such as GNOME Keyring or KWallet.", True),
+        ("Notifications", bus_offers("org.freedesktop.Notifications"), "Start a notification service, such as mako or dunst.", False),
+        ("Light or dark, and opening links", bus_offers("org.freedesktop.portal.Desktop"), "Install xdg-desktop-portal and the one for your desktop.", False),
+        ("Tray for Windows' icons", tray_shown(),
+         "Install and turn on GNOME's AppIndicator extension, then log in again." if gnome else "Turn on your panel's system tray.", False),
+        ("Windows' disks", Path("/usr/share/gvfs/mounts/smb.mount").exists(), f"Install gvfs-smb{debian}.", False),
+        ("Windows' disks for every program", os.path.ismount(runtime / "gvfs"), "Install gvfs-fuse, then log in again.", False),
+        ("Read-only shared folders", shutil.which("fuse-overlayfs"), "Install fuse-overlayfs.", False),
+    ]
+
+
+def check_machine(name, m):
+    """The same for one machine, in the order it would fail. Starts nothing."""
+    out = []
+    if m["kind"] != "remote":
+        why = local_way(m["kind"])
+        out.append(("What it runs on", not why, why, True))
+        if why:
+            return out
+    try:
+        lookup_password(name)
+        out.append(("Its password", True, "", True))
+    except Failure as e:
+        out.append(("Its password", False, str(e), True))
+    state, why = runtime_state(m)
+    if m["kind"] != "remote" and state in ("stopped", "paused"):
+        out.append((f"It is {state}", True, "", True))
+    elif state == "unknown" and m["kind"] != "remote":
+        out.append(("Its state", False, why, True))
+    else:
+        out.append(("Windows answers", port_open(m), f"Nothing answers on {m['host']}:{m['port']}. Windows may still be starting; 'lsw logs {name}' shows more.", True))
+    return out
+
+
+def cmd_doctor(a):
+    data = load()
+    parts = [("This computer", check_desktop())]
+    machines = [machine(data, a.machine)] if a.machine else sorted(data["machines"].items())
+    parts += [(label(name, m), check_machine(name, m)) for name, m in machines]
+    broken = False
+    for title, checks in parts:
+        print(title)
+        for what, good, todo, needed in checks:
+            print(f"  {'ok     ' if good else 'PROBLEM' if needed else 'missing'}  {what}" + ("" if good else f"\n           {todo}"))
+            broken |= needed and not good
+    if not machines:
+        print("No Windows yet: 'lsw install' sets one up.")
+    if broken:
+        raise SystemExit(1)
+
+
 def cmd_start(a):
     name, m = machine(load(), a.machine)
     if m.get("installing"):
@@ -3055,6 +3170,9 @@ def main(argv=None):
     s.add_argument("--as", dest="name", help="the name Windows sees (default: the folder's)")
     s.add_argument("--read-only", action="store_true", help="Windows can read it but not change it")
     s.set_defaults(func=cmd_share)
+    s = sub.add_parser("doctor", help="check this desktop and your machines, and say what to do about what is missing")
+    s.add_argument("machine", nargs="?")
+    s.set_defaults(func=cmd_doctor)
     s = sub.add_parser("unshare", help="stop showing a folder to a machine")
     s.add_argument("machine")
     s.add_argument("name")

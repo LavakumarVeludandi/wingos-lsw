@@ -106,6 +106,7 @@ struct Options {
     QString links;
     // Windows' light or dark mode follows GNOME's.
     bool followTheme = false;
+    bool trayIcons = true;
     // Isolated from Linux: nothing of Linux's goes through lsw-bridge
     // either (formatted copies are its own channel, not the clipboard's).
     bool isolated = false;
@@ -150,6 +151,8 @@ Options parse(int argc, char **argv)
             o.isolated = true;
         } else if (a == "--follow-theme") {
             o.followTheme = true;
+        } else if (a == "--no-tray-icons") {
+            o.trayIcons = false;
         } else if (a == "--links" && i + 1 < argc) {
             o.links = QString::fromUtf8(argv[++i]);
         } else if (a == "--same-folders" && i + 1 < argc) {
@@ -543,6 +546,7 @@ int main(int argc, char **argv)
     Rail rail(&client, screen ? screen->devicePixelRatio() : 1.0);
     Service service(&rail, &client);
     Tray tray(&client);
+    tray.iconsShown = options.trayIcons;
     LoadingView::setMachineName(options.machine);
     std::optional<MachineMenu> machineMenu;
     if (!options.machine.isEmpty() && !options.lsw.isEmpty() && !options.prepareSession && !options.listApps) {

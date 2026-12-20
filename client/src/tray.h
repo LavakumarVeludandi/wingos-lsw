@@ -45,6 +45,9 @@ public:
     void removed(quint32 window, quint32 id);
     void clear();
 
+    // Off: their messages still come, the icons stay away.
+    bool iconsShown = true;
+
 private Q_SLOTS:
     void notificationAction(uint id, const QString &action);
     void notificationClosed(uint id, uint reason);

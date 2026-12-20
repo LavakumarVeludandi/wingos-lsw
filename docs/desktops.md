@@ -52,5 +52,6 @@ container, against the same Windows.
 ## To do
 
 - Make the KWin and Sway test runs part of the test scripts in the project.
-- `lsw doctor`: portal, tray, keyring and notifications, each with what to do.
-- A per-machine switch for tray icons.
+
+Done: `lsw doctor` (portal, tray, keyring, notifications, disks and each machine,
+with what to do), and a switch for tray icons for each machine.

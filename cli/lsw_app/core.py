@@ -33,7 +33,7 @@ SWITCH_PAGES = {
     "sharing": [
         ("isolated", "Isolate From Linux", "Shares nothing but sound; for programs you don't trust"),
         ("same_folders", "Same Folders as Linux", "Windows' Documents, Pictures, Music and Videos become yours here; what is in them moves over"),
-        ("disks", "Windows' Disks in Files", "C: and the others in Files' sidebar while Windows is connected"),
+        ("disks", "Windows' Disks in Files", "C: and the others in Files' sidebar, and in the folder Windows Disks, while Windows is connected"),
         ("links_in_linux", "Open Links in Linux", "Every link clicked in Windows opens in your browser here; Edge itself stays closed"),
         ("linux_apps", "Linux Apps in Windows", "In its Start menu and its “Open with”"),
     ],
@@ -47,6 +47,7 @@ SWITCH_PAGES = {
         ("start_at_login", "Start at Login", "Windows is ready by the time you open an app"),
         ("pause_idle", "Pause When Idle", "After 10 minutes with no Windows app open, then 10 with no connection"),
         ("follow_theme", "Light or Dark as Linux", "Windows and its apps switch when your desktop does"),
+        ("tray_icons", "Windows' Tray Icons", "In this desktop's tray; off, their messages still come"),
         ("bridge", "Windows Helper", "Needed for new apps in the app grid, drag and drop, links and disks"),
     ],
 }
