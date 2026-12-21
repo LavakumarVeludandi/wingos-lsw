@@ -150,6 +150,7 @@ private:
     // The size the window is on its way to, or has.
     QSize intendedSize() const;
     void renderRemote();
+    static bool blackEdges(const uchar *data, int stride, QSize size);
     void sendButton(QMouseEvent *event, bool down);
     void releaseKeys();
     void sendIcon();
@@ -194,6 +195,9 @@ private:
     // A popup's own transparency, looked at once in its first picture.
     bool m_alpha = false;
     bool m_alphaChecked = false;
+    // Windows 11 leaves the left, right and bottom pixel of a window black once
+    // the helper has taken its border away: they show the pixels next to them.
+    bool m_blackEdges = false;
     QRect m_frame;
     // The smallest and largest sizes Windows last gave, in its pixels, and
     // the scale they were turned into sizes here at: a window that goes to

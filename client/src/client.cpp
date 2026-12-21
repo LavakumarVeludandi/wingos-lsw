@@ -804,6 +804,18 @@ struct ClientCallbacks {
                          int(surface->mappedHeight ? std::min(surface->mappedHeight, surface->height) : surface->height));
         if (!damage.isEmpty()) {
             self->queueSurfaceDamage(surface->windowId, surface->surfaceId, damage, size);
+            if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
+                // How many pictures a second Windows sends, beside how many are shown.
+                static QElapsedTimer second;
+                static int pictures = 0;
+                ++pictures;
+                if (!second.isValid()) {
+                    second.start();
+                } else if (second.elapsed() >= 1000) {
+                    qInfo("gfx: %d window pictures in %lld ms", pictures, second.restart());
+                    pictures = 0;
+                }
+            }
         }
         return CHANNEL_RC_OK;
     }

@@ -1310,6 +1310,35 @@ void RailWindow::renderLoading()
     }
 }
 
+// The bottom pixel line of a window all black, its sides black below the title
+// bar and its top line not: the empty border of a Windows 11 window, not
+// something drawn.
+bool RailWindow::blackEdges(const uchar *data, int stride, QSize size)
+{
+    if (size.width() < 16 || size.height() < 16) {
+        return false;
+    }
+    auto at = [&](int x, int y) { return reinterpret_cast<const quint32 *>(data + qsizetype(y) * stride)[x] & 0xffffffu; };
+    const int right = size.width() - 1;
+    const int bottom = size.height() - 1;
+    for (const int y : {size.height() / 2, bottom - 1}) {
+        if (at(0, y) || at(right, y)) {
+            return false;
+        }
+    }
+    for (int x = 0; x <= right; ++x) {
+        if (at(x, bottom)) {
+            return false;
+        }
+    }
+    for (int x = 0; x <= right; ++x) {
+        if (at(x, 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void RailWindow::renderRemote()
 {
     if (m_damage.isEmpty() && !m_crossing.fade.isValid()) {
@@ -1330,6 +1359,22 @@ void RailWindow::renderRemote()
     // size for the one before: it fills the window until Windows has drawn it anew.
     const QSize drawn = m_hasSurface ? m_surfaceSize : m_frame.size();
     const bool fill = m_follow.monitor >= 0 && (std::abs(drawn.width() / scale() - logical.width()) > 2 || std::abs(drawn.height() / scale() - logical.height()) > 2);
+    const bool edges = m_blackEdges && m_hasSurface && !m_popup && !m_fullScreen;
+    if (edges && !m_damage.isEmpty()) {
+        // What is next to an edge changed: so does the edge that copies it.
+        const QRect all(QPoint(0, 0), m_surfaceSize);
+        for (const QRect &r : QRegion(m_damage)) {
+            if (r.left() <= 1) {
+                m_damage += QRect(0, r.top(), 1, r.height());
+            }
+            if (r.right() >= all.right() - 1) {
+                m_damage += QRect(all.right(), r.top(), 1, r.height());
+            }
+            if (r.bottom() >= all.bottom() - 1) {
+                m_damage += QRect(r.left(), all.bottom(), r.width(), 1);
+            }
+        }
+    }
     QRegion logicalDamage;
     if (fill || crossing) {
         logicalDamage = QRect(QPoint(0, 0), logical);
@@ -1347,6 +1392,12 @@ void RailWindow::renderRemote()
     const bool exact = image && !fill && std::abs(dpr - scale()) < 0.01;
     bool opaque = !m_layered && !m_alpha;
     auto copy = [&](const uchar *data, int stride, QSize size) {
+        const bool black = opaque && !m_popup && !m_fullScreen && blackEdges(data, stride, size);
+        if (black != m_blackEdges) {
+            m_blackEdges = black;
+            m_damage = QRect(QPoint(0, 0), size);  // Edges drawn the other way next time.
+            scheduleRender();
+        }
         if (exact) {
             const QSize bounds = image->size().boundedTo(size);
             for (const QRect &l : logicalDamage) {
@@ -1363,6 +1414,20 @@ void RailWindow::renderRemote()
                     }
                 }
             }
+            if (black && bounds == size && size.width() > 2 && size.height() > 2) {
+                const int right = size.width() - 1;
+                const int bottom = size.height() - 1;
+                for (int y = 0; y <= bottom; ++y) {
+                    auto *row = reinterpret_cast<quint32 *>(image->scanLine(y));
+                    if (!(row[0] & 0xffffffu)) {
+                        row[0] = row[1];
+                    }
+                    if (!(row[right] & 0xffffffu)) {
+                        row[right] = row[right - 1];
+                    }
+                }
+                std::memcpy(image->scanLine(bottom), image->scanLine(bottom - 1), size_t(size.width()) * 4);
+            }
         } else {
             // This screen's scale is not the one Windows draws at (the window
             // is on another screen): scaled, which costs some sharpness.
@@ -1371,7 +1436,9 @@ void RailWindow::renderRemote()
             p.setRenderHint(QPainter::SmoothPixmapTransform);
             p.setClipRegion(logicalDamage);
             p.setCompositionMode(QPainter::CompositionMode_Source);
-            p.drawImage(fill ? QRectF(QPointF(0, 0), logical) : QRectF(0, 0, size.width() / scale(), size.height() / scale()), source);
+            const QRectF to = fill ? QRectF(QPointF(0, 0), logical) : QRectF(0, 0, size.width() / scale(), size.height() / scale());
+            // Black edges: the picture without them, a pixel wider and taller.
+            p.drawImage(to, source, black ? QRectF(1, 0, size.width() - 2, size.height() - 1) : QRectF(QPointF(0, 0), QSizeF(size)));
         }
     };
     bool ok = false;

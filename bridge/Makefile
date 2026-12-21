@@ -2,4 +2,4 @@
 CXX = x86_64-w64-mingw32-g++
 CXXFLAGS = -O2 -std=c++20 -Wall -Wextra -municode -static -mwindows -s
 lsw-bridge.exe: lsw-bridge.cpp
-	$(CXX) $(filter-out -municode,$(CXXFLAGS)) -o $@ $< -lwtsapi32 -lpsapi -lshell32 -ladvapi32 -lole32 -luuid -lgdi32 -luser32 -lws2_32 -lshlwapi -liphlpapi -lbcrypt
+	$(CXX) $(filter-out -municode,$(CXXFLAGS)) -o $@ $< -lwtsapi32 -lpsapi -lshell32 -ladvapi32 -lole32 -luuid -lgdi32 -luser32 -lws2_32 -lshlwapi -liphlpapi -lbcrypt -ldwmapi

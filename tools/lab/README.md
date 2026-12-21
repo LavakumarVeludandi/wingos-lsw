@@ -11,3 +11,12 @@ Output goes to `~/.cache/lsw-lab`. The Windows password comes from the keyring.
   `GSHELL=1` uses a hidden GNOME Shell with `extension/` instead of plain mutter,
   and `STEPS` (JSON) moves a virtual mouse: see `extension/extension.js`.
   Also: `SCREEN=WxH`, `MAX=seconds`, `NOTRAY=1`.
+
+Delay from mouse to picture: `GSHELL=1 STEPS='[["sweep",100,100,800,500,1500]]' python3 lab.py follow.ps1 f1`,
+then `python3 lag.py f1`.
+Also: INSTALL=1 puts this lab's lsw-bridge.exe into Windows.
+Also: RDP="/network:lan ..." adds FreeRDP options.
+
+Other measures: `rate.py RUN` (pictures a second per window, e.g. with `spin.ps1`), `resize.py RUN`
+(after `edge` steps), `clean.ps1` ends lab windows left running in Windows, `set-fps.ps1` sets
+DWMFRAMEINTERVAL from `share/fps.txt` (with a `click` on the permission prompt's Yes).

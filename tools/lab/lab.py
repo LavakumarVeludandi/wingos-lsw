@@ -14,7 +14,7 @@ frames = f'{C}/frames/{run}'; shutil.rmtree(frames, ignore_errors=True); os.make
 lane = None if os.environ.get('NOLANE') else m.open_lane(x)
 ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 lines = m.connection_lines(x) + [rf"/app:program:{ps},name:Test,cmd:-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File \\tsclient\lab\{script}",
-                                 f"/drive:lab,{C}/share", f"/drive:lsw-setup,{C}/share", f"/drive:lsw-drop,{C}/drop", f"/drive:lsw-out,{C}/out", f"/p:{pw}"]
+                                 f"/drive:lab,{C}/share", f"/drive:lsw-setup,{C}/share", f"/drive:lsw-drop,{C}/drop", f"/drive:lsw-out,{C}/out", f"/p:{pw}"] + os.environ.get("RDP", "").split()
 out = pathlib.Path(C + '/share/out.txt'); out.write_text(''); pathlib.Path(C + '/share/stop.txt').unlink(missing_ok=True)
 log = open(f'{C}/{run}.log', 'wb'); steps = f'{C}/steps.log'; open(steps, 'w').close()
 env = dict(os.environ, XDG_RUNTIME_DIR=C + '/rt', WAYLAND_DISPLAY='lab', QT_QPA_PLATFORM='wayland', LSW_DEBUG='1', QT_FORCE_STDERR_LOGGING='1',
@@ -28,7 +28,7 @@ if os.environ.get('GSHELL'):
     shutil.copy(HERE + '/extension/extension.js', ext)
     version = subprocess.run(['gnome-shell', '--version'], capture_output=True, text=True).stdout.split()[-1].split('.')[0]
     json.dump({'uuid': 'drive@lab', 'name': 'drive', 'description': 'lab', 'shell-version': [version]}, open(ext + '/metadata.json', 'w'))
-    open(f'{g}/config/glib-2.0/settings/keyfile', 'w').write("[org/gnome/shell]\nenabled-extensions=['drive@lab']\ndisable-user-extensions=false\nwelcome-dialog-last-shown-version='999'\n")
+    open(f'{g}/config/glib-2.0/settings/keyfile', 'w').write("[org/gnome/shell]\nenabled-extensions=['drive@lab']\ndisable-user-extensions=false\nwelcome-dialog-last-shown-version='999'\n[org/gnome/desktop/interface]\nenable-hot-corners=false\n")
     env.update(XDG_CONFIG_HOME=g + '/config', XDG_DATA_HOME=g + '/data', GSETTINGS_BACKEND='keyfile', STEPS=os.environ.get('STEPS', '[]'))
     shell = ['gnome-shell', '--headless', '--wayland', '--no-x11', '--wayland-display', 'lab', '--virtual-monitor', screen]
 else:
@@ -38,8 +38,8 @@ for _ in range(100):
     if os.path.exists(C + '/rt/lab'):
         break
     time.sleep(.2)
-c = subprocess.Popen([os.environ.get('CLIENT', C + '/build/lsw-client'), *(['--no-tray-icons'] if os.environ.get('NOTRAY') else []), '--app-id', 'lsw-lab',
-                      '--title', 'Lab', '--program', 'powershell.exe', '--drop-dir', C + '/drop', '--out-dir', C + '/out',
+c = subprocess.Popen([os.environ.get('CLIENT', C + '/build/lsw-client'), *(['--no-tray-icons'] if os.environ.get('NOTRAY') else []), *(['--bridge-setup', 'install'] if os.environ.get('INSTALL') else []), '--app-id', 'lsw-lab',
+                      '--title', 'Lab', '--program', os.environ.get('IMAGE', 'powershell.exe'), '--drop-dir', C + '/drop', '--out-dir', C + '/out',
                       *(['--lane', str(lane[0].fileno()), lane[1]] if lane else []), '/args-from:stdin'],
                      stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, pass_fds=[lane[0].fileno()] if lane else [])
 if lane:
@@ -53,6 +53,7 @@ while time.time() < end and c.poll() is None:
         break
     time.sleep(.5)
 pathlib.Path(C + '/share/stop.txt').write_text('x'); time.sleep(2)
+shutil.copy(steps, frames)
 print('lane', bool(lane), 'finished', done, 'client', c.poll(), 'frames', len(os.listdir(frames)))
 c.terminate()
 try:

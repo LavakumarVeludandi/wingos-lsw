@@ -20,6 +20,7 @@
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <wtsapi32.h>
+#include <dwmapi.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -39,7 +40,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "48";
+constexpr char version[] = "49";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1596,6 +1597,41 @@ std::string appList(const std::wstring folders[2])
         out += icon;
     }
     return out;
+}
+
+// ---------------------------------------------------------------- edges
+
+// Windows 11 rounds every window's corners and draws a 1 px border round it.
+// A RemoteApp window's picture has both, with black where the corners are cut
+// off: on Linux they make a dark frame no Linux window has. Square corners and
+// no border, as each window shows (Windows 10 knows neither and ignores it).
+void squareEdges(HWND w)
+{
+    if (GetAncestor(w, GA_ROOT) != w || (GetWindowLongPtrW(w, GWL_STYLE) & WS_CHILD)) {
+        return;
+    }
+    const DWORD corners = 1;              // DWMWCP_DONOTROUND
+    const COLORREF border = 0xFFFFFFFE;   // DWMWA_COLOR_NONE
+    DwmSetWindowAttribute(w, 33, &corners, sizeof(corners));  // DWMWA_WINDOW_CORNER_PREFERENCE
+    DwmSetWindowAttribute(w, 34, &border, sizeof(border));    // DWMWA_BORDER_COLOR
+}
+
+void CALLBACK windowShown(HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG child, DWORD, DWORD)
+{
+    if (w && object == OBJID_WINDOW && child == CHILDID_SELF) {
+        squareEdges(w);
+    }
+}
+
+DWORD WINAPI edgesThread(void *)
+{
+    EnumWindows([](HWND w, LPARAM) -> BOOL { squareEdges(w); return TRUE; }, 0);
+    SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, windowShown, 0, 0, WINEVENT_OUTOFCONTEXT);
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        DispatchMessageW(&m);
+    }
+    return 0;
 }
 
 // Sends the app list when a connection starts, and again when the Start
@@ -4092,6 +4128,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     CloseHandle(CreateThread(nullptr, 0, copiedLoop, nullptr, 0, &copiedThread));
     CloseHandle(CreateThread(nullptr, 0, channelThread, nullptr, 0, nullptr));
     CloseHandle(CreateThread(nullptr, 0, appsThread, nullptr, 0, nullptr));
+    CloseHandle(CreateThread(nullptr, 0, edgesThread, nullptr, 0, nullptr));
     CloseHandle(CreateThread(nullptr, 0, dragOutLoop, nullptr, 0, &dragOutThread));
     // A newer helper being installed asks this one to make way.
     HANDLE quit = CreateEventW(nullptr, TRUE, FALSE, quitName);
