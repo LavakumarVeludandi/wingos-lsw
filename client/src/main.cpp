@@ -30,6 +30,7 @@
 #include "tray.h"
 
 #include <algorithm>
+#include <chrono>
 #include <optional>
 
 #include <QBuffer>
@@ -290,9 +291,10 @@ void readPictures(int fd, Rail *rail)
         bytes += rows.size();
         quint32 id;
         std::memcpy(&id, head, 4);
-        QMetaObject::invokeMethod(rail, [rail, id, window = QSize(head[2], head[3]), rect = QRect(head[4], head[5], head[6], head[7]), rows] {
+        const qint64 arrived = std::chrono::steady_clock::now().time_since_epoch().count();
+        QMetaObject::invokeMethod(rail, [rail, id, window = QSize(head[2], head[3]), rect = QRect(head[4], head[5], head[6], head[7]), rows, arrived] {
             if (RailWindow *w = rail->window(id)) {
-                w->lanePicture(window, rect, rows);
+                w->lanePicture(window, rect, rows, arrived);
             }
         });
         if (second.elapsed() >= 1000 && qEnvironmentVariableIsSet("LSW_DEBUG")) {

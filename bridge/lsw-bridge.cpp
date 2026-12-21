@@ -40,7 +40,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "53";
+constexpr char version[] = "79";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -159,7 +159,7 @@ void tunnel(uint8_t type, const std::string &payload);
 void closeTunnels();
 void setLane(const std::string &payload);
 DWORD WINAPI laneThread(void *arg);
-DWORD WINAPI picturesThread(void *arg);
+void startPictures(const std::string &number);
 DWORD WINAPI detailsThread(void *arg);
 std::string utf8(const std::wstring &w);
 std::wstring lower(std::wstring s);
@@ -198,7 +198,7 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
         return;
     }
     if (type == Pictures && payload.size() == 4) {
-        CloseHandle(CreateThread(nullptr, 0, picturesThread, new std::string(payload), 0, nullptr));
+        startPictures(payload);
         return;
     }
     if (type == AppsAgain) {
@@ -2661,153 +2661,98 @@ bool sendFiles(uint32_t laneId, uint32_t number, const std::wstring &paths)
 }
 
 // A test of sending windows' pictures over the fast lane instead of Remote
-// Desktop: for a minute, the foreground window and the one under the pointer,
-// as often as they change (at most 120 a second), each time only the
-// rectangle that changed. A picture is a u32 window, u16 width and height of
-// the window, u16 x, y, width and height of the rectangle, then its rows of BGRA.
-struct Captured
+// Desktop. lsw-capture.exe, beside this program, takes them (DWM's, DirectX
+// parts too, as Windows.Graphics.Capture gives them; in this process those
+// calls fault) and writes them to a pipe; they go on from there over the lane
+// in `number`, one write each. A picture is a u32 window, u16 width and height
+// of the window, u16 x, y, width and height of the rectangle, then its rows of
+// BGRA. It ends when the lane or the capture ends; a new start ends the old one.
+void startPictures(const std::string &number)
 {
-    HWND window = nullptr;
-    int w = 0, h = 0;
-    HBITMAP bitmap = nullptr;
-    uint32_t *bits = nullptr;
-    std::vector<uint32_t> before;
-    Captured() = default;
-    Captured(const Captured &) = delete;
-    Captured &operator=(const Captured &) = delete;
-    ~Captured() { follow(nullptr); }
-    void follow(HWND to)
+    static HANDLE job = nullptr, child = nullptr;
+    if (child) {
+        TerminateProcess(child, 0);  // Its pipe breaks, so its forwarder ends too.
+        CloseHandle(child);
+        child = nullptr;
+    }
+    if (!job && (job = CreateJobObjectW(nullptr, nullptr))) {  // It ends with the helper.
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    }
+    wchar_t self[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring program(self, n);
+    program = program.substr(0, program.find_last_of(L'\\') + 1) + L"lsw-capture.exe";
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    HANDLE read = nullptr, write = nullptr;
+    if (n == 0 || n >= MAX_PATH || !CreatePipe(&read, &write, &inherit, 1 << 20)) {
+        return;
+    }
+    SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
+    // Only the pipe goes to it, none of the helper's other handles.
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    std::vector<char> room(size);
+    auto *list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(room.data());
+    STARTUPINFOEXW start{};
+    start.StartupInfo.cb = sizeof(start);
+    start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    start.StartupInfo.hStdOutput = write;
+    PROCESS_INFORMATION made{};
+    std::wstring line = L"\"" + program + L"\"";
+    const bool ok = InitializeProcThreadAttributeList(list, 1, 0, &size) && UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &write, sizeof(write), nullptr, nullptr)
+        && (start.lpAttributeList = list, CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
+                                                         nullptr, &start.StartupInfo, &made));
+    if (start.lpAttributeList) {
+        DeleteProcThreadAttributeList(list);
+    }
+    CloseHandle(write);  // Its copy is the only one now: the pipe breaks when it ends.
+    if (!ok) {
+        CloseHandle(read);
+        say("pictures over the fast lane: can't start lsw-capture.exe, error ", std::to_string(GetLastError()).c_str());
+        return;
+    }
+    if (job) {
+        AssignProcessToJobObject(job, made.hProcess);
+    }
+    ResumeThread(made.hThread);
+    CloseHandle(made.hThread);
+    child = made.hProcess;
+    struct Forward
     {
-        if (bitmap) {
-            DeleteObject(bitmap);
-        }
-        window = to;
-        w = h = 0;
-        bitmap = nullptr;
-        bits = nullptr;
-        before.clear();
-    }
-};
-
-// Copies `c.window` and sends what changed; false when the lane is gone.
-bool sendChanges(LaneLink &link, HDC memory, Captured &c)
-{
-    RECT r{}, whole{};
-    // The visible frame, without the invisible resize borders: what Remote Desktop sends.
-    if (!IsWindowVisible(c.window) || IsIconic(c.window) || !GetWindowRect(c.window, &whole)
-        || DwmGetWindowAttribute(c.window, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)) != S_OK || r.right - r.left < 1 || r.bottom - r.top < 1
-        || r.right - r.left > 0xffff || r.bottom - r.top > 0xffff) {
-        return true;
-    }
-    if (r.right - r.left != c.w || r.bottom - r.top != c.h) {
-        c.w = r.right - r.left;
-        c.h = r.bottom - r.top;
-        BITMAPINFO info{};
-        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        info.bmiHeader.biWidth = c.w;
-        info.bmiHeader.biHeight = -c.h;  // Top row first.
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        if (c.bitmap) {
-            DeleteObject(c.bitmap);
-        }
-        c.bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, reinterpret_cast<void **>(&c.bits), nullptr, 0);
-        c.before.assign(size_t(c.w) * c.h, 0x01020304);  // So all of it goes first.
-        if (!c.bitmap) {
-            c.w = c.h = 0;
+        HANDLE from;
+        std::string number;
+    };
+    CloseHandle(CreateThread(nullptr, 0, [](void *arg) -> DWORD {
+        const std::unique_ptr<Forward> f(static_cast<Forward *>(arg));
+        auto readAll = [&](void *to, size_t size) {
+            for (auto *p = static_cast<char *>(to); size > 0;) {
+                DWORD got = 0;
+                if (!ReadFile(f->from, p, DWORD(std::min<size_t>(size, 1 << 20)), &got, nullptr) || got == 0) {
+                    return false;
+                }
+                p += got;
+                size -= got;
+            }
             return true;
-        }
-    }
-    const int w = c.w, h = c.h;
-    SelectObject(memory, c.bitmap);
-    HDC from = GetWindowDC(c.window);
-    BitBlt(memory, 0, 0, w, h, from, r.left - whole.left, r.top - whole.top, SRCCOPY);
-    ReleaseDC(c.window, from);
-    GdiFlush();
-    const uint32_t *bits = c.bits;
-    uint32_t *before = c.before.data();
-    int top = 0, bottom = h;
-    while (top < h && !std::memcmp(bits + size_t(top) * w, before + size_t(top) * w, size_t(w) * 4)) {
-        ++top;
-    }
-    if (top == h) {
-        return true;
-    }
-    while (bottom > top && !std::memcmp(bits + size_t(bottom - 1) * w, before + size_t(bottom - 1) * w, size_t(w) * 4)) {
-        --bottom;
-    }
-    int left = w, right = 0;
-    for (int y = top; y < bottom; ++y) {
-        const uint32_t *a = bits + size_t(y) * w, *b = before + size_t(y) * w;
-        for (int x = 0; x < left; ++x) {
-            if (a[x] != b[x]) {
-                left = x;
+        };
+        LaneLink link(f->number);
+        say(link.ok ? "pictures over the fast lane: started" : "pictures over the fast lane: no lane");
+        std::vector<char> picture;
+        unsigned sent = 0;
+        for (uint16_t head[8]; link.ok && readAll(head, sizeof(head));) {
+            picture.resize(sizeof(head) + size_t(head[6]) * head[7] * 4);
+            std::memcpy(picture.data(), head, sizeof(head));
+            if (!readAll(picture.data() + sizeof(head), picture.size() - sizeof(head)) || !link.write(picture.data(), picture.size())) {
                 break;
             }
+            ++sent;
         }
-        for (int x = w - 1; x >= right; --x) {
-            if (a[x] != b[x]) {
-                right = x + 1;
-                break;
-            }
-        }
-    }
-    uint16_t head[8];
-    const auto id = uint32_t(reinterpret_cast<uintptr_t>(c.window));
-    std::memcpy(head, &id, 4);
-    head[2] = uint16_t(w), head[3] = uint16_t(h), head[4] = uint16_t(left), head[5] = uint16_t(top), head[6] = uint16_t(right - left), head[7] = uint16_t(bottom - top);
-    std::vector<uint32_t> out(size_t(right - left) * (bottom - top));
-    for (int y = top; y < bottom; ++y) {
-        std::memcpy(out.data() + size_t(y - top) * (right - left), bits + size_t(y) * w + left, size_t(right - left) * 4);
-        std::memcpy(before + size_t(y) * w + left, bits + size_t(y) * w + left, size_t(right - left) * 4);
-    }
-    return link.write(head, sizeof(head)) && link.write(out.data(), out.size() * 4);
-}
-
-DWORD WINAPI picturesThread(void *arg)
-{
-    const std::unique_ptr<std::string> number(static_cast<std::string *>(arg));
-    LaneLink link(*number);
-    HDC memory = CreateCompatibleDC(nullptr);
-    Captured shown[2];  // The foreground window, the one under the pointer.
-    const ULONGLONG start = GetTickCount64();
-    // Sleep() steps in 15.6 ms (64 a second); this timer doesn't.
-    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    LARGE_INTEGER frequency, last{}, now;
-    QueryPerformanceFrequency(&frequency);
-    while (link.ok && GetTickCount64() - start < 60000) {
-        QueryPerformanceCounter(&now);
-        const LONGLONG wait = last.QuadPart + frequency.QuadPart / 120 - now.QuadPart;  // At most 120 a second.
-        if (wait > 0) {
-            LARGE_INTEGER due;
-            due.QuadPart = -(wait * 10000000 / frequency.QuadPart);
-            if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
-                WaitForSingleObject(timer, INFINITE);
-            } else {
-                Sleep(1);
-            }
-        }
-        QueryPerformanceCounter(&last);
-        POINT at{};
-        HWND windows[2] = {GetForegroundWindow(), GetCursorPos(&at) ? GetAncestor(WindowFromPoint(at), GA_ROOT) : nullptr};
-        for (int i = 0; i < 2; ++i) {
-            if (i == 1 && windows[1] == windows[0]) {
-                continue;
-            }
-            if (windows[i] != shown[i].window) {
-                shown[i].follow(windows[i]);
-            }
-            if (shown[i].window && !sendChanges(link, memory, shown[i])) {
-                break;
-            }
-        }
-    }
-    if (timer) {
-        CloseHandle(timer);
-    }
-    DeleteDC(memory);
-    return 0;
+        CloseHandle(f->from);  // Ends lsw-capture.exe, if the lane went first.
+        say("pictures over the fast lane: ended, pictures sent ", std::to_string(sent).c_str());
+        return 0;
+    }, new Forward{read, number}, 0, nullptr));
 }
 
 // Real files (Explorer, most apps): copied with the shell, folders and all.
@@ -4169,6 +4114,15 @@ int install()
     if (!copied) {
         say("could not copy the helper in, error ", std::to_string(GetLastError()).c_str());
         return 1;
+    }
+    // lsw-capture.exe, beside it where it came with it. One a capture runs from is set aside.
+    std::wstring capture(self);
+    capture = capture.substr(0, capture.find_last_of(L'\\') + 1) + L"lsw-capture.exe";
+    const std::wstring captureTarget = folder + L"\\lsw-capture.exe";
+    if (GetFileAttributesW(capture.c_str()) != INVALID_FILE_ATTRIBUTES && !CopyFileW(capture.c_str(), captureTarget.c_str(), FALSE)
+        && !(MoveFileW(captureTarget.c_str(), (folder + L"\\lsw-bridge-old-" + std::to_wstring(GetTickCount()) + L"-capture.exe").c_str())
+             && CopyFileW(capture.c_str(), captureTarget.c_str(), FALSE))) {
+        say("could not copy lsw-capture.exe in, error ", std::to_string(GetLastError()).c_str());
     }
     const std::wstring command = L"\"" + target + L"\"";
     RegSetKeyValueW(HKEY_CURRENT_USER, runKey, runValue, REG_SZ, command.c_str(), DWORD((command.size() + 1) * sizeof(wchar_t)));

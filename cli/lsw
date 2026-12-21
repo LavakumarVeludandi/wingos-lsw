@@ -1203,6 +1203,8 @@ def bridge_setup(name, m):
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True, mode=0o700)
     shutil.copyfile(exe, folder / "lsw-bridge.exe")
+    if exe.with_name("lsw-capture.exe").is_file():  # Windows' pictures for the fast lane (a test).
+        shutil.copyfile(exe.with_name("lsw-capture.exe"), folder / "lsw-capture.exe")
     if not wanted:
         return ["--bridge-setup", "remove"], [f"/drive:lsw-setup,{folder}"]
     if setting(m, "isolated"):
@@ -2209,6 +2211,8 @@ def write_setup_files(folder):
     if exe is None:
         raise Failure("lsw-bridge.exe is missing: reinstall lsw.")
     shutil.copyfile(exe, folder / "lsw-bridge.exe")
+    if exe.with_name("lsw-capture.exe").is_file():  # Windows' pictures for the fast lane (a test).
+        shutil.copyfile(exe.with_name("lsw-capture.exe"), folder / "lsw-capture.exe")
     (folder / "windows-setup.bat").write_bytes(setup_script())
     (folder / "install.bat").write_bytes(install_bat())
 

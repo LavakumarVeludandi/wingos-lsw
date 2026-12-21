@@ -9,6 +9,8 @@
 #include "selftest.h"
 
 
+#include <chrono>
+
 #include <QDropEvent>
 #include <QGuiApplication>
 #include <QMimeData>
@@ -879,7 +881,7 @@ void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const 
     takePicture();
 }
 
-void RailWindow::lanePicture(QSize window, QRect rect, const QByteArray &rows)
+void RailWindow::lanePicture(QSize window, QRect rect, const QByteArray &rows, qint64 arrivedNs)
 {
     if (!m_hasSurface || window != m_surfaceSize || m_resizing || !QRect(QPoint(0, 0), window).contains(rect)
         || rows.size() != qsizetype(rect.width()) * rect.height() * 4) {
@@ -903,8 +905,17 @@ void RailWindow::lanePicture(QSize window, QRect rect, const QByteArray &rows)
         std::memcpy(m_lane.scanLine(rect.top() + y) + qsizetype(rect.left()) * 4, rows.constData() + qsizetype(y) * rect.width() * 4, size_t(rect.width()) * 4);
     }
     m_laneAt.start();
+    if (!m_laneArrived) {
+        m_laneArrived = arrivedNs;
+    }
     m_damage += rect;
-    scheduleRender();
+    // Drawn now rather than at the compositor's next frame callback, which is
+    // 8 ms off on average: the compositor shows what came last when it draws.
+    if (isExposed() && handle() && !m_updateQueued && !m_loading && qEnvironmentVariableIntValue("LSW_LANE_PACED") == 0) {
+        renderRemote();
+    } else {
+        scheduleRender();
+    }
 }
 
 bool RailWindow::blank() const
@@ -1531,6 +1542,19 @@ void RailWindow::renderRemote()
     }
     if (ok || waiting) {
         m_store->flush(logicalDamage);
+        if (m_laneArrived && qEnvironmentVariableIsSet("LSW_DEBUG")) {
+            // How long pictures that came over the lane wait here before they are drawn.
+            static qint64 sum = 0, most = 0, count = 0;
+            static QElapsedTimer second;
+            const qint64 waited = std::chrono::steady_clock::now().time_since_epoch().count() - m_laneArrived;
+            sum += waited, most = std::max(most, waited), ++count;
+            if (!second.isValid() || second.elapsed() >= 1000) {
+                qInfo("lane: drawn %lld ms after arriving on average, at most %lld (%lld)", sum / count / 1000000, most / 1000000, count);
+                sum = most = count = 0;
+                second.start();
+            }
+        }
+        m_laneArrived = 0;
         m_drawnWhole |= logicalDamage == QRegion(QRect(QPoint(0, 0), logical));
         testFrame(m_store->paintDevice(), m_id, waiting ? "waiting" : crossing ? "fading" : fill ? "filled" : exact ? "exact" : "scaled");
         if (!m_hasContent) {
