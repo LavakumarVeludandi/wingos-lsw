@@ -269,6 +269,41 @@ void notDropped(const QString &why)
     QDBusConnection::sessionBus().asyncCall(notify);
 }
 
+// LSW_LANE_PICTURES: the pictures the helper sends over the lane, to their windows on the main thread.
+void readPictures(int fd, Rail *rail)
+{
+    QElapsedTimer second;
+    second.start();
+    int pictures = 0;
+    qint64 bytes = 0;
+    QByteArray rows;
+    for (;;) {
+        quint16 head[8];
+        if (!readAll(fd, head, sizeof(head))) {
+            break;
+        }
+        rows.resize(qsizetype(head[6]) * head[7] * 4);
+        if (!readAll(fd, rows.data(), size_t(rows.size()))) {
+            break;
+        }
+        ++pictures;
+        bytes += rows.size();
+        quint32 id;
+        std::memcpy(&id, head, 4);
+        QMetaObject::invokeMethod(rail, [rail, id, window = QSize(head[2], head[3]), rect = QRect(head[4], head[5], head[6], head[7]), rows] {
+            if (RailWindow *w = rail->window(id)) {
+                w->lanePicture(window, rect, rows);
+            }
+        });
+        if (second.elapsed() >= 1000 && qEnvironmentVariableIsSet("LSW_DEBUG")) {
+            qInfo("lane: %d window pictures in %lld ms, %lld KB", pictures, qlonglong(second.restart()), bytes / 1024);
+            pictures = 0;
+            bytes = 0;
+        }
+    }
+    close(fd);
+}
+
 // For sendDropped: offers the files over the fast lane, where there is one.
 std::function<void(const LentFiles::Files &)> lendOver(std::optional<Lane> &lane, Bridge &bridge, int helper)
 {
@@ -742,6 +777,9 @@ int main(int argc, char **argv)
                 }
                 if (version >= 36 && lane && !lane->ready()) {
                     lane->offer();
+                }
+                if (version >= 50 && lane && lane->ready() && qEnvironmentVariableIsSet("LSW_LANE_PICTURES")) {
+                    client.bridge().send(bridgeproto::Pictures, bridgeproto::u32(lane->serve([&rail](int fd) { readPictures(fd, &rail); })));
                 }
                 if (lane && client.clipboard()) {
                     client.clipboard()->laneReady();

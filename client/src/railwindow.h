@@ -93,6 +93,9 @@ public:
     void setMinMax(const QSize &minTrack, const QSize &maxTrack);
 
     void surfaceDamaged(quint16 surfaceId, const QRegion &damage, const QSize &size);
+    // A piece of the window's picture that came over the fast lane (LSW_LANE_PICTURES):
+    // drawn instead of Remote Desktop's while they keep coming and the sizes agree.
+    void lanePicture(QSize window, QRect rect, const QByteArray &rows);
     void primaryDamaged(const QRegion &desktopDamage);
     // Windows started moving or sizing the window from its own title bar or
     // edge; the compositor takes over until the button is let go.
@@ -266,6 +269,8 @@ private:
     // While resizing, the picture is copied, looked at and drawn from the
     // copy: Windows may have put the next size in its place by then.
     QImage m_taken;
+    QImage m_lane;  // lanePicture()'s, the size of the surface.
+    QElapsedTimer m_laneAt;
     bool m_blackRight = false;
     bool m_blackBottom = false;
     QTimer m_unpaintedWait;

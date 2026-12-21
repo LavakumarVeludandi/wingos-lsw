@@ -40,7 +40,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "49";
+constexpr char version[] = "53";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -49,7 +49,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
                    Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27,
-                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33, ClipRead = 34, AppsAgain = 35 };
+                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33, ClipRead = 34, AppsAgain = 35, Pictures = 36 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -159,6 +159,7 @@ void tunnel(uint8_t type, const std::string &payload);
 void closeTunnels();
 void setLane(const std::string &payload);
 DWORD WINAPI laneThread(void *arg);
+DWORD WINAPI picturesThread(void *arg);
 DWORD WINAPI detailsThread(void *arg);
 std::string utf8(const std::wstring &w);
 std::wstring lower(std::wstring s);
@@ -194,6 +195,10 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     // The list itself is in \\tsclient\lsw-setup\linux-apps.
     if (type == LinuxApps && payload == "ready") {
         CloseHandle(CreateThread(nullptr, 0, linuxAppsThread, nullptr, 0, nullptr));
+        return;
+    }
+    if (type == Pictures && payload.size() == 4) {
+        CloseHandle(CreateThread(nullptr, 0, picturesThread, new std::string(payload), 0, nullptr));
         return;
     }
     if (type == AppsAgain) {
@@ -2653,6 +2658,156 @@ bool sendFiles(uint32_t laneId, uint32_t number, const std::wstring &paths)
         ok = link.read(&answer, 1);
     }
     return ok && answer == 1;
+}
+
+// A test of sending windows' pictures over the fast lane instead of Remote
+// Desktop: for a minute, the foreground window and the one under the pointer,
+// as often as they change (at most 120 a second), each time only the
+// rectangle that changed. A picture is a u32 window, u16 width and height of
+// the window, u16 x, y, width and height of the rectangle, then its rows of BGRA.
+struct Captured
+{
+    HWND window = nullptr;
+    int w = 0, h = 0;
+    HBITMAP bitmap = nullptr;
+    uint32_t *bits = nullptr;
+    std::vector<uint32_t> before;
+    Captured() = default;
+    Captured(const Captured &) = delete;
+    Captured &operator=(const Captured &) = delete;
+    ~Captured() { follow(nullptr); }
+    void follow(HWND to)
+    {
+        if (bitmap) {
+            DeleteObject(bitmap);
+        }
+        window = to;
+        w = h = 0;
+        bitmap = nullptr;
+        bits = nullptr;
+        before.clear();
+    }
+};
+
+// Copies `c.window` and sends what changed; false when the lane is gone.
+bool sendChanges(LaneLink &link, HDC memory, Captured &c)
+{
+    RECT r{}, whole{};
+    // The visible frame, without the invisible resize borders: what Remote Desktop sends.
+    if (!IsWindowVisible(c.window) || IsIconic(c.window) || !GetWindowRect(c.window, &whole)
+        || DwmGetWindowAttribute(c.window, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)) != S_OK || r.right - r.left < 1 || r.bottom - r.top < 1
+        || r.right - r.left > 0xffff || r.bottom - r.top > 0xffff) {
+        return true;
+    }
+    if (r.right - r.left != c.w || r.bottom - r.top != c.h) {
+        c.w = r.right - r.left;
+        c.h = r.bottom - r.top;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = c.w;
+        info.bmiHeader.biHeight = -c.h;  // Top row first.
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        if (c.bitmap) {
+            DeleteObject(c.bitmap);
+        }
+        c.bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, reinterpret_cast<void **>(&c.bits), nullptr, 0);
+        c.before.assign(size_t(c.w) * c.h, 0x01020304);  // So all of it goes first.
+        if (!c.bitmap) {
+            c.w = c.h = 0;
+            return true;
+        }
+    }
+    const int w = c.w, h = c.h;
+    SelectObject(memory, c.bitmap);
+    HDC from = GetWindowDC(c.window);
+    BitBlt(memory, 0, 0, w, h, from, r.left - whole.left, r.top - whole.top, SRCCOPY);
+    ReleaseDC(c.window, from);
+    GdiFlush();
+    const uint32_t *bits = c.bits;
+    uint32_t *before = c.before.data();
+    int top = 0, bottom = h;
+    while (top < h && !std::memcmp(bits + size_t(top) * w, before + size_t(top) * w, size_t(w) * 4)) {
+        ++top;
+    }
+    if (top == h) {
+        return true;
+    }
+    while (bottom > top && !std::memcmp(bits + size_t(bottom - 1) * w, before + size_t(bottom - 1) * w, size_t(w) * 4)) {
+        --bottom;
+    }
+    int left = w, right = 0;
+    for (int y = top; y < bottom; ++y) {
+        const uint32_t *a = bits + size_t(y) * w, *b = before + size_t(y) * w;
+        for (int x = 0; x < left; ++x) {
+            if (a[x] != b[x]) {
+                left = x;
+                break;
+            }
+        }
+        for (int x = w - 1; x >= right; --x) {
+            if (a[x] != b[x]) {
+                right = x + 1;
+                break;
+            }
+        }
+    }
+    uint16_t head[8];
+    const auto id = uint32_t(reinterpret_cast<uintptr_t>(c.window));
+    std::memcpy(head, &id, 4);
+    head[2] = uint16_t(w), head[3] = uint16_t(h), head[4] = uint16_t(left), head[5] = uint16_t(top), head[6] = uint16_t(right - left), head[7] = uint16_t(bottom - top);
+    std::vector<uint32_t> out(size_t(right - left) * (bottom - top));
+    for (int y = top; y < bottom; ++y) {
+        std::memcpy(out.data() + size_t(y - top) * (right - left), bits + size_t(y) * w + left, size_t(right - left) * 4);
+        std::memcpy(before + size_t(y) * w + left, bits + size_t(y) * w + left, size_t(right - left) * 4);
+    }
+    return link.write(head, sizeof(head)) && link.write(out.data(), out.size() * 4);
+}
+
+DWORD WINAPI picturesThread(void *arg)
+{
+    const std::unique_ptr<std::string> number(static_cast<std::string *>(arg));
+    LaneLink link(*number);
+    HDC memory = CreateCompatibleDC(nullptr);
+    Captured shown[2];  // The foreground window, the one under the pointer.
+    const ULONGLONG start = GetTickCount64();
+    // Sleep() steps in 15.6 ms (64 a second); this timer doesn't.
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    LARGE_INTEGER frequency, last{}, now;
+    QueryPerformanceFrequency(&frequency);
+    while (link.ok && GetTickCount64() - start < 60000) {
+        QueryPerformanceCounter(&now);
+        const LONGLONG wait = last.QuadPart + frequency.QuadPart / 120 - now.QuadPart;  // At most 120 a second.
+        if (wait > 0) {
+            LARGE_INTEGER due;
+            due.QuadPart = -(wait * 10000000 / frequency.QuadPart);
+            if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(timer, INFINITE);
+            } else {
+                Sleep(1);
+            }
+        }
+        QueryPerformanceCounter(&last);
+        POINT at{};
+        HWND windows[2] = {GetForegroundWindow(), GetCursorPos(&at) ? GetAncestor(WindowFromPoint(at), GA_ROOT) : nullptr};
+        for (int i = 0; i < 2; ++i) {
+            if (i == 1 && windows[1] == windows[0]) {
+                continue;
+            }
+            if (windows[i] != shown[i].window) {
+                shown[i].follow(windows[i]);
+            }
+            if (shown[i].window && !sendChanges(link, memory, shown[i])) {
+                break;
+            }
+        }
+    }
+    if (timer) {
+        CloseHandle(timer);
+    }
+    DeleteDC(memory);
+    return 0;
 }
 
 // Real files (Explorer, most apps): copied with the shell, folders and all.

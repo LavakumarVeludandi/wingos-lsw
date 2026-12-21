@@ -19,6 +19,6 @@ nice -n 10 podman run --rm --memory 6g --memory-swap 6g --cpus "$jobs" --securit
     dnf -y -q install rpm-build "dnf-command(builddep)" >/dev/null
     dnf -y -q builddep /rpm/SPECS/wingos-lsw.spec >/dev/null 2>&1
     set -o pipefail
-    rpmbuild --define "_topdir /rpm" --define "_smp_mflags -j'"$jobs"'" -ba /rpm/SPECS/wingos-lsw.spec 2>&1 | { grep -E "tests passed|tests failed|^error|Wrote:" || true; }
+    rpmbuild --define "_topdir /rpm" --define "_smp_mflags -j'"$jobs"'" -ba /rpm/SPECS/wingos-lsw.spec 2>&1 | tee /dist/build-rpm.log | { grep -E "tests passed|tests failed|error|Killed|Wrote:" || true; }
     cp /rpm/RPMS/*/*.rpm /rpm/SRPMS/*.rpm /dist/'
 ls -l "$root/dist"

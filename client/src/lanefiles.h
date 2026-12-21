@@ -87,3 +87,6 @@ private:
 // Windows waits for those 2s: with nothing going back, Podman's network
 // (passt) stops for 5 s each time Linux' end is full for a moment.
 void receiveFiles(int fd, const QString &into);
+
+// Reads exactly `size` bytes; false at the end or on an error.
+bool readAll(int fd, void *to, size_t size);

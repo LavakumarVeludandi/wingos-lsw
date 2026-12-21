@@ -27,6 +27,8 @@
 
 namespace
 {
+// After this long without a picture over the fast lane, Remote Desktop's is shown again.
+constexpr qint64 laneFreshMs = 500;
 constexpr quint32 stateMinimized = 0x02;
 constexpr quint32 stateMaximized = 0x03;
 // The largest size a window can have, Qt's own limit for "none".
@@ -877,6 +879,34 @@ void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const 
     takePicture();
 }
 
+void RailWindow::lanePicture(QSize window, QRect rect, const QByteArray &rows)
+{
+    if (!m_hasSurface || window != m_surfaceSize || m_resizing || !QRect(QPoint(0, 0), window).contains(rect)
+        || rows.size() != qsizetype(rect.width()) * rect.height() * 4) {
+        static bool told = false;
+        if (!told && qEnvironmentVariableIsSet("LSW_DEBUG") && m_hasSurface && window != m_surfaceSize) {
+            told = true;
+            qInfo("lane: a window of %dx%d, its surface %dx%d", window.width(), window.height(), m_surfaceSize.width(), m_surfaceSize.height());
+        }
+        return;
+    }
+    if (m_lane.size() != window || !m_laneAt.isValid() || m_laneAt.elapsed() > laneFreshMs) {
+        // Starts from what Remote Desktop has: only changes come over the lane.
+        m_client->withSurface(m_surfaceId, [this](const uchar *data, int stride, QSize size) {
+            m_lane = QImage(data, size.width(), size.height(), stride, QImage::Format_ARGB32_Premultiplied).copy();
+        });
+        if (m_lane.size() != window) {
+            return;
+        }
+    }
+    for (int y = 0; y < rect.height(); ++y) {
+        std::memcpy(m_lane.scanLine(rect.top() + y) + qsizetype(rect.left()) * 4, rows.constData() + qsizetype(y) * rect.width() * 4, size_t(rect.width()) * 4);
+    }
+    m_laneAt.start();
+    m_damage += rect;
+    scheduleRender();
+}
+
 bool RailWindow::blank() const
 {
     bool same = false;
@@ -1464,6 +1494,9 @@ void RailWindow::renderRemote()
     }
     if (m_hasSurface && m_resizing && !m_taken.isNull()) {
         copy(m_taken.constBits(), int(m_taken.bytesPerLine()), m_taken.size());
+        ok = true;
+    } else if (m_hasSurface && m_lane.size() == m_surfaceSize && m_laneAt.isValid() && m_laneAt.elapsed() <= laneFreshMs) {
+        copy(m_lane.constBits(), int(m_lane.bytesPerLine()), m_lane.size());
         ok = true;
     } else if (m_hasSurface) {
         ok = m_client->withSurface(m_surfaceId, [&](const uchar *data, int stride, QSize size) { copy(data, stride, size); });

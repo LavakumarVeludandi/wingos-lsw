@@ -14,9 +14,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+
 namespace
 {
 constexpr size_t blockSize = 1024 * 1024, stepSize = 256 * 1024;
+}
 
 bool readAll(int fd, void *to, size_t size)
 {
@@ -30,6 +32,9 @@ bool readAll(int fd, void *to, size_t size)
     }
     return true;
 }
+
+namespace
+{
 
 bool sendAll(int fd, const void *from, size_t size)
 {
