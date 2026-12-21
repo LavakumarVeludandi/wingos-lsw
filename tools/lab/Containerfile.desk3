@@ -1,0 +1,2 @@
+FROM localhost/lsw-desk2
+RUN dnf -y install openssl-devel && dnf clean all
