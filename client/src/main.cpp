@@ -808,6 +808,8 @@ int main(int argc, char **argv)
             client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
         } else if (type == bridgeproto::Pointer && payload.size() == 5) {
             rail.pointerNamed(payload);
+        } else if (type == bridgeproto::PointerNow) {
+            rail.pointerNow(payload);
         } else if (type == bridgeproto::DropDone && payload.size() == 1) {
             qInfo("lsw-client: %s", payload[0] ? "the app took the drop" : "nothing there took the drop");
             if (!payload[0]) {

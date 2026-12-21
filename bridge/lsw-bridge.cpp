@@ -40,7 +40,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "80";
+constexpr char version[] = "81";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -49,7 +49,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
                    Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27,
-                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33, ClipRead = 34, AppsAgain = 35, Pictures = 36 };
+                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33, ClipRead = 34, AppsAgain = 35, Pictures = 36, PointerNow = 37 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -2667,8 +2667,90 @@ bool sendFiles(uint32_t laneId, uint32_t number, const std::wstring &paths)
 // in `number`, one write each. A picture is a u32 window, u16 width and height
 // of the window, u16 x, y, width and height of the rectangle, then its rows of
 // BGRA. It ends when the lane or the capture ends; a new start ends the old one.
+// What the pointer is now, for PointerNow: Windows' Remote Desktop stops
+// showing it while lsw-capture.exe captures. An app's own goes as its picture.
+std::string pointerNow(const CURSORINFO &info)
+{
+    if (!(info.flags & CURSOR_SHOWING) || !info.hCursor) {
+        return std::string(1, char(255));
+    }
+    const uint8_t shape = pointerShape();
+    if (shape) {
+        return std::string(1, char(shape));
+    }
+    ICONINFO icon{};
+    if (!GetIconInfo(info.hCursor, &icon)) {
+        return std::string(1, char(1));  // An arrow, rather than nothing.
+    }
+    BITMAP b{};
+    GetObjectW(icon.hbmColor ? icon.hbmColor : icon.hbmMask, sizeof(b), &b);
+    const int w = b.bmWidth, h = icon.hbmColor ? b.bmHeight : b.bmHeight / 2;  // A black and white one: its mask, then its picture.
+    std::string out(1, char(0));
+    if (w > 0 && h > 0 && w <= 256 && h <= 256) {
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -(icon.hbmColor ? h : 2 * h);  // Top row first.
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        HDC dc = GetDC(nullptr);
+        std::vector<uint32_t> mask(size_t(w) * h * 2), colour(size_t(w) * h);
+        GetDIBits(dc, icon.hbmMask, 0, UINT(icon.hbmColor ? h : 2 * h), mask.data(), &bi, DIB_RGB_COLORS);
+        if (icon.hbmColor) {
+            GetDIBits(dc, icon.hbmColor, 0, UINT(h), colour.data(), &bi, DIB_RGB_COLORS);
+        }
+        ReleaseDC(nullptr, dc);
+        bool alpha = false;
+        for (uint32_t p : colour) {
+            alpha |= (p >> 24) != 0;
+        }
+        for (size_t i = 0; i < colour.size(); ++i) {
+            const bool clear = mask[i] & 0xffffff;  // The AND mask: where the screen shows through.
+            if (!icon.hbmColor) {
+                const bool white = mask[colour.size() + i] & 0xffffff;
+                colour[i] = clear && !white ? 0 : white && !clear ? 0xffffffffu : 0xff000000u;  // Inverting: black.
+            } else if (!alpha) {
+                colour[i] = clear ? 0 : colour[i] | 0xff000000u;
+            }
+        }
+        const uint16_t head[4] = {uint16_t(w), uint16_t(h), uint16_t(icon.xHotspot), uint16_t(icon.yHotspot)};
+        out.append(reinterpret_cast<const char *>(head), sizeof(head)).append(reinterpret_cast<const char *>(colour.data()), colour.size() * 4);
+    }
+    if (icon.hbmColor) {
+        DeleteObject(icon.hbmColor);
+    }
+    DeleteObject(icon.hbmMask);
+    return out.size() > 1 ? out : std::string(1, char(1));
+}
+
+std::atomic<bool> pointerWatched{false};
+
+// While pictures go: the pointer, each time it changes (about 60 looks a second).
+DWORD WINAPI pointerThread(void *)
+{
+    HCURSOR last = nullptr;
+    DWORD lastFlags = ~0u;
+    for (;; Sleep(16)) {
+        if (!pointerWatched) {
+            last = nullptr;
+            lastFlags = ~0u;  // Sent anew when it starts again.
+            continue;
+        }
+        CURSORINFO info{};
+        info.cbSize = sizeof(info);
+        if (GetCursorInfo(&info) && (info.hCursor != last || (info.flags & CURSOR_SHOWING) != lastFlags)) {
+            last = info.hCursor;
+            lastFlags = info.flags & CURSOR_SHOWING;
+            sendNow(PointerNow, pointerNow(info));
+        }
+    }
+}
+
 void startPictures(const std::string &number)
 {
+    static const bool watching = (CloseHandle(CreateThread(nullptr, 0, pointerThread, nullptr, 0, nullptr)), true);
+    (void)watching;
     static HANDLE job = nullptr, child = nullptr;
     if (child) {
         TerminateProcess(child, 0);  // Its pipe breaks, so its forwarder ends too.
@@ -2739,6 +2821,7 @@ void startPictures(const std::string &number)
         };
         LaneLink link(f->number);
         say(link.ok ? "pictures over the fast lane: started" : "pictures over the fast lane: no lane");
+        pointerWatched = link.ok;
         std::vector<char> picture;
         unsigned sent = 0;
         for (uint16_t head[8]; link.ok && readAll(head, sizeof(head));) {
@@ -2749,6 +2832,8 @@ void startPictures(const std::string &number)
             }
             ++sent;
         }
+        pointerWatched = false;
+        sendNow(PointerNow, std::string());  // Remote Desktop's pointer again.
         CloseHandle(f->from);  // Ends lsw-capture.exe, if the lane went first.
         say("pictures over the fast lane: ended, pictures sent ", std::to_string(sent).c_str());
         return 0;

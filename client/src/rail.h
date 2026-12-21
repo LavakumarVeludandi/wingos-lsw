@@ -70,6 +70,9 @@ public:
     // Whether lsw-bridge can say which standard pointer Windows shows.
     void setPointerNames(bool on);
     void pointerNamed(const QByteArray &answer);
+    // The pointer as lsw-bridge says it is (PointerNow): from then on, Remote
+    // Desktop's own pointer messages are left aside.
+    void pointerNow(const QByteArray &payload);
 
     // Shows a loading window for an app, at once or after `delayMs` if the
     // app has not opened by then. `program` is the app's program (a Windows
@@ -238,6 +241,7 @@ private:
     double m_pointerScale = 0;
     WindowsPointer m_pointer;
     bool m_pointerNames = false;
+    bool m_pointerFromHelper = false;
     QHash<quint32, RailWindow *> m_windows;
     // Windows' windows that are known but not on screen (hidden, or a
     // popup still without a window to belong to).
