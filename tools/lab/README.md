@@ -20,3 +20,9 @@ Also: RDP="/network:lan ..." adds FreeRDP options.
 Other measures: `rate.py RUN` (pictures a second per window, e.g. with `spin.ps1`), `resize.py RUN`
 (after `edge` steps), `clean.ps1` ends lab windows left running in Windows, `set-fps.ps1` sets
 DWMFRAMEINTERVAL from `share/fps.txt` (with a `click` on the permission prompt's Yes).
+
+`dwm-test.cpp` (built into `share/dwm-test.exe`, run by `share/dwm-test.ps1` on Notepad): can
+DWM's own picture of a window be had, DirectX parts included? Tries Windows.Graphics.Capture three
+ways and `DwmGetDxSharedSurface`, each with a time limit, and says how dark the top rows are.
+Build: `podman run --rm -v $PWD/tools/lab:/s -v ~/.cache/lsw-lab/share:/o -w /s lsw-mingw
+x86_64-w64-mingw32-g++ -std=c++20 -O2 -municode -static -o /o/dwm-test.exe dwm-test.cpp -ld3d11 -ldxgi -lruntimeobject -ldwmapi`
