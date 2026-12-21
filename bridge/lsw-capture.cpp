@@ -39,6 +39,20 @@ IDirect3DDxgiInterfaceAccess : public IUnknown
     virtual HRESULT STDMETHODCALLTYPE GetInterface(REFIID iid, void **p) = 0;
 };
 
+// Windows 11 24H2 and later (not in MinGW's headers either): how often at most
+// a capture hands over frames. Left alone, it gives about 36 a second where
+// Remote Desktop shows 60 (the id as FFmpeg's vsrc_gfxcapture has it).
+namespace ABI::Windows::Graphics::Capture
+{
+MIDL_INTERFACE("67C0EA62-1F85-5061-925A-239BE0AC09CB")
+IGraphicsCaptureSession5 : public IInspectable
+{
+    virtual HRESULT STDMETHODCALLTYPE get_MinUpdateInterval(ABI::Windows::Foundation::TimeSpan *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_MinUpdateInterval(ABI::Windows::Foundation::TimeSpan value) = 0;
+};
+}
+__CRT_UUID_DECL(ABI::Windows::Graphics::Capture::IGraphicsCaptureSession5, 0x67c0ea62, 0x1f85, 0x5061, 0x92, 0x5a, 0x23, 0x9b, 0xe0, 0xac, 0x09, 0xcb)
+
 namespace
 {
 namespace wgc = ABI::Windows::Graphics::Capture;
@@ -143,6 +157,10 @@ struct Captured
         ComPtr<wgc::IGraphicsCaptureSession3> three;
         if (SUCCEEDED(session.As(&three))) {
             three->put_IsBorderRequired(false);  // No yellow frame round it (Windows 11).
+        }
+        ComPtr<wgc::IGraphicsCaptureSession5> five;
+        if (SUCCEEDED(session.As(&five))) {
+            five->put_MinUpdateInterval(ABI::Windows::Foundation::TimeSpan{40000});  // 4 ms, in 100 ns steps.
         }
         return SUCCEEDED(session->StartCapture());
     }
