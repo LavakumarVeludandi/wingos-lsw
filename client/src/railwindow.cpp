@@ -883,32 +883,40 @@ void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const 
 
 void RailWindow::lanePicture(QSize window, QRect rect, const QByteArray &rows, qint64 arrivedNs)
 {
-    if (!m_hasSurface || window != m_surfaceSize || m_resizing || !QRect(QPoint(0, 0), window).contains(rect)
+    // Windows' capture is at times a pixel wider or taller than Remote
+    // Desktop's surface (its rounding): that edge row or column is left out.
+    const bool near = std::abs(window.width() - m_surfaceSize.width()) <= 1 && std::abs(window.height() - m_surfaceSize.height()) <= 1;
+    const QRect shown = rect & QRect(QPoint(0, 0), m_surfaceSize);
+    if (!m_hasSurface || !near || m_resizing || !QRect(QPoint(0, 0), window).contains(rect)
         || rows.size() != qsizetype(rect.width()) * rect.height() * 4) {
         static bool told = false;
-        if (!told && qEnvironmentVariableIsSet("LSW_DEBUG") && m_hasSurface && window != m_surfaceSize) {
+        if (!told && qEnvironmentVariableIsSet("LSW_DEBUG") && m_hasSurface && !near) {
             told = true;
             qInfo("lane: a window of %dx%d, its surface %dx%d", window.width(), window.height(), m_surfaceSize.width(), m_surfaceSize.height());
         }
         return;
     }
-    if (m_lane.size() != window || !m_laneAt.isValid() || m_laneAt.elapsed() > laneFreshMs) {
+    if (shown.isEmpty()) {
+        return;
+    }
+    if (m_lane.size() != m_surfaceSize || !m_laneAt.isValid() || m_laneAt.elapsed() > laneFreshMs) {
         // Starts from what Remote Desktop has: only changes come over the lane.
         m_client->withSurface(m_surfaceId, [this](const uchar *data, int stride, QSize size) {
             m_lane = QImage(data, size.width(), size.height(), stride, QImage::Format_ARGB32_Premultiplied).copy();
         });
-        if (m_lane.size() != window) {
+        if (m_lane.size() != m_surfaceSize) {
             return;
         }
     }
-    for (int y = 0; y < rect.height(); ++y) {
-        std::memcpy(m_lane.scanLine(rect.top() + y) + qsizetype(rect.left()) * 4, rows.constData() + qsizetype(y) * rect.width() * 4, size_t(rect.width()) * 4);
+    for (int y = shown.top(); y <= shown.bottom(); ++y) {
+        std::memcpy(m_lane.scanLine(y) + qsizetype(shown.left()) * 4, rows.constData() + (qsizetype(y - rect.top()) * rect.width() + (shown.left() - rect.left())) * 4,
+                    size_t(shown.width()) * 4);
     }
     m_laneAt.start();
     if (!m_laneArrived) {
         m_laneArrived = arrivedNs;
     }
-    m_damage += rect;
+    m_damage += shown;
     // Drawn now rather than at the compositor's next frame callback, which is
     // 8 ms off on average: the compositor shows what came last when it draws.
     if (isExposed() && handle() && !m_updateQueued && !m_loading && qEnvironmentVariableIntValue("LSW_LANE_PACED") == 0) {
@@ -1487,19 +1495,23 @@ void RailWindow::renderRemote()
         // A popup Windows draws with real transparency (rounded menus, key
         // tips) is drawn with it here; one drawn by GDI leaves the alpha
         // byte empty everywhere and is opaque.
+        // A menu's first picture comes before it has drawn anything (all of
+        // it clear and black): that says neither, so the next one is looked at.
         m_client->withSurface(m_surfaceId, [this](const uchar *data, int stride, QSize size) {
             bool full = false;
             bool partial = false;
+            bool drawn = false;
             for (int y = 0; y < size.height() && !(full && partial); ++y) {
                 const auto *row = reinterpret_cast<const quint32 *>(data + qsizetype(y) * stride);
                 for (int x = 0; x < size.width(); ++x) {
                     const quint32 a = row[x] >> 24;
                     full |= a == 0xff;
                     partial |= a != 0xff;
+                    drawn |= row[x] != 0;
                 }
             }
             m_alpha = full && partial;
-            m_alphaChecked = true;
+            m_alphaChecked = drawn;
         });
         opaque = !m_layered && !m_alpha;
     }

@@ -960,6 +960,11 @@ class Doctor(unittest.TestCase):
             self.assertTrue(all(c[1] for c in lsw.check_machine("pod", {"kind": "podman"})))
             asked.assert_not_called()  # A stopped one can't answer, and that is no fault.
 
+    def test_fast_pictures_off_unless_asked(self):
+        self.assertIn("fast_pictures", lsw.SWITCHES)
+        self.assertFalse(lsw.setting({"kind": "podman"}, "fast_pictures"))
+        self.assertTrue(lsw.setting({"kind": "podman", "fast_pictures": True}, "fast_pictures"))
+
     def test_tray_icons(self):
         self.assertTrue(lsw.setting({"kind": "remote"}, "tray_icons"))
         self.assertIn("no tray icons", lsw.lent({"kind": "podman", "tray_icons": False}))

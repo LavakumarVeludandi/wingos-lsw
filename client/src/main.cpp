@@ -108,6 +108,7 @@ struct Options {
     // Windows' light or dark mode follows GNOME's.
     bool followTheme = false;
     bool trayIcons = true;
+    bool lanePictures = false;  // Windows' pictures over the fast lane too (a test).
     // Isolated from Linux: nothing of Linux's goes through lsw-bridge
     // either (formatted copies are its own channel, not the clipboard's).
     bool isolated = false;
@@ -150,6 +151,8 @@ Options parse(int argc, char **argv)
             o.linuxAppsDir = QString::fromUtf8(argv[++i]);
         } else if (a == "--isolated") {
             o.isolated = true;
+        } else if (a == "--lane-pictures") {
+            o.lanePictures = true;
         } else if (a == "--follow-theme") {
             o.followTheme = true;
         } else if (a == "--no-tray-icons") {
@@ -780,7 +783,7 @@ int main(int argc, char **argv)
                 if (version >= 36 && lane && !lane->ready()) {
                     lane->offer();
                 }
-                if (version >= 50 && lane && lane->ready() && qEnvironmentVariableIsSet("LSW_LANE_PICTURES")) {
+                if (version >= 80 && lane && lane->ready() && !options.isolated && (options.lanePictures || qEnvironmentVariableIsSet("LSW_LANE_PICTURES"))) {
                     client.bridge().send(bridgeproto::Pictures, bridgeproto::u32(lane->serve([&rail](int fd) { readPictures(fd, &rail); })));
                 }
                 if (lane && client.clipboard()) {

@@ -43,7 +43,7 @@ ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
 AUTOSTART = CONFIG_HOME / "autostart" / "org.wingos.lsw.autostart.desktop"
 APP_FOLDER = "lsw-windows"
-SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps", "camera", "disks", "tray_icons")
+SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps", "camera", "disks", "tray_icons", "fast_pictures")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 VERSION = "0.1.0"  # As in CMakeLists.txt.
@@ -429,6 +429,7 @@ def run(name, m, program, args, title=None, app=None, copied=None):
                              "--machine", name, "--lsw", str(Path(__file__).resolve()),
                              *(["--idle-minutes", str(idle_minutes())] if setting(m, "pause_idle") else []),
                              *([] if setting(m, "tray_icons") else ["--no-tray-icons"]),
+                             *(["--lane-pictures"] if lane and setting(m, "fast_pictures") else []),
                              *(setup[0] if setup else []), *(["--lane", str(lane[0].fileno()), lane[1]] if lane else []), "/args-from:stdin"],
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True, pass_fds=[lane[0].fileno()] if lane else [])
     if lane:
