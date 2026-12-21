@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        59%{?dist}
+Release:        60%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-lsw
@@ -80,6 +80,9 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Mon Dec 21 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-60
+- Fast Pictures: the mouse pointer shows again
+
 * Mon Dec 21 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-59
 - Menus without a black frame: rounded corners and their shadow
 - Fast Pictures (a test, off unless switched on): Windows' pictures straight
