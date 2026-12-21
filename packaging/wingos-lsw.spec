@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        57%{?dist}
+Release:        58%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-lsw
@@ -80,6 +80,9 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Mon Dec 21 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-58
+- Windows apps without the black border: square corners, no dark frame
+
 * Sun Dec 20 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-57
 - Sync Apps works while Windows is connected too
 - The open window shows newly synced apps by itself
