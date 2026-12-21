@@ -863,6 +863,13 @@ void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const 
         m_crossingReady.start(int(std::clamp<qint64>(crossingPiecesMs - m_crossing.arrived.elapsed(), 0, quiet)));
     }
     handoffContent(size);
+    if (!m_resizing && m_crossing.before.isNull() && m_lane.size() == size && m_laneAt.isValid() && m_laneAt.elapsed() <= laneFreshMs) {
+        // The lane's pictures are drawn meanwhile: Remote Desktop's own, a
+        // little later and of the same moment, would only show those again,
+        // between the lane's, and the window would move unevenly.
+        m_damage -= damage;
+        return;
+    }
     if (m_resizing) {
         QImage now;
         m_client->withSurface(surfaceId, [&now](const uchar *data, int stride, QSize size) { now = QImage(data, size.width(), size.height(), stride, QImage::Format_ARGB32_Premultiplied).copy(); });
@@ -1554,6 +1561,24 @@ void RailWindow::renderRemote()
     }
     if (ok || waiting) {
         m_store->flush(logicalDamage);
+        if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
+            if (m_shownAt.isValid()) {
+                m_shownGaps.append(int(m_shownAt.nsecsElapsed() / 100000));  // Tenths of a ms.
+            }
+            m_shownAt.start();
+            static QElapsedTimer second;
+            if (!second.isValid()) {
+                second.start();
+            } else if (second.elapsed() >= 1000) {
+                second.start();
+                if (m_shownGaps.size() >= 10) {
+                    std::sort(m_shownGaps.begin(), m_shownGaps.end());
+                    const auto at = [&](double q) { return m_shownGaps[std::min(qsizetype(m_shownGaps.size() * q), m_shownGaps.size() - 1)] / 10.0; };
+                    qInfo("shown: %lld pictures, gaps ms: median %.1f, 90%% %.1f, longest %.1f", qint64(m_shownGaps.size()), at(0.5), at(0.9), m_shownGaps.last() / 10.0);
+                }
+                m_shownGaps.clear();
+            }
+        }
         if (m_laneArrived && qEnvironmentVariableIsSet("LSW_DEBUG")) {
             // How long pictures that came over the lane wait here before they are drawn.
             static qint64 sum = 0, most = 0, count = 0;

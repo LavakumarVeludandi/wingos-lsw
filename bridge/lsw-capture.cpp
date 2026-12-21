@@ -48,6 +48,15 @@ using Microsoft::WRL::ComPtr;
 const IID accessId = {0xa9b3d012, 0x3df2, 0x4ee3, {0xb8, 0xd1, 0x86, 0x95, 0xf4, 0x57, 0xd3, 0xc1}};
 
 FILE *logFile = nullptr;
+// Where the time goes, reported each minute: frames, bytes, and ticks spent.
+LARGE_INTEGER tickRate;
+long long frames = 0, bytesSent = 0, inCopy = 0, inCompare = 0, inWrite = 0;
+long long ticks()
+{
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
 
 void say(const std::string &what)
 {
@@ -201,12 +210,16 @@ bool sendChanges(Captured &k, bool &changed)
         k.h = h;
         k.before.assign(size_t(w) * h, 0x01020304);  // So all of it goes the first time.
     }
+    ++frames;
+    const long long t0 = ticks();
     const D3D11_BOX box = {0, 0, 0, UINT(w), UINT(h), 1};
     context->CopySubresourceRegion(k.staging.Get(), 0, 0, 0, 0, texture.Get(), 0, &box);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(k.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
         return true;
     }
+    const long long t1 = ticks();
+    inCopy += t1 - t0;
     auto row = [&](int y) { return reinterpret_cast<const uint32_t *>(static_cast<const char *>(mapped.pData) + size_t(y) * mapped.RowPitch); };
     uint32_t *before = k.before.data();
     int top = 0, bottom = h;
@@ -248,7 +261,12 @@ bool sendChanges(Captured &k, bool &changed)
     }
     context->Unmap(k.staging.Get(), 0);
     changed = true;
-    return writeOut(picture.data(), picture.size() * 4);
+    const long long t2 = ticks();
+    inCompare += t2 - t1;
+    const bool ok = writeOut(picture.data(), picture.size() * 4);
+    inWrite += ticks() - t2;
+    bytesSent += picture.size() * 4;
+    return ok;
 }
 
 BOOL CALLBACK listShown(HWND window, LPARAM to)
@@ -276,6 +294,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         say("not started by lsw-bridge: no pipe");
         return 2;
     }
+    QueryPerformanceFrequency(&tickRate);
     RoInitialize(RO_INIT_MULTITHREADED);
     if (!startDevice()) {
         say("Windows.Graphics.Capture doesn't work here");
@@ -319,6 +338,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
                     }
                 }
             }
+        }
+        static long long told = ticks();
+        if (ticks() - told >= 60 * tickRate.QuadPart && frames) {
+            const double ms = 1000.0 / double(tickRate.QuadPart) / double(std::max(frames, 1LL));
+            char line[160];
+            std::snprintf(line, sizeof(line), "%lld frames in a minute, %.1f MB/s; per frame ms: copy %.2f, compare %.2f, write %.2f", frames, bytesSent / 60e6, inCopy * ms,
+                          inCompare * ms, inWrite * ms);
+            say(line);
+            frames = bytesSent = inCopy = inCompare = inWrite = 0;
+            told = ticks();
         }
         bool changed = false;
         for (auto &[window, k] : shown) {

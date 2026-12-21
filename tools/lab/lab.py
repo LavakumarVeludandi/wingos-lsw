@@ -20,6 +20,8 @@ log = open(f'{C}/{run}.log', 'wb'); steps = f'{C}/steps.log'; open(steps, 'w').c
 env = dict(os.environ, XDG_RUNTIME_DIR=C + '/rt', WAYLAND_DISPLAY='lab', QT_QPA_PLATFORM='wayland', LSW_DEBUG='1', QT_FORCE_STDERR_LOGGING='1',
            LSW_TEST_TITLE='lsw-lab', LSW_TEST_FRAMES=frames, STEPLOG=steps)
 env.pop('DBUS_SESSION_BUS_ADDRESS', None)
+if os.environ.get('NOFRAMES'):
+    env.pop('LSW_TEST_FRAMES')  # Saving every picture costs time: off for measuring.
 bus = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address=1'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True)
 env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().strip()
 screen = os.environ.get('SCREEN', '1600x1000')

@@ -271,7 +271,10 @@ private:
     QImage m_taken;
     QImage m_lane;  // lanePicture()'s, the size of the surface.
     QElapsedTimer m_laneAt;
-    qint64 m_laneArrived = 0;  // When the oldest picture not yet drawn came (LSW_DEBUG).
+    qint64 m_laneArrived = 0;
+    // LSW_DEBUG: the gaps between pictures shown, reported each second.
+    QElapsedTimer m_shownAt;
+    QList<int> m_shownGaps;  // When the oldest picture not yet drawn came (LSW_DEBUG).
     bool m_blackRight = false;
     bool m_blackBottom = false;
     QTimer m_unpaintedWait;
