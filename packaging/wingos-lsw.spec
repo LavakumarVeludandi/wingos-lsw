@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        64%{?dist}
+Release:        65%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later AND Apache-2.0%{?strata_prefix: AND OFL-1.1 AND ISC}
 URL:            https://github.com/LavakumarVeludandi/wingos-lsw
@@ -103,6 +103,15 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Tue Dec 22 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-65
+- The Apps page as a launcher: pinned apps in your order, one tile per app,
+  Windows' own tools in a folder, a dot on open apps, a spinner while starting
+- Settings, a machine's settings and logs as popup pages; Add Windows, About,
+  updates and the licences in the new app
+- Settings › Style as in Wing OS: Look, Material (Glass, Frosted, Solid) and
+  Legibility; the window is layered over the desktop's picture
+- Requires kf6-kimageformats (Fedora's own wallpaper is a .jxl)
+
 * Tue Dec 22 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-64
 - The new app on Strata (lsw-ui): apps first, the machines beside them; its
   own title bar with the page's title and actions on GNOME and KDE
