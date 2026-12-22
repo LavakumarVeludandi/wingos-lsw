@@ -1,0 +1,51 @@
+# lsw-ui: WingOS-LSW's screens made with Strata. Also builds on its own:
+#   cmake -B build -G Ninja -DCMAKE_PREFIX_PATH=/path/to/strata-sdk
+cmake_minimum_required(VERSION 3.22)
+project(lsw-ui VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Qt6 6.12 REQUIRED COMPONENTS Quick)
+if(NOT TARGET Strata::Strata)
+    find_package(Strata 0.1 REQUIRED)
+endif()
+qt_standard_project_setup(REQUIRES 6.12)
+
+if(NOT QT_QML_OUTPUT_DIRECTORY)
+    set(QT_QML_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml)
+endif()
+
+qt_add_executable(lsw-ui src/main.cpp)
+set_source_files_properties(qml/Figures.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(../data/org.wingos.lsw.App.svg PROPERTIES QT_RESOURCE_ALIAS icon.svg)
+qt_add_qml_module(lsw-ui
+    URI WingOS.Lsw
+    VERSION 1.0
+    SOURCES src/lsw.h src/lsw.cpp
+    QML_FILES
+        qml/Main.qml
+        qml/MachinesPage.qml
+        qml/MachineTile.qml
+        qml/DashboardPage.qml
+        qml/AppTile.qml
+        qml/AppsPage.qml
+        qml/Figures.qml
+        qml/figures.js
+    RESOURCES ../data/org.wingos.lsw.App.svg
+)
+target_include_directories(lsw-ui PRIVATE src)  # (for the generated QML registrations)
+target_link_libraries(lsw-ui PRIVATE Qt6::Quick Strata::Strata)
+
+include(GNUInstallDirs)
+install(TARGETS lsw-ui RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/lsw)
+
+enable_testing()
+add_test(NAME lsw-ui_smoke COMMAND lsw-ui --smoke)
+find_program(QMLTESTRUNNER qmltestrunner PATHS ${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS} /usr/lib64/qt6/bin)
+if(QMLTESTRUNNER)
+    add_test(NAME lsw-ui_figures COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_figures.qml)
+    set_tests_properties(lsw-ui_figures PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+set_tests_properties(lsw-ui_smoke PROPERTIES
+    ENVIRONMENT "QML_DISABLE_DISK_CACHE=1;QT_QPA_PLATFORM=offscreen;STRATA_DU_PX=4;WINGOS_SHELL_SERVICE=org.wingos.test.none;LSW_COMMAND=/bin/false")

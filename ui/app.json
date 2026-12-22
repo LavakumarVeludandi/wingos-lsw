@@ -1,0 +1,1 @@
+{ "id": "org.wingos.lsw", "name": "Windows", "icon": "monitor", "exec": "lsw-ui", "permissions": {} }
