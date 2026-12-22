@@ -29,7 +29,7 @@ nice -n 10 podman run --rm --memory 6g --memory-swap 6g --cpus "$jobs" --securit
         dnf -y -q install cmake ninja-build gcc-c++ pkgconf-pkg-config pulseaudio-libs-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel \
             qt6-qtshadertools-devel qt6-qtwayland-devel qt6-qttools-devel >/dev/null
         p=/usr/lib64/wingos-lsw/strata
-        cmake -S /strata -B /tmp/strata -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=$p -DCMAKE_INSTALL_LIBDIR=lib64 >/dev/null
+        cmake -S /strata -B /tmp/strata -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=$p -DCMAKE_INSTALL_LIBDIR=lib64 -DCMAKE_SKIP_INSTALL_RPATH=ON >/dev/null
         ninja -C /tmp/strata -j'"$jobs"' >/dev/null && cmake --install /tmp/strata >/dev/null
         mkdir -p $p/licenses
         cp /strata/LICENSE $p/licenses/Strata-LICENSE
@@ -37,7 +37,7 @@ nice -n 10 podman run --rm --memory 6g --memory-swap 6g --cpus "$jobs" --securit
         cp /strata/src/strata/icons/lucide/LICENSE $p/licenses/Lucide-LICENSE
         echo "Strata $(git -C /strata rev-parse --short HEAD 2>/dev/null || echo built)"
     fi
-    dnf -y -q builddep /rpm/SPECS/wingos-lsw.spec >/dev/null 2>&1
+    dnf -y -q builddep /rpm/SPECS/wingos-lsw.spec >/dist/builddep.log 2>&1 || { tail -5 /dist/builddep.log; exit 1; }
     set -o pipefail
     rpmbuild --define "_topdir /rpm" --define "_smp_mflags -j'"$jobs"'" "$@" -ba /rpm/SPECS/wingos-lsw.spec 2>&1 | tee /dist/build-rpm.log | { grep -E "tests passed|tests failed|error|Killed|Wrote:" || true; }
     cp /rpm/RPMS/*/*.rpm /rpm/SRPMS/*.rpm /dist/' build "${define[@]}"
