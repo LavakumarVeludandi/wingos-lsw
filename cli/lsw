@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -49,7 +50,8 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 VERSION = "0.1.0"  # As in CMakeLists.txt.
 # lsw's own settings, with what they are until changed.
-PREFERENCES = {"look": "system", "new_apps": True, "idle_minutes": 10}
+PREFERENCES = {"look": "system", "material": "glass", "reduce_transparency": False, "increase_contrast": False,
+               "new_apps": True, "idle_minutes": 10}
 
 
 class Failure(Exception):
@@ -3458,7 +3460,7 @@ def cmd_ui(a):
             programs = None
         print(json.dumps({"version": VERSION, "default": data.get("default") or "",
                           "machines": [{"name": n, "label": label(n, m)} for n, m in data["machines"].items()],
-                          "programs": programs, **{k: preference(k) for k in PREFERENCES}}))
+                          "programs": programs, "wallpapers": desktop_wallpapers(), **{k: preference(k) for k in PREFERENCES}}))
         return
     if a.what == "doctor":
         print(json.dumps([{"title": title, "checks": [{"what": what, "good": good, "todo": "" if good else todo, "needed": needed}
@@ -3512,8 +3514,38 @@ def licence_files():
     return [(title, path) for title, path in files if path.is_file()]
 
 
+ON_OFF = lambda v: {"on": True, "off": False}.get(v)
 SETTINGS = {"new_apps": lambda v: v == "on", "idle_minutes": lambda v: min(240, max(1, int(v))),
-            "look": lambda v: v if v in ("system", "light", "dark") else None}
+            "look": lambda v: v if v in ("system", "light", "dark") else None,
+            "material": lambda v: v if v in ("glass", "frosted", "solid") else None,
+            "reduce_transparency": ON_OFF, "increase_contrast": ON_OFF}
+
+
+PICTURES = (".jpg", ".jpeg", ".png", ".webp", ".jxl", ".avif")  # (the last two need Qt's kimageformats: else the app stays solid)
+
+
+def desktop_wallpapers():
+    """The desktop's pictures, light and dark, as file URLs, for the app's window to be layered over
+    (GNOME's, or KDE Plasma's); '' when there is none it can show (a slideshow, a colour)."""
+    found = ["", ""]
+    if shutil.which("gsettings"):
+        for i, key in enumerate(("picture-uri", "picture-uri-dark")):
+            r = subprocess.run(["gsettings", "get", "org.gnome.desktop.background", key], text=True, capture_output=True)
+            found[i] = r.stdout.strip().strip("'") if r.returncode == 0 else ""
+    if not any(found):
+        conf = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "plasma-org.kde.plasma.desktop-appletsrc"
+        image = re.search(r"^Image=(.+)$", conf.read_text(errors="replace"), re.M) if conf.is_file() else None
+        found = [image.group(1).strip()] * 2 if image else found
+
+    def picture(url):
+        path = Path(urllib.parse.unquote(url[7:]) if url.startswith("file://") else url)
+        if path.is_dir():  # (a Plasma wallpaper package: its largest picture)
+            images = sorted((p for p in (path / "contents" / "images").glob("*") if p.suffix.lower() in PICTURES),
+                            key=lambda p: p.stat().st_size)
+            path = images[-1] if images else path
+        return path.as_uri() if path.is_absolute() and path.suffix.lower() in PICTURES and path.is_file() else ""
+    light, dark = picture(found[0]), picture(found[1])
+    return [light or dark, dark or light]
 
 
 def cmd_setting(a):
@@ -3730,8 +3762,9 @@ def main(argv=None):
     s = sub.add_parser("idle-watch")  # started by run; not for people
     s.add_argument("machine")
     s.set_defaults(func=cmd_idle_watch)
-    s = sub.add_parser("setting", help="change a setting: default MACHINE, programs on|off, new_apps on|off, idle_minutes N, look system|light|dark")
-    s.add_argument("key", choices=["default", "programs", "new_apps", "idle_minutes", "look"])
+    s = sub.add_parser("setting", help="change a setting: default MACHINE, programs on|off, new_apps on|off, idle_minutes N, "
+                                         "look system|light|dark, material glass|frosted|solid, reduce_transparency on|off, increase_contrast on|off")
+    s.add_argument("key", choices=["default", "programs", "new_apps", "idle_minutes", "look", "material", "reduce_transparency", "increase_contrast"])
     s.add_argument("value")
     s.set_defaults(func=cmd_setting)
     s = sub.add_parser("default", help="make a machine the default")

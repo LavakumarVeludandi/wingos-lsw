@@ -22,6 +22,7 @@ Window {
     WindowFrame { // the app's own title bar on another desktop: its icon, name and window buttons
     window: window
     iconSource: "qrc:/qt/qml/WingOS/Lsw/icon.svg"
+    wallpaper: window.wallpapers[Theme.style === Theme.Dark ? 1 : 0]
 
     SplitPane {
         id: split
@@ -121,21 +122,26 @@ Window {
         page.openUpdates.connect(() => settingsPopup.pane.push(updatesPage.createObject(null)))
         page.openAbout.connect(() => settingsPopup.pane.push(aboutPage.createObject(null)))
         page.openLicence.connect(() => settingsPopup.pane.push(licencePage.createObject(null)))
-        page.lookChosen.connect(look => window.applyLook(look))
         page.done.connect(() => settingsPopup.close())
     }
-    // The app's look (Settings): as the desktop, or always light or dark.
-    function applyLook(look) {
-        if (look === "light")
+    // The app's style (Settings › Style, which changes it at once): dark or light as the desktop or
+    // always one, its material, legibility; and the desktop's pictures, for the window to be layered over.
+    function applyStyle(saved) {
+        if (saved.look === "light")
             Theme.style = Theme.Bright
-        else if (look === "dark")
+        else if (saved.look === "dark")
             Theme.style = Theme.Dark
         else
             Theme.followDesktop()
+        Theme.material = ({ glass: Material.Glass, frosted: Material.Frosted, solid: Material.Plain })[saved.material] ?? Material.Glass
+        Theme.reduceTransparency = saved.reduce_transparency === true
+        Theme.increaseContrast = saved.increase_contrast === true
+        window.wallpapers = saved.wallpapers || ["", ""]
     }
+    property var wallpapers: ["", ""] // light, dark
     Component.onCompleted: {
         Lsw.reload()
-        Lsw.call(["ui", "settings"], (code, out) => { if (code === 0) applyLook(JSON.parse(out).look) })
+        Lsw.call(["ui", "settings"], (code, out) => { if (code === 0) applyStyle(JSON.parse(out)) })
         // (once a start: whether a newer release is out, for the gear's dot)
         Lsw.call(["ui", "update"], (code, out) => {
             const found = code === 0 ? JSON.parse(out) : null

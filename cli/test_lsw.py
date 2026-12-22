@@ -1181,20 +1181,43 @@ class Preferences(unittest.TestCase):
             self.assertEqual(len(lsw.load()["machines"]["pc"]["apps"]), 2)
             notify.assert_called_once()
 
+    def test_the_desktops_picture_is_found_on_gnome_and_kde(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            package = Path(d) / "Next" / "contents" / "images"
+            package.mkdir(parents=True)
+            (package / "small.jpg").write_bytes(b"x")
+            (package / "big.jpg").write_bytes(b"xxxx")
+            (Path(d) / "plasma-org.kde.plasma.desktop-appletsrc").write_text(f"[Wallpaper]\nImage=file://{Path(d) / 'Next'}\n")
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": d}), mock.patch.object(lsw.shutil, "which", return_value=None):
+                self.assertEqual(lsw.desktop_wallpapers(), [(package / "big.jpg").as_uri()] * 2)
+            light, slideshow = Path(d) / "light.png", Path(d) / "slides.xml"
+            light.write_bytes(b"x")
+            slideshow.write_text("<background/>")
+            answers = {"picture-uri": f"'{light.as_uri()}'\n", "picture-uri-dark": f"'{slideshow.as_uri()}'\n"}
+            ran = lambda cmd, **kw: mock.Mock(returncode=0, stdout=answers[cmd[-1]])
+            with mock.patch.object(lsw.shutil, "which", return_value="/usr/bin/gsettings"), mock.patch.object(lsw.subprocess, "run", side_effect=ran):
+                self.assertEqual(lsw.desktop_wallpapers(), [light.as_uri()] * 2)  # (a slideshow can't be shown: the light one)
+
     def test_changed_by_lsw_setting_and_read_by_lsw_ui_settings(self):
         import contextlib, io, tempfile
         with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
                 mock.patch.object(lsw, "opens_programs", return_value=False):
             lsw.save({"default": "a", "machines": {"a": {"kind": "docker"}, "b": {"kind": "docker"}}})
-            for key, value in (("idle_minutes", "500"), ("new_apps", "off"), ("look", "dark"), ("default", "b")):
+            for key, value in (("idle_minutes", "500"), ("new_apps", "off"), ("look", "dark"), ("default", "b"),
+                               ("material", "frosted"), ("reduce_transparency", "on")):
                 self.assertEqual(lsw.main(["setting", key, value]), 0)
             with mock.patch("sys.stderr", io.StringIO()):
                 self.assertNotEqual(lsw.main(["setting", "look", "purple"]), 0)
+                self.assertNotEqual(lsw.main(["setting", "material", "metal"]), 0)
+                self.assertNotEqual(lsw.main(["setting", "increase_contrast", "maybe"]), 0)
             out = io.StringIO()
-            with contextlib.redirect_stdout(out):
+            with contextlib.redirect_stdout(out), mock.patch.object(lsw, "desktop_wallpapers", return_value=["file:///a.jpg", "file:///b.jpg"]):
                 lsw.main(["ui", "settings"])
             got = json.loads(out.getvalue())
             self.assertEqual((got["idle_minutes"], got["new_apps"], got["look"], got["default"], got["programs"]), (240, False, "dark", "b", False))
+            self.assertEqual((got["material"], got["reduce_transparency"], got["increase_contrast"]), ("frosted", True, False))
+            self.assertEqual(got["wallpapers"], ["file:///a.jpg", "file:///b.jpg"])
             self.assertEqual([m["name"] for m in got["machines"]], ["a", "b"])
 
     def test_a_password_comes_on_stdin_never_the_command_line(self):

@@ -15,8 +15,17 @@ Page {
     signal openUpdates()
     signal openAbout()
     signal openLicence()
-    signal lookChosen(string look)
 
+    // (each one, whichever changed: the others are as they were)
+    function saveStyle(look) {
+        const style = { look: look, material: ["solid", "frosted", "glass"][Theme.material],
+                        reduce_transparency: Theme.reduceTransparency ? "on" : "off",
+                        increase_contrast: Theme.increaseContrast ? "on" : "off" }
+        Object.keys(style).forEach(key => {
+            if (!page.settings || String(page.settings[key] === true ? "on" : page.settings[key] === false ? "off" : page.settings[key]) !== style[key])
+                page.set(key, style[key])
+        })
+    }
     function load() {
         Lsw.call(["ui", "settings"], (code, out) => { if (code === 0) page.settings = JSON.parse(out) })
     }
@@ -92,15 +101,16 @@ Page {
                 }
             }
 
+            // Style, as in Wing OS Settings (Strata's own section): shown at once, kept by lsw.
+            StyleSection {
+                objectName: "style"
+                followsDesktop: true
+                look: page.settings ? page.settings.look : "system"
+                onEdited: page.saveStyle(look)
+            }
+
             GroupedSection {
                 title: qsTr("This app")
-                ChoiceRow {
-                    title: qsTr("Appearance")
-                    iconName: "sun-moon"
-                    options: [{ text: qsTr("As the desktop"), value: "system" }, { text: qsTr("Light"), value: "light" }, { text: qsTr("Dark"), value: "dark" }]
-                    value: page.settings ? page.settings.look : "system"
-                    onChosen: (value) => { page.set("look", value); page.lookChosen(value) }
-                }
                 ListRow {
                     iconName: "shield"
                     title: qsTr("Check for problems")

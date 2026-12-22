@@ -347,8 +347,8 @@ Page {
                 objectName: "pinned"
                 visible: page.query === "" && page.pinnedApps.length > 0
                 horizontalAlignment: Alignment.Fill
-                background: Theme.cardFill
                 cornerRadius: Units.du(4)
+                CardFill { radius: Units.du(4) }
                 topPadding: Units.du(1); bottomPadding: Units.du(1); leftPadding: Units.du(1); rightPadding: Units.du(1)
                 layout: GridLayout { columnCount: page.columns }
                 QQ.Repeater {
@@ -392,8 +392,8 @@ Page {
                 objectName: "recent"
                 visible: page.query === "" && page.recentApps.length > 0
                 horizontalAlignment: Alignment.Fill
-                background: Theme.cardFill
                 cornerRadius: Units.du(4)
+                CardFill { radius: Units.du(4) }
                 topPadding: Units.du(1); bottomPadding: Units.du(1); leftPadding: Units.du(1); rightPadding: Units.du(1)
                 layout: GridLayout { columnCount: page.columns }
                 QQ.Repeater { model: page.recentApps.slice(0, page.columns); delegate: tile }
@@ -417,8 +417,8 @@ Page {
                 objectName: "allApps"
                 visible: page.query === "" && !listAction.checked
                 horizontalAlignment: Alignment.Fill
-                background: Theme.cardFill
                 cornerRadius: Units.du(4)
+                CardFill { radius: Units.du(4) }
                 topPadding: Units.du(1); bottomPadding: Units.du(1); leftPadding: Units.du(1); rightPadding: Units.du(1)
                 layout: GridLayout { columnCount: page.columns }
                 QQ.Repeater { model: page.tools.length > 0 ? 1 : 0; delegate: folderTile }
