@@ -40,7 +40,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "84";
+constexpr char version[] = "86";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -2747,8 +2747,43 @@ DWORD WINAPI pointerThread(void *)
     }
 }
 
+void drawSixtyPictures();
+
+// Fast Pictures: Windows composes thirty pictures a second unless told
+// otherwise, which takes an administrator. Asked once (Windows' own prompt);
+// whatever the answer, not again. Works from Windows' next start.
+void askForSixtyPictures()
+{
+    const wchar_t key[] = L"SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations";
+    DWORD value = 0, size = sizeof(value);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"DWMFRAMEINTERVAL", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) {
+        return;
+    }
+    size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"AskedSixtyPictures", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) {
+        return;
+    }
+    const DWORD asked = 1;
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"AskedSixtyPictures", REG_DWORD, &asked, sizeof(asked));
+    wchar_t self[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) {
+        return;
+    }
+    SHELLEXECUTEINFOW run{};
+    run.cbSize = sizeof(run);
+    run.lpVerb = L"runas";
+    run.lpFile = self;
+    run.lpParameters = L"--sixty-pictures";
+    run.nShow = SW_HIDE;
+    say(ShellExecuteExW(&run) ? "sixty pictures a second: asked for an administrator" : "sixty pictures a second: not allowed");
+}
+
 void startPictures(const std::string &number)
 {
+    static std::once_flag asked;
+    std::call_once(asked, [] {  // The prompt waits for an answer; pictures don't.
+        CloseHandle(CreateThread(nullptr, 0, [](void *) -> DWORD { askForSixtyPictures(); return 0; }, nullptr, 0, nullptr));
+    });
     static const bool watching = (CloseHandle(CreateThread(nullptr, 0, pointerThread, nullptr, 0, nullptr)), true);
     (void)watching;
     static HANDLE job = nullptr, child = nullptr;
@@ -4261,6 +4296,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     }
     if (argv && argc > 1 && wcscmp(argv[1], L"--uninstall") == 0) {
         return uninstall();
+    }
+    if (argv && argc > 1 && wcscmp(argv[1], L"--sixty-pictures") == 0) {
+        drawSixtyPictures();  // As administrator, from askForSixtyPictures().
+        return 0;
     }
     if (argv && argc > 2) {
         if (wcscmp(argv[1], L"--open-store") == 0 && argc > 3) {

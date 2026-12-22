@@ -13,7 +13,8 @@ const wait = ms => new Promise(r => GLib.timeout_add(0, ms, () => { r(); return 
 const log = t => { const f = Gio.File.new_for_path(GLib.getenv('STEPLOG')).append_to(0, null); f.write_bytes(new GLib.Bytes(new TextEncoder().encode(`${GLib.get_real_time()} ${t}\n`)), null); f.close(null); };
 export default class {
   win() { return global.get_window_actors().map(a => a.meta_window).find(w => (w.get_title() ?? '').includes(GLib.getenv('TITLE') ?? 'lsw-lab') && w.get_window_type() === Meta.WindowType.NORMAL); }
-  rect() { const r = this.win().get_frame_rect(); return [r.x, r.y, r.width, r.height]; }
+  // Where the window is, or was last (a placeholder window can give way to another meanwhile).
+  rect() { const w = this.win(); if (w) { const r = w.get_frame_rect(); this.last = [r.x, r.y, r.width, r.height]; } return this.last ?? [0, 0, 0, 0]; }
   to(x, y) { this.p.notify_absolute_motion(GLib.get_monotonic_time(), x, y); }
   btn(d) { this.p.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, d ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED); }
   async path(x0, y0, x1, y1, ms, press, tag) {

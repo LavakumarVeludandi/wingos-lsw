@@ -49,7 +49,7 @@ SWITCH_PAGES = {
         ("follow_theme", "Light or Dark as Linux", "Windows and its apps switch when your desktop does"),
         ("tray_icons", "Windows' Tray Icons", "In this desktop's tray; off, their messages still come"),
         ("bridge", "Windows Helper", "Needed for new apps in the app grid, drag and drop, links and disks"),
-        ("fast_pictures", "Fast Pictures (Test)", "Windows' pictures straight from Windows, about twice as many a second; Remote Desktop's stay as the backup"),
+        ("fast_pictures", "Fast Pictures (Test)", "Windows' pictures straight from Windows, about twice as many a second; Remote Desktop's stay as the backup. Windows asks once for an administrator, to allow sixty a second"),
     ],
 }
 # What Isolate switches off, whatever the switch says.
