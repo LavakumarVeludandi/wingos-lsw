@@ -271,6 +271,9 @@ private:
     QImage m_taken;
     QImage m_lane;  // lanePicture()'s, the size of the surface.
     QElapsedTimer m_laneAt;
+    // Remote Desktop's picture is the true one: once it stops changing, it is
+    // drawn over what the lane showed, which may have missed something.
+    QTimer m_rdpSettle;
     qint64 m_laneArrived = 0;
     // LSW_DEBUG: the gaps between pictures shown, reported each second.
     QElapsedTimer m_shownAt;

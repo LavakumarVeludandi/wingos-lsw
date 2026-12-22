@@ -152,6 +152,13 @@ RailWindow::RailWindow(Rail *rail, Client *client, const QString &appId)
             resizeStep();
         }
     });
+    m_rdpSettle.setSingleShot(true);
+    m_rdpSettle.setInterval(100);
+    connect(&m_rdpSettle, &QTimer::timeout, this, [this] {
+        m_laneAt.invalidate();  // The lane's next picture starts from Remote Desktop's again.
+        m_damage += QRect(QPoint(0, 0), m_surfaceSize);
+        takePicture();
+    });
     m_unpaintedWait.setSingleShot(true);
     connect(&m_unpaintedWait, &QTimer::timeout, this, [this] {
         // Long enough: taken as the app's own black.
@@ -866,8 +873,10 @@ void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const 
     if (!m_resizing && m_crossing.before.isNull() && m_lane.size() == size && m_laneAt.isValid() && m_laneAt.elapsed() <= laneFreshMs) {
         // The lane's pictures are drawn meanwhile: Remote Desktop's own, a
         // little later and of the same moment, would only show those again,
-        // between the lane's, and the window would move unevenly.
+        // between the lane's, and the window would move unevenly. Once it
+        // stops changing, it is drawn all the same (m_rdpSettle).
         m_damage -= damage;
+        m_rdpSettle.start();
         return;
     }
     if (m_resizing) {
