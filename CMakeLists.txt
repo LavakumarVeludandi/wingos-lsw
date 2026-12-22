@@ -9,6 +9,12 @@ add_subdirectory(client)
 
 # Cameras for Windows: FreeRDP's camera channel, which Fedora's FreeRDP
 # lacks (needs libusb1-devel).
+# The app's screens on Strata (ui/): needs the Strata SDK (CMAKE_PREFIX_PATH).
+option(LSW_UI "Build lsw-ui, the app's screens made with Strata" OFF)
+if(LSW_UI)
+    add_subdirectory(ui)
+endif()
+
 option(LSW_CAMERA "Build FreeRDP's camera channel for lsw-client" ON)
 if(LSW_CAMERA)
     add_subdirectory(third_party/freerdp-rdpecam)

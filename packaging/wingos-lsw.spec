@@ -1,10 +1,16 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        63%{?dist}
+Release:        64%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
-License:        GPL-3.0-or-later
+License:        GPL-3.0-or-later AND Apache-2.0%{?strata_prefix: AND OFL-1.1 AND ISC}
 URL:            https://github.com/LavakumarVeludandi/wingos-lsw
 Source0:        %{name}-%{version}.tar.gz
+
+# lsw-ui, the app's screens, is built only where the Strata SDK is given, compiled
+# (packaging/build-rpm.sh with STRATA_SRC): --define 'strata_prefix %{_libdir}/wingos-lsw/strata'.
+# Strata is private to lsw there, not offered to other packages.
+%global __provides_exclude_from ^%{_libdir}/wingos-lsw/.*$
+%global __requires_exclude ^libstrata\\.so.*$
 
 BuildRequires:  cmake
 BuildRequires:  gcc-c++
@@ -20,8 +26,12 @@ BuildRequires:  mingw64-gcc-c++
 BuildRequires:  mingw64-winpthreads-static
 BuildRequires:  desktop-file-utils
 
-# Qt's private headers tie the client to this exact Qt.
+# Qt's private headers tie the client (and Strata) to this exact Qt.
 %{?_qt6_version:Requires: qt6-qtbase%{?_isa} = %{_qt6_version}}
+%if %{defined strata_prefix}
+BuildRequires:  qt6-qtdeclarative-devel
+%{?_qt6_version:Requires: qt6-qtdeclarative%{?_isa} = %{_qt6_version}}
+%endif
 Requires:       qt6-qtwayland%{?_isa}
 Requires:       freerdp-libs%{?_isa} >= 3.32
 Requires:       python3
@@ -58,11 +68,16 @@ in Windows for formatted copy and paste.
 %autosetup
 
 %build
-%cmake
+%cmake %{?strata_prefix:-DLSW_UI=ON -DCMAKE_PREFIX_PATH=%{strata_prefix} -DCMAKE_INSTALL_RPATH=%{strata_prefix}/%{_lib}}
 %cmake_build
 
 %install
 %cmake_install
+%if %{defined strata_prefix}
+mkdir -p %{buildroot}%{strata_prefix}/%{_lib}
+cp -a %{strata_prefix}/%{_lib}/libstrata.so* %{strata_prefix}/%{_lib}/qml %{buildroot}%{strata_prefix}/%{_lib}/
+cp -a %{strata_prefix}/licenses %{buildroot}%{strata_prefix}/
+%endif
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/*.desktop
@@ -70,6 +85,10 @@ QT_QPA_PLATFORM=offscreen %ctest
 
 %files
 %license LICENSE NOTICE
+%if %{defined strata_prefix}
+%license ui/LICENSE.exception
+%{_libdir}/wingos-lsw/
+%endif
 %doc README.md docs/desktops.md docs/parallels-parity.md
 %{_bindir}/lsw
 %{_bindir}/lsw-app
@@ -80,6 +99,11 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Tue Dec 22 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-64
+- The new app on Strata (lsw-ui): apps first, the machines beside them; its
+  own title bar with the page's title and actions on GNOME and KDE
+- The Apps list leaves out Windows' and Office's helper parts and WinApps'
+  duplicate package entries
 * Tue Dec 22 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-63
 - Fast Pictures removed: every picture comes over Remote Desktop again
 - Windows tuned for its apps over Remote Desktop: animations off, sixty

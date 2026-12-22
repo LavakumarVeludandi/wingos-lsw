@@ -1,0 +1,16 @@
+lsw-ui (this folder, ui/) is licensed under the GNU General Public License
+v3.0 or later (see ../LICENSE), with this additional permission:
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it
+with the Strata SDK (libstrata and its QML module "Strata"), or a modified
+version of it, containing parts covered by the terms of Strata's own
+licence, the licensors of this Program grant you additional permission to
+convey the resulting work. Corresponding Source for a non-source form of
+such a combination shall include the source code for the parts of this
+Program used, but need not include the source code of the Strata SDK.
+
+The packages that include lsw-ui carry the Strata SDK compiled, with its
+licence (Apache License 2.0) and the licences of what it bundles: the
+Adwaita Sans font (SIL Open Font License 1.1) and Lucide icons (ISC).

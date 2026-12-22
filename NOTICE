@@ -12,6 +12,12 @@ under the terms of the GNU General Public License as published by the Free
 Software Foundation, either version 3 of the License, or (at your option)
 any later version. See LICENSE.
 
+lsw-ui (ui/) is GPL v3.0 or later with an additional permission to link
+with the Strata SDK, whose source is not published (ui/LICENSE.exception).
+The rpm carries Strata compiled, in /usr/lib64/wingos-lsw/strata, with its
+licences there: Apache License 2.0, and for what it bundles the SIL Open
+Font License 1.1 (Adwaita Sans) and ISC (Lucide icons).
+
 container/Containerfile builds on dockur/windows
 (https://github.com/dockur/windows), MIT licensed, which each computer gets
 from its own publisher. Nothing of it, and nothing of Microsoft Windows, is in
