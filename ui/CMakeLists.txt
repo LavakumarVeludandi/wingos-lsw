@@ -30,6 +30,10 @@ qt_add_qml_module(lsw-ui
         qml/DashboardPage.qml
         qml/AppTile.qml
         qml/AppsPage.qml
+        qml/SettingsPage.qml
+        qml/AboutPage.qml
+        qml/UpdatesPage.qml
+        qml/LicencePage.qml
         qml/Figures.qml
         qml/figures.js
     RESOURCES ../data/org.wingos.lsw.App.svg

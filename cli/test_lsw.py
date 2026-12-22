@@ -1181,6 +1181,27 @@ class Preferences(unittest.TestCase):
             self.assertEqual(len(lsw.load()["machines"]["pc"]["apps"]), 2)
             notify.assert_called_once()
 
+    def test_changed_by_lsw_setting_and_read_by_lsw_ui_settings(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
+                mock.patch.object(lsw, "opens_programs", return_value=False):
+            lsw.save({"default": "a", "machines": {"a": {"kind": "docker"}, "b": {"kind": "docker"}}})
+            for key, value in (("idle_minutes", "500"), ("new_apps", "off"), ("look", "dark"), ("default", "b")):
+                self.assertEqual(lsw.main(["setting", key, value]), 0)
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertNotEqual(lsw.main(["setting", "look", "purple"]), 0)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                lsw.main(["ui", "settings"])
+            got = json.loads(out.getvalue())
+            self.assertEqual((got["idle_minutes"], got["new_apps"], got["look"], got["default"], got["programs"]), (240, False, "dark", "b", False))
+            self.assertEqual([m["name"] for m in got["machines"]], ["a", "b"])
+
+    def test_licences_beside_the_sources(self):
+        titles = [title for title, path in lsw.licence_files()]
+        self.assertTrue(titles[0].startswith("WingOS-LSW"))
+        self.assertIn("Linking with the Strata SDK", titles)
+
     def test_version(self):
         self.assertIn(f"VERSION {lsw.VERSION} ", (Path(__file__).parent.parent / "CMakeLists.txt").read_text())
 

@@ -12,7 +12,7 @@ Container {
     signal clicked()
 
     horizontalAlignment: Alignment.Fill
-    topPadding: Units.du(1.5); bottomPadding: Units.du(1.5)
+    topPadding: Units.du(1.5); bottomPadding: Units.du(1.5); leftPadding: Units.du(1); rightPadding: Units.du(1) // (names never touch their neighbours')
 
     QQ.Accessible.role: QQ.Accessible.Button
     QQ.Accessible.name: note !== "" ? (app.name || "") + ", " + note : app.name || ""

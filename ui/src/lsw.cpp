@@ -129,13 +129,8 @@ void Lsw::openApp(const QString &machine, const QString &id)
     });
 }
 
-// The GTK app's, until these are Strata sheets too.
+// Setting up a new Windows is still the GTK app's, until it is a Strata page too.
 void Lsw::addWindows()
 {
     QProcess::startDetached(command("LSW_APP", QStringLiteral("lsw-app")), {QStringLiteral("--setup")});
-}
-
-void Lsw::openSettings()
-{
-    QProcess::startDetached(command("LSW_APP", QStringLiteral("lsw-app")), {QStringLiteral("--settings")});
 }

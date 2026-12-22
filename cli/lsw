@@ -3397,6 +3397,26 @@ def cmd_ui(a):
         print(json.dumps({"time": time.time(), "host": host_figures(),
                           "machines": {n: live_figures(n, m) for n, m in data["machines"].items()}}))
         return
+    if a.what == "settings":
+        try:
+            programs = opens_programs()
+        except Exception:  # (no desktop to ask: the switch is shown off and can't be changed)
+            programs = None
+        print(json.dumps({"version": VERSION, "default": data.get("default") or "",
+                          "machines": [{"name": n, "label": label(n, m)} for n, m in data["machines"].items()],
+                          "programs": programs, **{k: preference(k) for k in PREFERENCES}}))
+        return
+    if a.what == "doctor":
+        print(json.dumps([{"title": title, "checks": [{"what": what, "good": good, "todo": "" if good else todo, "needed": needed}
+                                                      for what, good, todo, needed in checks]} for title, checks in check_all(data)]))
+        return
+    if a.what == "update":
+        release, update = find_update()
+        print(json.dumps({"release": release, "newer": update["release"] if update else None}))
+        return
+    if a.what == "licence":
+        print(json.dumps([{"title": title, "text": path.read_text(errors="replace")} for title, path in licence_files()]))
+        return
     name, m = machine(data, a.machine)
     if a.what == "machine":
         print(json.dumps({"name": name, "label": label(name, m), "kind": KIND_LABELS.get(m["kind"], m["kind"]), "local": m["kind"] != "remote",
@@ -3406,6 +3426,42 @@ def cmd_ui(a):
                                    for app in m.get("apps", [])]}))
         return
     print(json.dumps(live_figures(name, m)))
+
+
+def licence_files():
+    """(title, path) of WingOS-LSW's licence and notices, and of the parts it ships (Strata, its font and icons):
+    as the package installs them, or beside these sources."""
+    here = Path(__file__).resolve().parent.parent
+    own = next((d for d in (Path("/usr/share/licenses/wingos-lsw"), here) if (d / "LICENSE").is_file()), None)
+    if not own:
+        raise Failure("The licence files are missing; reinstalling WingOS-LSW puts them back.")
+    files = [("WingOS-LSW: GNU General Public License 3.0", own / "LICENSE"), ("Notices", own / "NOTICE"),
+             ("Linking with the Strata SDK", own / "LICENSE.exception" if (own / "LICENSE.exception").is_file() else own / "ui" / "LICENSE.exception")]
+    parts = Path("/usr/lib64/wingos-lsw/strata/licenses")
+    files += [(title, parts / name) for title, name in (("Strata SDK: Apache License 2.0", "Strata-LICENSE"),
+                                                         ("Adwaita Sans: SIL Open Font License 1.1", "AdwaitaSans-OFL.txt"),
+                                                         ("Lucide icons: ISC License", "Lucide-LICENSE"))]
+    return [(title, path) for title, path in files if path.is_file()]
+
+
+SETTINGS = {"new_apps": lambda v: v == "on", "idle_minutes": lambda v: min(240, max(1, int(v))),
+            "look": lambda v: v if v in ("system", "light", "dark") else None}
+
+
+def cmd_setting(a):
+    if a.key == "programs":
+        set_opens_programs(a.value == "on")
+        return
+    if a.key == "default":
+        cmd_default(argparse.Namespace(machine=a.value))
+        return
+    try:
+        value = SETTINGS[a.key](a.value)
+    except (KeyError, ValueError):
+        value = None
+    if value is None:
+        raise Failure(f"'{a.value}' is not a value for {a.key}.")
+    set_preference(a.key, value)
 
 
 def live_figures(name, m):
@@ -3596,6 +3652,10 @@ def main(argv=None):
     s = sub.add_parser("idle-watch")  # started by run; not for people
     s.add_argument("machine")
     s.set_defaults(func=cmd_idle_watch)
+    s = sub.add_parser("setting", help="change a setting: default MACHINE, programs on|off, new_apps on|off, idle_minutes N, look system|light|dark")
+    s.add_argument("key", choices=["default", "programs", "new_apps", "idle_minutes", "look"])
+    s.add_argument("value")
+    s.set_defaults(func=cmd_setting)
     s = sub.add_parser("default", help="make a machine the default")
     s.add_argument("machine")
     s.set_defaults(func=cmd_default)
@@ -3626,7 +3686,7 @@ def main(argv=None):
     s.set_defaults(func=cmd_desktop)
 
     s = sub.add_parser("ui", help="JSON for the app's screens")
-    s.add_argument("what", choices=["home", "state", "live", "machine"])
+    s.add_argument("what", choices=["home", "state", "live", "machine", "settings", "doctor", "update", "licence"])
     s.add_argument("-m", "--machine")
     s.set_defaults(func=cmd_ui)
 

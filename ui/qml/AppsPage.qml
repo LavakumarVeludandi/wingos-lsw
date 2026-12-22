@@ -173,6 +173,9 @@ Page {
                 selectedIndex: page.machineIndex
                 onSelectedIndexChanged: page.machineIndex = selectedIndex
                 bottomMargin: Units.du(2)
+                // A desktop's is as wide as its names need, at the start; a phone's fills the width.
+                horizontalAlignment: page.desktopForm ? Alignment.Left : Alignment.Fill
+                preferredWidth: page.desktopForm ? Units.du(32) * options.length : undefined
             }
             Container {
                 objectName: "allApps"

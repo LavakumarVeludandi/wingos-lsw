@@ -46,7 +46,6 @@ public:
     Q_INVOKABLE void call(const QStringList &arguments, const QJSValue &done = QJSValue());
     Q_INVOKABLE void openApp(const QString &machine, const QString &id);
     Q_INVOKABLE void addWindows();
-    Q_INVOKABLE void openSettings();
 
 Q_SIGNALS:
     void homeChanged();

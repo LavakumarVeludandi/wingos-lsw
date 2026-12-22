@@ -46,7 +46,7 @@ Container {
     }
     UsageGraph {
         id: graph
-        visible: values.length > 1
+        visible: values.some(v => v > 0) // (a paused or stopped machine: no flat line)
         color: tile.tint
         lineWidth: Units.du(0.5)
         preferredHeight: Units.du(7)
