@@ -33,6 +33,8 @@ BuildRequires:  qt6-qtdeclarative-devel
 %{?_qt6_version:Requires: qt6-qtdeclarative%{?_isa} = %{_qt6_version}}
 %endif
 Requires:       qt6-qtwayland%{?_isa}
+# (Qt's reader for Fedora's own wallpaper, a .jxl: the window is layered over it)
+Requires:       kf6-kimageformats%{?_isa}
 Requires:       freerdp-libs%{?_isa} >= 3.32
 Requires:       python3
 Requires:       python3-gobject
