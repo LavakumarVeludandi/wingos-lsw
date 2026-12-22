@@ -68,7 +68,7 @@ in Windows for formatted copy and paste.
 %autosetup
 
 %build
-%cmake %{?strata_prefix:-DLSW_UI=ON -DCMAKE_PREFIX_PATH=%{strata_prefix} -DCMAKE_INSTALL_RPATH=%{strata_prefix}/%{_lib}}
+%cmake %{?strata_prefix:-DLSW_UI=ON -DCMAKE_PREFIX_PATH=%{strata_prefix}}
 %cmake_build
 
 %install

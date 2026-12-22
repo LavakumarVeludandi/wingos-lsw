@@ -36,6 +36,8 @@ qt_add_qml_module(lsw-ui
 )
 target_include_directories(lsw-ui PRIVATE src)  # (for the generated QML registrations)
 target_link_libraries(lsw-ui PRIVATE Qt6::Quick Strata::Strata)
+# Installed, it finds a Strata that is not in the system's folders (the rpm's own copy).
+set_target_properties(lsw-ui PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
 
 include(GNUInstallDirs)
 install(TARGETS lsw-ui RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/lsw)
