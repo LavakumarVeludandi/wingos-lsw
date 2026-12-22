@@ -29,7 +29,7 @@ nice -n 10 podman run --rm --memory 6g --memory-swap 6g --cpus "$jobs" --securit
         dnf -y -q install cmake ninja-build gcc-c++ pkgconf-pkg-config pulseaudio-libs-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel \
             qt6-qtshadertools-devel qt6-qtwayland-devel qt6-qttools-devel >/dev/null
         p=/usr/lib64/wingos-lsw/strata
-        cmake -S /strata -B /tmp/strata -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=$p -DCMAKE_INSTALL_LIBDIR=lib64 -DCMAKE_SKIP_INSTALL_RPATH=ON >/dev/null
+        cmake -S /strata -B /tmp/strata -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=$p -DCMAKE_INSTALL_LIBDIR=lib64 >/dev/null
         ninja -C /tmp/strata -j'"$jobs"' >/dev/null && cmake --install /tmp/strata >/dev/null
         mkdir -p $p/licenses
         cp /strata/LICENSE $p/licenses/Strata-LICENSE

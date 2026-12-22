@@ -74,6 +74,8 @@ in Windows for formatted copy and paste.
 %install
 %cmake_install
 %if %{defined strata_prefix}
+# Strata's library and plugin find each other by rpath; its harmless extra /usr/lib64 is allowed.
+export QA_RPATHS=$(( 0x0001 ))
 mkdir -p %{buildroot}%{strata_prefix}/%{_lib}
 cp -a %{strata_prefix}/%{_lib}/libstrata.so* %{strata_prefix}/%{_lib}/qml %{buildroot}%{strata_prefix}/%{_lib}/
 cp -a %{strata_prefix}/licenses %{buildroot}%{strata_prefix}/
