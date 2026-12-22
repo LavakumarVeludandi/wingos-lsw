@@ -34,15 +34,8 @@ if(LSW_BRIDGE)
                     -lwtsapi32 -lpsapi -lshell32 -ladvapi32 -lole32 -luuid -lgdi32 -luser32 -lws2_32 -lshlwapi -liphlpapi -lbcrypt -ldwmapi
             DEPENDS bridge/lsw-bridge.cpp
             COMMENT "Building lsw-bridge.exe for Windows")
-        # lsw-capture.exe, beside it: windows' pictures for the fast lane (a test).
-        set(CAPTURE_EXE ${CMAKE_CURRENT_BINARY_DIR}/lsw-capture.exe)
-        add_custom_command(OUTPUT ${CAPTURE_EXE}
-            COMMAND ${MINGW_CXX} -O2 -std=c++20 -Wall -Wextra -static -mwindows -s
-                    -o ${CAPTURE_EXE} ${CMAKE_CURRENT_SOURCE_DIR}/bridge/lsw-capture.cpp -ldwmapi -ld3d11 -lruntimeobject
-            DEPENDS bridge/lsw-capture.cpp
-            COMMENT "Building lsw-capture.exe for Windows")
-        add_custom_target(lsw-bridge ALL DEPENDS ${BRIDGE_EXE} ${CAPTURE_EXE})
-        install(FILES ${BRIDGE_EXE} ${CAPTURE_EXE} DESTINATION ${CMAKE_INSTALL_DATADIR}/lsw)
+        add_custom_target(lsw-bridge ALL DEPENDS ${BRIDGE_EXE})
+        install(FILES ${BRIDGE_EXE} DESTINATION ${CMAKE_INSTALL_DATADIR}/lsw)
     else()
         message(WARNING "x86_64-w64-mingw32-g++ not found: no lsw-bridge.exe, so no formatted copy and paste with Windows")
     endif()

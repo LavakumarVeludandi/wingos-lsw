@@ -108,7 +108,6 @@ struct Options {
     // Windows' light or dark mode follows GNOME's.
     bool followTheme = false;
     bool trayIcons = true;
-    bool lanePictures = false;  // Windows' pictures over the fast lane too (a test).
     // Isolated from Linux: nothing of Linux's goes through lsw-bridge
     // either (formatted copies are its own channel, not the clipboard's).
     bool isolated = false;
@@ -151,8 +150,6 @@ Options parse(int argc, char **argv)
             o.linuxAppsDir = QString::fromUtf8(argv[++i]);
         } else if (a == "--isolated") {
             o.isolated = true;
-        } else if (a == "--lane-pictures") {
-            o.lanePictures = true;
         } else if (a == "--follow-theme") {
             o.followTheme = true;
         } else if (a == "--no-tray-icons") {
@@ -271,42 +268,6 @@ void notDropped(const QString &why)
     notify << QStringLiteral("WingOS-LSW") << quint32(0) << QString() << QStringLiteral("The files weren't dropped") << why << QStringList()
            << QVariantMap() << -1;
     QDBusConnection::sessionBus().asyncCall(notify);
-}
-
-// LSW_LANE_PICTURES: the pictures the helper sends over the lane, to their windows on the main thread.
-void readPictures(int fd, Rail *rail)
-{
-    QElapsedTimer second;
-    second.start();
-    int pictures = 0;
-    qint64 bytes = 0;
-    QByteArray rows;
-    for (;;) {
-        quint16 head[8];
-        if (!readAll(fd, head, sizeof(head))) {
-            break;
-        }
-        rows.resize(qsizetype(head[6]) * head[7] * 4);
-        if (!readAll(fd, rows.data(), size_t(rows.size()))) {
-            break;
-        }
-        ++pictures;
-        bytes += rows.size();
-        quint32 id;
-        std::memcpy(&id, head, 4);
-        const qint64 arrived = std::chrono::steady_clock::now().time_since_epoch().count();
-        QMetaObject::invokeMethod(rail, [rail, id, window = QSize(head[2], head[3]), rect = QRect(head[4], head[5], head[6], head[7]), rows, arrived] {
-            if (RailWindow *w = rail->window(id)) {
-                w->lanePicture(window, rect, rows, arrived);
-            }
-        });
-        if (second.elapsed() >= 1000 && qEnvironmentVariableIsSet("LSW_DEBUG")) {
-            qInfo("lane: %d window pictures in %lld ms, %lld KB", pictures, qlonglong(second.restart()), bytes / 1024);
-            pictures = 0;
-            bytes = 0;
-        }
-    }
-    close(fd);
 }
 
 // For sendDropped: offers the files over the fast lane, where there is one.
@@ -783,9 +744,6 @@ int main(int argc, char **argv)
                 if (version >= 36 && lane && !lane->ready()) {
                     lane->offer();
                 }
-                if (version >= 80 && lane && lane->ready() && !options.isolated && (options.lanePictures || qEnvironmentVariableIsSet("LSW_LANE_PICTURES"))) {
-                    client.bridge().send(bridgeproto::Pictures, bridgeproto::u32(lane->serve([&rail](int fd) { readPictures(fd, &rail); })));
-                }
                 if (lane && client.clipboard()) {
                     client.clipboard()->laneReady();
                 }
@@ -808,8 +766,6 @@ int main(int argc, char **argv)
             client.clipboard()->bridgeHtml(bridgeproto::hashOf(payload), payload.mid(8));
         } else if (type == bridgeproto::Pointer && payload.size() == 5) {
             rail.pointerNamed(payload);
-        } else if (type == bridgeproto::PointerNow) {
-            rail.pointerNow(payload);
         } else if (type == bridgeproto::DropDone && payload.size() == 1) {
             qInfo("lsw-client: %s", payload[0] ? "the app took the drop" : "nothing there took the drop");
             if (!payload[0]) {

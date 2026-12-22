@@ -29,8 +29,6 @@
 
 namespace
 {
-// After this long without a picture over the fast lane, Remote Desktop's is shown again.
-constexpr qint64 laneFreshMs = 500;
 constexpr quint32 stateMinimized = 0x02;
 constexpr quint32 stateMaximized = 0x03;
 // The largest size a window can have, Qt's own limit for "none".
@@ -151,13 +149,6 @@ RailWindow::RailWindow(Rail *rail, Client *client, const QString &appId)
         if (m_resizing) {
             resizeStep();
         }
-    });
-    m_rdpSettle.setSingleShot(true);
-    m_rdpSettle.setInterval(100);
-    connect(&m_rdpSettle, &QTimer::timeout, this, [this] {
-        m_laneAt.invalidate();  // The lane's next picture starts from Remote Desktop's again.
-        m_damage += QRect(QPoint(0, 0), m_surfaceSize);
-        takePicture();
     });
     m_unpaintedWait.setSingleShot(true);
     connect(&m_unpaintedWait, &QTimer::timeout, this, [this] {
@@ -870,15 +861,6 @@ void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const 
         m_crossingReady.start(int(std::clamp<qint64>(crossingPiecesMs - m_crossing.arrived.elapsed(), 0, quiet)));
     }
     handoffContent(size);
-    if (!m_resizing && m_crossing.before.isNull() && m_lane.size() == size && m_laneAt.isValid() && m_laneAt.elapsed() <= laneFreshMs) {
-        // The lane's pictures are drawn meanwhile: Remote Desktop's own, a
-        // little later and of the same moment, would only show those again,
-        // between the lane's, and the window would move unevenly. Once it
-        // stops changing, it is drawn all the same (m_rdpSettle).
-        m_damage -= damage;
-        m_rdpSettle.start();
-        return;
-    }
     if (m_resizing) {
         QImage now;
         m_client->withSurface(surfaceId, [&now](const uchar *data, int stride, QSize size) { now = QImage(data, size.width(), size.height(), stride, QImage::Format_ARGB32_Premultiplied).copy(); });
@@ -895,56 +877,6 @@ void RailWindow::surfaceDamaged(quint16 surfaceId, const QRegion &damage, const 
         return;
     }
     takePicture();
-}
-
-void RailWindow::lanePicture(QSize window, QRect rect, const QByteArray &rows, qint64 arrivedNs)
-{
-    // Windows' capture is at times a pixel wider or taller than Remote
-    // Desktop's surface (its rounding): that edge row or column is left out.
-    // Remote Desktop's surface can also be taller or wider than the window
-    // itself (rounded up to whole 16-pixel blocks, as for a maximised one):
-    // the window is its top left, as the lane's picture is.
-    const auto within = [](QSize a, QSize b) { return std::abs(a.width() - b.width()) <= 1 && std::abs(a.height() - b.height()) <= 1; };
-    const bool near = within(window, m_surfaceSize)
-        || (within(window, m_frame.size()) && window.width() <= m_surfaceSize.width() && window.height() <= m_surfaceSize.height());
-    const QRect shown = rect & QRect(QPoint(0, 0), m_surfaceSize);
-    if (!m_hasSurface || !near || m_resizing || !QRect(QPoint(0, 0), window).contains(rect)
-        || rows.size() != qsizetype(rect.width()) * rect.height() * 4) {
-        static bool told = false;
-        if (!told && qEnvironmentVariableIsSet("LSW_DEBUG") && m_hasSurface && !near) {
-            told = true;
-            qInfo("lane: a window of %dx%d, its surface %dx%d", window.width(), window.height(), m_surfaceSize.width(), m_surfaceSize.height());
-        }
-        return;
-    }
-    if (shown.isEmpty()) {
-        return;
-    }
-    if (m_lane.size() != m_surfaceSize || !m_laneAt.isValid() || m_laneAt.elapsed() > laneFreshMs) {
-        // Starts from what Remote Desktop has: only changes come over the lane.
-        m_client->withSurface(m_surfaceId, [this](const uchar *data, int stride, QSize size) {
-            m_lane = QImage(data, size.width(), size.height(), stride, QImage::Format_ARGB32_Premultiplied).copy();
-        });
-        if (m_lane.size() != m_surfaceSize) {
-            return;
-        }
-    }
-    for (int y = shown.top(); y <= shown.bottom(); ++y) {
-        std::memcpy(m_lane.scanLine(y) + qsizetype(shown.left()) * 4, rows.constData() + (qsizetype(y - rect.top()) * rect.width() + (shown.left() - rect.left())) * 4,
-                    size_t(shown.width()) * 4);
-    }
-    m_laneAt.start();
-    if (!m_laneArrived) {
-        m_laneArrived = arrivedNs;
-    }
-    m_damage += shown;
-    // Drawn now rather than at the compositor's next frame callback, which is
-    // 8 ms off on average: the compositor shows what came last when it draws.
-    if (isExposed() && handle() && !m_updateQueued && !m_loading && qEnvironmentVariableIntValue("LSW_LANE_PACED") == 0) {
-        renderRemote();
-    } else {
-        scheduleRender();
-    }
 }
 
 bool RailWindow::blank() const
@@ -1105,6 +1037,7 @@ bool RailWindow::event(QEvent *event)
     case QEvent::Hide:
         // A window shown again is a new toplevel to the compositor.
         m_iconSent = false;
+        m_opaqueSent = QRect();
         m_opening = Opening::No;
         qDeleteAll(m_edges);
         m_edges.clear();
@@ -1371,6 +1304,7 @@ void RailWindow::renderLoading()
         }
     }
     m_store->endPaint();
+    sendOpaque(QRect());  // The loading card's corners are round.
     m_store->flush(region);
     testFrame(m_store->paintDevice(), m_id, "loading");
     m_loadingPainted = true;
@@ -1539,9 +1473,6 @@ void RailWindow::renderRemote()
     if (m_hasSurface && m_resizing && !m_taken.isNull()) {
         copy(m_taken.constBits(), int(m_taken.bytesPerLine()), m_taken.size());
         ok = true;
-    } else if (m_hasSurface && m_lane.size() == m_surfaceSize && m_laneAt.isValid() && m_laneAt.elapsed() <= laneFreshMs) {
-        copy(m_lane.constBits(), int(m_lane.bytesPerLine()), m_lane.size());
-        ok = true;
     } else if (m_hasSurface) {
         ok = m_client->withSurface(m_surfaceId, [&](const uchar *data, int stride, QSize size) { copy(data, stride, size); });
     } else if (m_primary) {
@@ -1574,6 +1505,14 @@ void RailWindow::renderRemote()
         }
     }
     if (ok || waiting) {
+        // Solid where Windows' picture reaches, for an ordinary window; a
+        // menu or a see-through window keeps the shape Windows drew.
+        QRect solid;
+        if (opaque && !m_popup) {
+            const QSize from = m_hasSurface ? m_surfaceSize : m_frame.size();
+            solid = QRect(0, 0, int(from.width() / scale()), int(from.height() / scale())).intersected(QRect(QPoint(0, 0), logical));
+        }
+        sendOpaque(solid);
         m_store->flush(logicalDamage);
         if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
             if (m_shownAt.isValid()) {
@@ -1593,19 +1532,6 @@ void RailWindow::renderRemote()
                 m_shownGaps.clear();
             }
         }
-        if (m_laneArrived && qEnvironmentVariableIsSet("LSW_DEBUG")) {
-            // How long pictures that came over the lane wait here before they are drawn.
-            static qint64 sum = 0, most = 0, count = 0;
-            static QElapsedTimer second;
-            const qint64 waited = std::chrono::steady_clock::now().time_since_epoch().count() - m_laneArrived;
-            sum += waited, most = std::max(most, waited), ++count;
-            if (!second.isValid() || second.elapsed() >= 1000) {
-                qInfo("lane: drawn %lld ms after arriving on average, at most %lld (%lld)", sum / count / 1000000, most / 1000000, count);
-                sum = most = count = 0;
-                second.start();
-            }
-        }
-        m_laneArrived = 0;
         m_drawnWhole |= logicalDamage == QRegion(QRect(QPoint(0, 0), logical));
         testFrame(m_store->paintDevice(), m_id, waiting ? "waiting" : crossing ? "fading" : fill ? "filled" : exact ? "exact" : "scaled");
         if (!m_hasContent) {
@@ -2034,4 +1960,11 @@ QImage RailWindow::loadingSnapshot(qreal dpr) const
     QPainter p(&image);
     paintLoading(p);
     return image;
+}
+
+void RailWindow::sendOpaque(const QRect &area)
+{
+    if (area != m_opaqueSent && WaylandExtras::instance().setOpaque(this, area)) {
+        m_opaqueSent = area;
+    }
 }

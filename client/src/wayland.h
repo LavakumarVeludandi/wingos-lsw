@@ -8,8 +8,10 @@
 #include <functional>
 #include <map>
 
+#include <QRect>
 class QWindow;
 struct wl_buffer;
+struct wl_compositor;
 struct wl_output;
 struct wl_registry;
 struct wl_shm;
@@ -33,6 +35,10 @@ public:
 
     // Empty when the compositor doesn't say.
     QSize screenPixels(const QString &name) const;
+    // The part of the window nothing shows through (empty: none), so the
+    // compositor needn't blend it over what is behind. Sent with the
+    // window's next picture.
+    bool setOpaque(QWindow *window, const QRect &area);
     // A screen came, went or changed.
     std::function<void()> screensChanged;
 
@@ -51,6 +57,7 @@ private:
 
     wl_registry *m_registry = nullptr;
     wl_shm *m_shm = nullptr;
+    wl_compositor *m_compositor = nullptr;
     std::map<uint32_t, Output> m_outputs;  // By the registry's number; a map, as Wayland holds pointers to them.
     xdg_toplevel_icon_manager_v1 *m_icons = nullptr;
     // The buffer behind each window's icon, kept until it is replaced.

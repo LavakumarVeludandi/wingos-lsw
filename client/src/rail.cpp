@@ -202,9 +202,6 @@ Rail::Rail(Client *client, double scale, QObject *parent)
                                           QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("ActionInvoked"), this,
                                           SLOT(notificationAction(uint, QString)));
     connect(client, &Client::pointerImage, this, [this](const QImage &image, const QPoint &hotspot) {
-        if (m_pointerFromHelper) {
-            return;  // Remote Desktop's isn't right while pictures come over the lane.
-        }
         // Windows draws it for the monitor it is on there, which is the
         // monitor of the window it is over.
         const QByteArray ask = m_pointer.setImage(image, hotspot, m_pointerScale > 0 ? m_pointerScale : m_scale);
@@ -214,16 +211,10 @@ Rail::Rail(Client *client, double scale, QObject *parent)
         setCursorAll(m_pointer.cursor());
     });
     connect(client, &Client::pointerHidden, this, [this] {
-        if (m_pointerFromHelper) {
-            return;  // Remote Desktop's isn't right while pictures come over the lane.
-        }
         m_pointer.hidden = true;
         setCursorAll(m_pointer.cursor());
     });
     connect(client, &Client::pointerDefault, this, [this] {
-        if (m_pointerFromHelper) {
-            return;  // Remote Desktop's isn't right while pictures come over the lane.
-        }
         m_pointer.image = QImage();
         m_pointer.shape = 0;
         m_pointer.hidden = false;
@@ -248,35 +239,6 @@ void Rail::setPointerNames(bool on)
     if (on) {
         m_client->bridge().send(bridgeproto::Pointer, bridgeproto::u32(m_pointer.asked));
     }
-}
-
-void Rail::pointerNow(const QByteArray &payload)
-{
-    m_pointerFromHelper = !payload.isEmpty();  // Empty: pictures stopped, Remote Desktop's again.
-    if (payload.isEmpty()) {
-        return;
-    }
-    const int shape = quint8(payload[0]);
-    if (shape == 255) {
-        m_pointer.hidden = true;
-    } else if (shape > 0) {
-        m_pointer.hidden = false;
-        m_pointer.shape = shape;
-    } else if (payload.size() > 9) {
-        const int w = bridgeproto::u16At(payload, 1), h = bridgeproto::u16At(payload, 3);
-        if (w < 1 || h < 1 || payload.size() != 9 + qsizetype(w) * h * 4) {
-            return;
-        }
-        const QImage image = QImage(reinterpret_cast<const uchar *>(payload.constData() + 9), w, h, w * 4, QImage::Format_ARGB32).copy();
-        m_pointer.setImage(image, QPoint(bridgeproto::u16At(payload, 5), bridgeproto::u16At(payload, 7)), m_pointerScale > 0 ? m_pointerScale : m_scale);
-        m_pointer.shape = 0;
-    } else {
-        return;
-    }
-    if (qEnvironmentVariableIsSet("LSW_DEBUG")) {
-        qInfo("pointer from lsw-bridge: %s", shape == 255 ? "hidden" : shape ? QByteArray::number(shape).constData() : "an app's own");
-    }
-    setCursorAll(m_pointer.cursor());
 }
 
 void Rail::pointerNamed(const QByteArray &answer)

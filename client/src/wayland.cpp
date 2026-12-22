@@ -54,7 +54,7 @@ WaylandExtras::WaylandExtras()
     for (auto &[number, output] : m_outputs) {
         wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(output.output), nullptr);
     }
-    for (void *proxy : {static_cast<void *>(m_registry), static_cast<void *>(m_icons), static_cast<void *>(m_shm)}) {
+    for (void *proxy : {static_cast<void *>(m_registry), static_cast<void *>(m_icons), static_cast<void *>(m_shm), static_cast<void *>(m_compositor)}) {
         if (proxy) {
             wl_proxy_set_queue(static_cast<wl_proxy *>(proxy), nullptr);
         }
@@ -67,6 +67,8 @@ void WaylandExtras::global(void *data, wl_registry *registry, uint32_t name, con
     auto *self = static_cast<WaylandExtras *>(data);
     if (std::strcmp(interface, xdg_toplevel_icon_manager_v1_interface.name) == 0) {
         self->m_icons = static_cast<xdg_toplevel_icon_manager_v1 *>(wl_registry_bind(registry, name, &xdg_toplevel_icon_manager_v1_interface, 1));
+    } else if (std::strcmp(interface, wl_compositor_interface.name) == 0) {
+        self->m_compositor = static_cast<wl_compositor *>(wl_registry_bind(registry, name, &wl_compositor_interface, 1));
     } else if (std::strcmp(interface, wl_shm_interface.name) == 0) {
         self->m_shm = static_cast<wl_shm *>(wl_registry_bind(registry, name, &wl_shm_interface, 1));
     } else if (std::strcmp(interface, wl_output_interface.name) == 0 && version >= 4) {  // Older ones have no name.
@@ -175,5 +177,23 @@ bool WaylandExtras::setIcon(QWindow *window, const QImage &icon)
         });
     }
     m_buffers.insert(window, buffer);
+    return true;
+}
+
+bool WaylandExtras::setOpaque(QWindow *window, const QRect &area)
+{
+    QPlatformNativeInterface *native = QGuiApplication::platformNativeInterface();
+    auto *surface = native && window && window->handle() ? static_cast<wl_surface *>(native->nativeResourceForWindow(QByteArrayLiteral("surface"), window)) : nullptr;
+    if (!surface || !m_compositor) {
+        return false;
+    }
+    if (area.isEmpty()) {
+        wl_surface_set_opaque_region(surface, nullptr);
+        return true;
+    }
+    wl_region *region = wl_compositor_create_region(m_compositor);
+    wl_region_add(region, area.x(), area.y(), area.width(), area.height());
+    wl_surface_set_opaque_region(surface, region);
+    wl_region_destroy(region);
     return true;
 }

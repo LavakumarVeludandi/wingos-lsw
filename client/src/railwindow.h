@@ -92,10 +92,8 @@ public:
     void setAppId(const QString &appId);
     void setMinMax(const QSize &minTrack, const QSize &maxTrack);
 
+    void sendOpaque(const QRect &area);
     void surfaceDamaged(quint16 surfaceId, const QRegion &damage, const QSize &size);
-    // A piece of the window's picture that came over the fast lane (LSW_LANE_PICTURES):
-    // drawn instead of Remote Desktop's while they keep coming and the sizes agree.
-    void lanePicture(QSize window, QRect rect, const QByteArray &rows, qint64 arrivedNs);
     void primaryDamaged(const QRegion &desktopDamage);
     // Windows started moving or sizing the window from its own title bar or
     // edge; the compositor takes over until the button is let go.
@@ -265,16 +263,11 @@ private:
     bool m_waitsBlank = false;
     QElapsedTimer m_leftFullScreen;
     void takePicture();
+    QRect m_opaqueSent;  // What the compositor was last told is solid.
     QSize m_shown;  // The size of the last picture taken, in Windows' pixels.
     // While resizing, the picture is copied, looked at and drawn from the
     // copy: Windows may have put the next size in its place by then.
     QImage m_taken;
-    QImage m_lane;  // lanePicture()'s, the size of the surface.
-    QElapsedTimer m_laneAt;
-    // Remote Desktop's picture is the true one: once it stops changing, it is
-    // drawn over what the lane showed, which may have missed something.
-    QTimer m_rdpSettle;
-    qint64 m_laneArrived = 0;
     // LSW_DEBUG: the gaps between pictures shown, reported each second.
     QElapsedTimer m_shownAt;
     QList<int> m_shownGaps;  // When the oldest picture not yet drawn came (LSW_DEBUG).

@@ -43,7 +43,7 @@ ICONS = DATA / "lsw" / "icons"
 APPLICATIONS = DATA / "applications"
 AUTOSTART = CONFIG_HOME / "autostart" / "org.wingos.lsw.autostart.desktop"
 APP_FOLDER = "lsw-windows"
-SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps", "camera", "disks", "tray_icons", "fast_pictures")
+SWITCHES = ("sound", "microphone", "printers", "share_home", "pause_idle", "bridge", "start_at_login", "same_folders", "links_in_linux", "follow_theme", "isolated", "linux_apps", "camera", "disks", "tray_icons")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 VERSION = "0.1.0"  # As in CMakeLists.txt.
@@ -429,7 +429,6 @@ def run(name, m, program, args, title=None, app=None, copied=None):
                              "--machine", name, "--lsw", str(Path(__file__).resolve()),
                              *(["--idle-minutes", str(idle_minutes())] if setting(m, "pause_idle") else []),
                              *([] if setting(m, "tray_icons") else ["--no-tray-icons"]),
-                             *(["--lane-pictures"] if lane and setting(m, "fast_pictures") else []),
                              *(setup[0] if setup else []), *(["--lane", str(lane[0].fileno()), lane[1]] if lane else []), "/args-from:stdin"],
                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env, start_new_session=True, pass_fds=[lane[0].fileno()] if lane else [])
     if lane:
@@ -1204,8 +1203,6 @@ def bridge_setup(name, m):
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True, mode=0o700)
     shutil.copyfile(exe, folder / "lsw-bridge.exe")
-    if exe.with_name("lsw-capture.exe").is_file():  # Windows' pictures for the fast lane (a test).
-        shutil.copyfile(exe.with_name("lsw-capture.exe"), folder / "lsw-capture.exe")
     if not wanted:
         return ["--bridge-setup", "remove"], [f"/drive:lsw-setup,{folder}"]
     if setting(m, "isolated"):
@@ -2004,6 +2001,9 @@ rem Run once by Windows setup, in the new user's first session.
 "%~dp0lsw-bridge.exe" --install
 rem The part of "links open in Linux" that needs an administrator; its switch then doesn't.
 "%~dp0lsw-bridge.exe" --links-ready
+rem Windows tuned for its apps over Remote Desktop: sixty pictures a second,
+rem the high-performance power plan, background services it doesn't need off.
+"%~dp0lsw-bridge.exe" --tune
 rem Windows asks before a program becomes administrator, in a window of its
 rem own: the dimmed screen it has for that can't be shown on Linux.
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v EnableLUA /t REG_DWORD /d 1 /f
@@ -2212,8 +2212,6 @@ def write_setup_files(folder):
     if exe is None:
         raise Failure("lsw-bridge.exe is missing: reinstall lsw.")
     shutil.copyfile(exe, folder / "lsw-bridge.exe")
-    if exe.with_name("lsw-capture.exe").is_file():  # Windows' pictures for the fast lane (a test).
-        shutil.copyfile(exe.with_name("lsw-capture.exe"), folder / "lsw-capture.exe")
     (folder / "windows-setup.bat").write_bytes(setup_script())
     (folder / "install.bat").write_bytes(install_bat())
 

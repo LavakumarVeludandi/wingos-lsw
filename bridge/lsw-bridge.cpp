@@ -40,7 +40,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "86";
+constexpr char version[] = "88";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -49,7 +49,7 @@ constexpr wchar_t runValue[] = L"WingOS lsw-bridge";
 enum Type : uint8_t { Hello = 1, ClipHtml = 2, AppList = 3, Watch = 4, Ended = 5, DropFiles = 6, DropDone = 7, DragProbe = 8, DragOffer = 9, DragCopied = 10, DragEnd = 11, Folders = 12, FoldersDone = 13, OpenInLinux = 14, Links = 15,
                    Attention = 16, ForceQuit = 17, Theme = 18, LinuxApps = 19, Notify = 20,
                    Disks = 21, TunnelOpen = 22, TunnelData = 23, TunnelAck = 24, TunnelClose = 25, Details = 26, AppTypes = 27,
-                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33, ClipRead = 34, AppsAgain = 35, Pictures = 36, PointerNow = 37 };
+                   Lane = 28, LaneOpen = 29, LaneFailed = 30, Pointer = 31, LaneFiles = 32, ClipFiles = 33, ClipRead = 34, AppsAgain = 35 };
 constexpr size_t maxHtml = 32u * 1024 * 1024;
 constexpr DWORD pendingMs = 60 * 1000;
 constexpr UINT tryPending = WM_APP + 1;
@@ -159,7 +159,6 @@ void tunnel(uint8_t type, const std::string &payload);
 void closeTunnels();
 void setLane(const std::string &payload);
 DWORD WINAPI laneThread(void *arg);
-void startPictures(const std::string &number);
 DWORD WINAPI detailsThread(void *arg);
 std::string utf8(const std::wstring &w);
 std::wstring lower(std::wstring s);
@@ -195,10 +194,6 @@ void handle(HANDLE, uint8_t type, const std::string &payload)
     // The list itself is in \\tsclient\lsw-setup\linux-apps.
     if (type == LinuxApps && payload == "ready") {
         CloseHandle(CreateThread(nullptr, 0, linuxAppsThread, nullptr, 0, nullptr));
-        return;
-    }
-    if (type == Pictures && payload.size() == 4) {
-        startPictures(payload);
         return;
     }
     if (type == AppsAgain) {
@@ -2660,221 +2655,6 @@ bool sendFiles(uint32_t laneId, uint32_t number, const std::wstring &paths)
     return ok && answer == 1;
 }
 
-// A test of sending windows' pictures over the fast lane instead of Remote
-// Desktop. lsw-capture.exe, beside this program, takes them (DWM's, DirectX
-// parts too, as Windows.Graphics.Capture gives them; in this process those
-// calls fault) and writes them to a pipe; they go on from there over the lane
-// in `number`, one write each. A picture is a u32 window, u16 width and height
-// of the window, u16 x, y, width and height of the rectangle, then its rows of
-// BGRA. It ends when the lane or the capture ends; a new start ends the old one.
-// What the pointer is now, for PointerNow: Windows' Remote Desktop stops
-// showing it while lsw-capture.exe captures. An app's own goes as its picture.
-std::string pointerNow(const CURSORINFO &info)
-{
-    if (!(info.flags & CURSOR_SHOWING) || !info.hCursor) {
-        return std::string(1, char(255));
-    }
-    const uint8_t shape = pointerShape();
-    if (shape) {
-        return std::string(1, char(shape));
-    }
-    ICONINFO icon{};
-    if (!GetIconInfo(info.hCursor, &icon)) {
-        return std::string(1, char(1));  // An arrow, rather than nothing.
-    }
-    BITMAP b{};
-    GetObjectW(icon.hbmColor ? icon.hbmColor : icon.hbmMask, sizeof(b), &b);
-    const int w = b.bmWidth, h = icon.hbmColor ? b.bmHeight : b.bmHeight / 2;  // A black and white one: its mask, then its picture.
-    std::string out(1, char(0));
-    if (w > 0 && h > 0 && w <= 256 && h <= 256) {
-        BITMAPINFO bi{};
-        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth = w;
-        bi.bmiHeader.biHeight = -(icon.hbmColor ? h : 2 * h);  // Top row first.
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
-        HDC dc = GetDC(nullptr);
-        std::vector<uint32_t> mask(size_t(w) * h * 2), colour(size_t(w) * h);
-        GetDIBits(dc, icon.hbmMask, 0, UINT(icon.hbmColor ? h : 2 * h), mask.data(), &bi, DIB_RGB_COLORS);
-        if (icon.hbmColor) {
-            GetDIBits(dc, icon.hbmColor, 0, UINT(h), colour.data(), &bi, DIB_RGB_COLORS);
-        }
-        ReleaseDC(nullptr, dc);
-        bool alpha = false;
-        for (uint32_t p : colour) {
-            alpha |= (p >> 24) != 0;
-        }
-        for (size_t i = 0; i < colour.size(); ++i) {
-            const bool clear = mask[i] & 0xffffff;  // The AND mask: where the screen shows through.
-            if (!icon.hbmColor) {
-                const bool white = mask[colour.size() + i] & 0xffffff;
-                colour[i] = clear && !white ? 0 : white && !clear ? 0xffffffffu : 0xff000000u;  // Inverting: black.
-            } else if (!alpha) {
-                colour[i] = clear ? 0 : colour[i] | 0xff000000u;
-            }
-        }
-        const uint16_t head[4] = {uint16_t(w), uint16_t(h), uint16_t(icon.xHotspot), uint16_t(icon.yHotspot)};
-        out.append(reinterpret_cast<const char *>(head), sizeof(head)).append(reinterpret_cast<const char *>(colour.data()), colour.size() * 4);
-    }
-    if (icon.hbmColor) {
-        DeleteObject(icon.hbmColor);
-    }
-    DeleteObject(icon.hbmMask);
-    return out.size() > 1 ? out : std::string(1, char(1));
-}
-
-std::atomic<bool> pointerWatched{false};
-
-// While pictures go: the pointer, each time it changes (about 60 looks a second).
-DWORD WINAPI pointerThread(void *)
-{
-    HCURSOR last = nullptr;
-    DWORD lastFlags = ~0u;
-    for (;; Sleep(16)) {
-        if (!pointerWatched) {
-            last = nullptr;
-            lastFlags = ~0u;  // Sent anew when it starts again.
-            continue;
-        }
-        CURSORINFO info{};
-        info.cbSize = sizeof(info);
-        if (GetCursorInfo(&info) && (info.hCursor != last || (info.flags & CURSOR_SHOWING) != lastFlags)) {
-            last = info.hCursor;
-            lastFlags = info.flags & CURSOR_SHOWING;
-            sendNow(PointerNow, pointerNow(info));
-        }
-    }
-}
-
-void drawSixtyPictures();
-
-// Fast Pictures: Windows composes thirty pictures a second unless told
-// otherwise, which takes an administrator. Asked once (Windows' own prompt);
-// whatever the answer, not again. Works from Windows' next start.
-void askForSixtyPictures()
-{
-    const wchar_t key[] = L"SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\WinStations";
-    DWORD value = 0, size = sizeof(value);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"DWMFRAMEINTERVAL", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) {
-        return;
-    }
-    size = sizeof(value);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"AskedSixtyPictures", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) {
-        return;
-    }
-    const DWORD asked = 1;
-    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"AskedSixtyPictures", REG_DWORD, &asked, sizeof(asked));
-    wchar_t self[MAX_PATH] = {};
-    if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) {
-        return;
-    }
-    SHELLEXECUTEINFOW run{};
-    run.cbSize = sizeof(run);
-    run.lpVerb = L"runas";
-    run.lpFile = self;
-    run.lpParameters = L"--sixty-pictures";
-    run.nShow = SW_HIDE;
-    say(ShellExecuteExW(&run) ? "sixty pictures a second: asked for an administrator" : "sixty pictures a second: not allowed");
-}
-
-void startPictures(const std::string &number)
-{
-    static std::once_flag asked;
-    std::call_once(asked, [] {  // The prompt waits for an answer; pictures don't.
-        CloseHandle(CreateThread(nullptr, 0, [](void *) -> DWORD { askForSixtyPictures(); return 0; }, nullptr, 0, nullptr));
-    });
-    static const bool watching = (CloseHandle(CreateThread(nullptr, 0, pointerThread, nullptr, 0, nullptr)), true);
-    (void)watching;
-    static HANDLE job = nullptr, child = nullptr;
-    if (child) {
-        TerminateProcess(child, 0);  // Its pipe breaks, so its forwarder ends too.
-        CloseHandle(child);
-        child = nullptr;
-    }
-    if (!job && (job = CreateJobObjectW(nullptr, nullptr))) {  // It ends with the helper.
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
-    }
-    wchar_t self[MAX_PATH] = {};
-    const DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
-    std::wstring program(self, n);
-    program = program.substr(0, program.find_last_of(L'\\') + 1) + L"lsw-capture.exe";
-    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
-    HANDLE read = nullptr, write = nullptr;
-    if (n == 0 || n >= MAX_PATH || !CreatePipe(&read, &write, &inherit, 1 << 20)) {
-        return;
-    }
-    SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
-    // Only the pipe goes to it, none of the helper's other handles.
-    SIZE_T size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-    std::vector<char> room(size);
-    auto *list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(room.data());
-    STARTUPINFOEXW start{};
-    start.StartupInfo.cb = sizeof(start);
-    start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    start.StartupInfo.hStdOutput = write;
-    PROCESS_INFORMATION made{};
-    std::wstring line = L"\"" + program + L"\"";
-    const bool ok = InitializeProcThreadAttributeList(list, 1, 0, &size) && UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &write, sizeof(write), nullptr, nullptr)
-        && (start.lpAttributeList = list, CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
-                                                         nullptr, &start.StartupInfo, &made));
-    if (start.lpAttributeList) {
-        DeleteProcThreadAttributeList(list);
-    }
-    CloseHandle(write);  // Its copy is the only one now: the pipe breaks when it ends.
-    if (!ok) {
-        CloseHandle(read);
-        say("pictures over the fast lane: can't start lsw-capture.exe, error ", std::to_string(GetLastError()).c_str());
-        return;
-    }
-    if (job) {
-        AssignProcessToJobObject(job, made.hProcess);
-    }
-    ResumeThread(made.hThread);
-    CloseHandle(made.hThread);
-    child = made.hProcess;
-    struct Forward
-    {
-        HANDLE from;
-        std::string number;
-    };
-    CloseHandle(CreateThread(nullptr, 0, [](void *arg) -> DWORD {
-        const std::unique_ptr<Forward> f(static_cast<Forward *>(arg));
-        auto readAll = [&](void *to, size_t size) {
-            for (auto *p = static_cast<char *>(to); size > 0;) {
-                DWORD got = 0;
-                if (!ReadFile(f->from, p, DWORD(std::min<size_t>(size, 1 << 20)), &got, nullptr) || got == 0) {
-                    return false;
-                }
-                p += got;
-                size -= got;
-            }
-            return true;
-        };
-        LaneLink link(f->number);
-        say(link.ok ? "pictures over the fast lane: started" : "pictures over the fast lane: no lane");
-        pointerWatched = link.ok;
-        std::vector<char> picture;
-        unsigned sent = 0;
-        for (uint16_t head[8]; link.ok && readAll(head, sizeof(head));) {
-            picture.resize(sizeof(head) + size_t(head[6]) * head[7] * 4);
-            std::memcpy(picture.data(), head, sizeof(head));
-            if (!readAll(picture.data() + sizeof(head), picture.size() - sizeof(head)) || !link.write(picture.data(), picture.size())) {
-                break;
-            }
-            ++sent;
-        }
-        pointerWatched = false;
-        sendNow(PointerNow, std::string());  // Remote Desktop's pointer again.
-        CloseHandle(f->from);  // Ends lsw-capture.exe, if the lane went first.
-        say("pictures over the fast lane: ended, pictures sent ", std::to_string(sent).c_str());
-        return 0;
-    }, new Forward{read, number}, 0, nullptr));
-}
-
 // Real files (Explorer, most apps): copied with the shell, folders and all.
 DWORD WINAPI copyFilesThread(void *arg)
 {
@@ -3413,6 +3193,143 @@ void drawSixtyPictures()
     }
     const LSTATUS r = RegSetKeyValueW(HKEY_LOCAL_MACHINE, key, L"DWMFRAMEINTERVAL", REG_DWORD, &wanted, sizeof(wanted));
     say(r == ERROR_SUCCESS ? "sixty pictures a second from Windows' next start" : "pictures a second: Windows needs an administrator for that");
+}
+
+// Windows tuned for showing its apps over Remote Desktop, after WildOS's
+// Windows mode. The user's part needs no administrator: the animations
+// (windows opening, menus and tooltips fading, lists gliding) that Remote
+// Desktop can only show as a few stuttering pictures. Text smoothing and
+// shadows stay.
+void tuneForUser()
+{
+    DWORD done = 0, size = sizeof(done);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"TunedUser", RRF_RT_REG_DWORD, nullptr, &done, &size) == ERROR_SUCCESS && done >= 1) {
+        return;
+    }
+    constexpr UINT save = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE;
+    for (UINT what : {SPI_SETCLIENTAREAANIMATION, SPI_SETMENUANIMATION, SPI_SETTOOLTIPANIMATION, SPI_SETCOMBOBOXANIMATION, SPI_SETLISTBOXSMOOTHSCROLLING,
+                      SPI_SETSELECTIONFADE}) {
+        SystemParametersInfoW(what, 0, reinterpret_cast<void *>(FALSE), save);
+    }
+    ANIMATIONINFO minimise{sizeof(minimise), 0};
+    SystemParametersInfoW(SPI_SETANIMATION, sizeof(minimise), &minimise, save);
+    done = 1;
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"TunedUser", REG_DWORD, &done, sizeof(done));
+    say("tuned: animations off");
+}
+
+constexpr DWORD machineTuning = 1;  // Raised when tuneMachine() does more.
+constexpr wchar_t highPerformance[] = L"8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+
+bool runQuietly(std::wstring line)
+{
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 30000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+// The machine's part (--tune, as administrator), once: sixty pictures a
+// second, the high-performance power plan, Windows' advertising and
+// consumer extras off, services grouped as on a small PC (less memory), and
+// background services nothing here needs. Defender, Windows Update, Windows
+// Search (Outlook's search is built on it) and all Remote Desktop needs stay.
+int tuneMachine()
+{
+    drawSixtyPictures();
+    if (!runQuietly(std::wstring(L"powercfg.exe /setactive ") + highPerformance)) {
+        // Hidden on some PCs: brought back under its own id first.
+        runQuietly(std::wstring(L"powercfg.exe /duplicatescheme ") + highPerformance + L" " + highPerformance);
+        runQuietly(std::wstring(L"powercfg.exe /setactive ") + highPerformance);
+    }
+    const struct {
+        const wchar_t *key, *name;
+        DWORD value;
+    } values[] = {
+        {L"SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", L"AllowTelemetry", 1},
+        {L"SOFTWARE\\Policies\\Microsoft\\Windows\\AdvertisingInfo", L"DisabledByGroupPolicy", 1},
+        {L"SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent", L"DisableWindowsConsumerFeatures", 1},
+        {L"SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent", L"DisableSoftLanding", 1},
+        {L"SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", L"DisableWebSearch", 1},
+        {L"SYSTEM\\CurrentControlSet\\Control", L"SvcHostSplitThresholdInKB", 0x2000000},
+    };
+    for (const auto &v : values) {
+        RegSetKeyValueW(HKEY_LOCAL_MACHINE, v.key, v.name, REG_DWORD, &v.value, sizeof(v.value));
+    }
+    if (SC_HANDLE services = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
+        // Telemetry and its push routing, maps, Xbox, fax, the retail demo, the
+        // compatibility assistant (it checks every program as it starts), error
+        // reporting, SysMain's preloading, inventory, Windows' AI fabric, link
+        // tracking; connected devices only when asked for.
+        for (const wchar_t *name : {L"DiagTrack", L"dmwappushservice", L"MapsBroker", L"XblAuthManager", L"XblGameSave", L"XboxNetApiSvc", L"XboxGipSvc", L"Fax",
+                                    L"RetailDemo", L"PcaSvc", L"WerSvc", L"SysMain", L"InventorySvc", L"WSAIFabricSvc", L"TrkWks", L"CDPSvc"}) {
+            if (SC_HANDLE s = OpenServiceW(services, name, SERVICE_CHANGE_CONFIG | SERVICE_STOP)) {
+                const bool manual = wcscmp(name, L"CDPSvc") == 0;
+                ChangeServiceConfigW(s, SERVICE_NO_CHANGE, manual ? SERVICE_DEMAND_START : SERVICE_DISABLED, SERVICE_NO_CHANGE, nullptr, nullptr, nullptr, nullptr,
+                                     nullptr, nullptr, nullptr);
+                if (!manual) {
+                    SERVICE_STATUS status{};
+                    ControlService(s, SERVICE_CONTROL_STOP, &status);  // Asked, not waited for.
+                }
+                CloseServiceHandle(s);
+            }
+        }
+        CloseServiceHandle(services);
+    }
+    RegSetKeyValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WingOS", L"TunedMachine", REG_DWORD, &machineTuning, sizeof(machineTuning));
+    say("tuned the machine, version ", std::to_string(machineTuning).c_str());
+    return 0;
+}
+
+// A Windows lsw didn't set up (WinApps', another PC's) is tuned with Windows'
+// own administrator prompt: asked once, half a minute after the helper
+// starts so it never comes up over an app just opening. Whatever the
+// answer, not asked again until tuneMachine() does more.
+DWORD WINAPI askToTune(void *)
+{
+    DWORD value = 0, size = sizeof(value);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WingOS", L"TunedMachine", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value >= machineTuning) {
+        return 0;
+    }
+    size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"AskedTune", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value >= machineTuning) {
+        return 0;
+    }
+    // The helper outlives connections: a prompt nobody sees would spend the ask.
+    for (;;) {
+        Sleep(30000);
+        WTS_CONNECTSTATE_CLASS *state = nullptr;
+        DWORD bytes = 0;
+        const bool connected = WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSConnectState, reinterpret_cast<LPWSTR *>(&state), &bytes)
+                               && *state == WTSActive;
+        if (state) {
+            WTSFreeMemory(state);
+        }
+        if (connected) {
+            break;
+        }
+    }
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"AskedTune", REG_DWORD, &machineTuning, sizeof(machineTuning));
+    wchar_t self[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) {
+        return 0;
+    }
+    SHELLEXECUTEINFOW run{};
+    run.cbSize = sizeof(run);
+    run.lpVerb = L"runas";
+    run.lpFile = self;
+    run.lpParameters = L"--tune";
+    run.nShow = SW_HIDE;
+    say(ShellExecuteExW(&run) ? "tuning: asked for an administrator" : "tuning: not allowed");
+    return 0;
 }
 
 // Windows flashes a taskbar button when an app wants attention; there is no
@@ -4235,14 +4152,12 @@ int install()
         say("could not copy the helper in, error ", std::to_string(GetLastError()).c_str());
         return 1;
     }
-    // lsw-capture.exe, beside it where it came with it. One a capture runs from is set aside.
-    std::wstring capture(self);
-    capture = capture.substr(0, capture.find_last_of(L'\\') + 1) + L"lsw-capture.exe";
-    const std::wstring captureTarget = folder + L"\\lsw-capture.exe";
-    if (GetFileAttributesW(capture.c_str()) != INVALID_FILE_ATTRIBUTES && !CopyFileW(capture.c_str(), captureTarget.c_str(), FALSE)
-        && !(MoveFileW(captureTarget.c_str(), (folder + L"\\lsw-bridge-old-" + std::to_wstring(GetTickCount()) + L"-capture.exe").c_str())
-             && CopyFileW(capture.c_str(), captureTarget.c_str(), FALSE))) {
-        say("could not copy lsw-capture.exe in, error ", std::to_string(GetLastError()).c_str());
+    // lsw-capture.exe was Fast Pictures' (helpers 79 to 86), since removed:
+    // deleted, or, while a stopped helper's capture still holds it, set aside
+    // with the old helpers, which the next install deletes.
+    const std::wstring capture = folder + L"\\lsw-capture.exe";
+    if (!DeleteFileW(capture.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+        MoveFileW(capture.c_str(), (folder + L"\\lsw-bridge-old-" + std::to_wstring(GetTickCount()) + L"-capture.exe").c_str());
     }
     const std::wstring command = L"\"" + target + L"\"";
     RegSetKeyValueW(HKEY_CURRENT_USER, runKey, runValue, REG_SZ, command.c_str(), DWORD((command.size() + 1) * sizeof(wchar_t)));
@@ -4297,9 +4212,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     if (argv && argc > 1 && wcscmp(argv[1], L"--uninstall") == 0) {
         return uninstall();
     }
-    if (argv && argc > 1 && wcscmp(argv[1], L"--sixty-pictures") == 0) {
-        drawSixtyPictures();  // As administrator, from askForSixtyPictures().
-        return 0;
+    if (argv && argc > 1 && wcscmp(argv[1], L"--tune") == 0) {
+        return tuneMachine();  // As administrator: by lsw's setup, or from askToTune().
     }
     if (argv && argc > 2) {
         if (wcscmp(argv[1], L"--open-store") == 0 && argc > 3) {
@@ -4355,7 +4269,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     }
     watchAttention();
     useClientTimeZone();
-    drawSixtyPictures();
+    tuneForUser();
+    CloseHandle(CreateThread(nullptr, 0, askToTune, nullptr, 0, nullptr));
     CloseHandle(CreateThread(nullptr, 0, notificationsThread, nullptr, 0, nullptr));
     connectedEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CloseHandle(CreateThread(nullptr, 0, copiedLoop, nullptr, 0, &copiedThread));

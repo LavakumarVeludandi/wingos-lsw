@@ -17,7 +17,7 @@ inline constexpr char channelName[] = "LSWBRG";
 inline constexpr quint32 maxFrame = 48u * 1024 * 1024;
 // The helper this client goes with (bridge/lsw-bridge.cpp's version): an
 // older one is replaced.
-inline constexpr int helperVersion = 86;
+inline constexpr int helperVersion = 88;
 
 enum Type : quint8 {
     // Both ways, first: the sender's protocol version as text.
@@ -134,14 +134,7 @@ enum Type : quint8 {
     ClipRead = 34,
     // Client to helper, empty: send AppTypes and AppList now (version 48).
     AppsAgain = 35,
-    // Client to helper: connect over the lane for this u32 number and send the
-    // foreground window's pictures (a test, LSW_LANE_PICTURES; version 50).
-    Pictures = 36,
-    // Helper to client, while it sends pictures (Windows' Remote Desktop
-    // shows no pointer then): a byte, which of Windows' standard pointers is
-    // up (as for Pointer), 255 for none; 0 for an app's own, followed by its
-    // u16 width, height, hotspot x and y, then rows of BGRA (version 81).
-    PointerNow = 37,
+    // 36 and 37 were Fast Pictures (versions 50 to 86), since removed.
 };
 
 inline constexpr char lentMark[] = "lsw-lent";
@@ -169,11 +162,6 @@ inline QString notifierName(const QString &id)
         return QStringLiteral("Windows");
     }
     return best.at(0).toUpper() + (best == best.toUpper() ? best.mid(1).toLower() : best.mid(1));
-}
-
-inline quint16 u16At(const QByteArray &b, qsizetype at)
-{
-    return quint16(quint8(b[at]) | quint8(b[at + 1]) << 8);
 }
 
 inline quint32 u32At(const QByteArray &b, qsizetype at = 0)
