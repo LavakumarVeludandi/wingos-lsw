@@ -154,8 +154,13 @@ class App(Adw.Application):
 
     def do_command_line(self, line):
         """lsw-app [MACHINE [PAGE]]: the tray menu opens a machine's page, also in a window that is open already.
-        lsw-app FILE: the file manager opens a Windows program."""
+        lsw-app FILE: the file manager opens a Windows program.
+        lsw-app --setup | --settings: the pages lsw-ui opens here until it has its own."""
         where = line.get_arguments()[1:3]
+        if where and where[0] in ("--setup", "--settings"):
+            self.do_activate()
+            self.main_window().activate_action(where[0][2:], None)
+            return 0
         if where and not lsw.NAME_RE.match(where[0]):
             window = ProgramWindow(self, line.create_file_for_arg(where[0]).get_path() or where[0])
             window.present()

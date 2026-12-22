@@ -25,8 +25,10 @@ def _load_lsw():
 
 
 lsw = _load_lsw()
+KIND_LABELS = lsw.KIND_LABELS
+machine_status = lsw.machine_status
+state_text = lsw.state_text
 
-KIND_LABELS = {"docker": "Docker container", "podman": "Podman container", "libvirt": "Virtual machine", "remote": "Another PC"}
 
 # Every switch of a machine, on the page it belongs to.
 SWITCH_PAGES = {
@@ -85,55 +87,6 @@ def background(work, done):
             return False
         GLib.idle_add(finish)
     threading.Thread(target=run, daemon=True).start()
-
-
-def machine_status(name, m, fresh=False):
-    """What is shown of a machine; slow (asks docker, virsh), so off the GUI thread."""
-    setup = None
-    if m.get("installing"):
-        try:
-            done, step, percent = lsw.install_progress(name, go_on=False)
-            setup = {"done": done, "step": step, "percent": percent, "error": ""}
-        except lsw.Failure as e:
-            setup = {"done": False, "step": "", "percent": None, "error": str(e)}
-    state, why = lsw.runtime_state(m)
-    answering = lsw.port_open(m, timeout=0.5)
-    connected, shown = lsw.connected(name), 0
-    if connected:
-        if status := lsw.client_status(name):
-            connected = status["connected"]
-            shown = sum(1 for w in status["windows"] if w.get("visible"))
-        if fresh and connected:
-            try:
-                lsw.gdbus(name, "RefreshDetails")  # Shown at the next look, a moment later.
-            except lsw.Failure:
-                pass  # A client from before the update.
-    # Of a machine lsw didn't make, only looked at.
-    limits = lsw.limits(m) if fresh and not m.get("resources") else {}
-    return {"details": lsw.details(name), "limits": limits, "state": state, "why": why, "answering": answering, "connected": connected, "shown": shown, "setup": setup}
-
-
-def state_text(m, status):
-    """(text, style) for a machine's state in one line."""
-    if status is None:
-        return "Checking…", "state-off"
-    setup = status["setup"]
-    if setup and not setup["done"]:
-        if setup["error"]:
-            return "Setup stopped", "state-bad"
-        return f"{setup['step']}…" + (f" {setup['percent']}%" if setup["percent"] is not None else ""), "state-busy"
-    if status["connected"]:
-        n = status["shown"]
-        return f"Running, {n} window{'' if n == 1 else 's'} open" if n else "Connected, no window open", "state-running"
-    if m["kind"] == "remote":
-        return ("Ready", "state-running") if status["answering"] else ("Doesn't answer", "state-off")
-    if status["state"] == "running":
-        return ("Running", "state-running") if status["answering"] else ("Starting up", "state-busy")
-    if status["state"] == "stopped":
-        return "Shut down", "state-off"
-    if status["state"] == "paused":
-        return "Paused", "state-off"
-    return (f"Unknown: {status['why']}" if status["why"] else "Unknown"), "state-bad"
 
 
 def set_state(widget, text, style):

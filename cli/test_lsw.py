@@ -814,6 +814,15 @@ class RecentAndPinned(unittest.TestCase):
     def test_never_opened_is_not_recent(self):
         self.assertEqual(lsw.recent_apps(lsw.load()), [])
 
+    def test_apps_shown_leave_out_helpers_scans_and_twins(self):
+        named = [{"id": i, "name": n} for i, n in [("calc", "Calculator"), ("calc2", "calculator"),
+                                                   ("sdx", "Microsoft Office SDX Helper"), ("skype", "DocumentChat COM SkypeServer"), ("lm", "LicenseManagerShellExt"),
+                                                   ("paint", "Paint")]]
+        scans = [{"id": "calculatorapp", "name": "Calculator [UWP]"}, {"id": "aimgr", "name": "aimgr [UWP]"}]
+        self.assertEqual([a["id"] for a in lsw.shown_apps({"apps": named + scans})], ["calc", "paint"])
+        # Only scans (WinApps found nothing else): they are all it has, named plainly.
+        self.assertEqual([a["name"] for a in lsw.shown_apps({"apps": scans})], ["Calculator", "aimgr"])
+
     def test_pin(self):
         self.assertTrue(lsw.find_app(lsw.set_pinned("pc", "a1", True), "a1")["pinned"])
         self.assertNotIn("pinned", lsw.find_app(lsw.set_pinned("pc", "a1", False), "a1"))
@@ -1326,3 +1335,56 @@ class ReadOnlyChecks(unittest.TestCase):
             self.assertEqual(lsw.links_out(str(ro)), ro / "away")
             with self.assertRaises(lsw.Failure):
                 lsw.check_read_only({"folders": []}, str(ro))
+
+
+class UiFigures(unittest.TestCase):
+    """lsw ui live: what lsw-ui draws its graphs and the open apps from."""
+
+    def fake_proc(self, d):
+        proc, group = Path(d, "proc"), Path(d, "cgroup")
+        (proc / "42" / "net").mkdir(parents=True)
+        (group / "docker-1.scope").mkdir(parents=True)
+        (proc / "42" / "cgroup").write_text("0::/docker-1.scope\n")
+        (proc / "42" / "net" / "route").write_text("Iface\tDestination\tGateway\nqemu\t0000A8C0\t00000000\neth0\t00000000\t0100A8C0\n")
+        (proc / "42" / "net" / "dev").write_text("Inter-|\n face |\n    lo: 9 0 0 0 0 0 0 0 9 0 0 0 0 0 0 0\n"
+                                                 "  qemu: 500 0 0 0 0 0 0 0 600 0 0 0 0 0 0 0\n  eth0: 1000 7 0 0 0 0 0 0 200 3 0 0 0 0 0 0\n")
+        (group / "docker-1.scope" / "cpu.stat").write_text("usage_usec 1234\nuser_usec 1000\n")
+        (group / "docker-1.scope" / "memory.current").write_text("4096\n")
+        (group / "docker-1.scope" / "io.stat").write_text("259:0 rbytes=30 wbytes=7 rios=1\n8:0 rbytes=10 wbytes=3 rios=1\n")
+        (proc / "meminfo").write_text("MemTotal:       1000 kB\nMemFree:  10 kB\nMemAvailable:    400 kB\n")
+        (proc / "stat").write_text("cpu  10 1 5 80 4 0 0 0 0 0\ncpu0 1 1 1 1 1 1 1 1 1 1\n")
+        return proc, group
+
+    def test_a_containers_totals_come_from_its_cgroup_and_outward_network(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            proc, group = self.fake_proc(d)
+            with mock.patch.object(lsw, "PROC", proc), mock.patch.object(lsw, "CGROUP", group), \
+                    mock.patch.object(lsw.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="42 2026-12-22T02:00:30.826322271Z\n")):
+                got = lsw.machine_counters({"kind": "docker", "container": "w"})
+                self.assertEqual({k: got[k] for k in ("cpu", "memory", "read", "written", "received", "sent")},
+                                 {"cpu": 1234, "memory": 4096, "read": 40, "written": 10, "received": 1000, "sent": 200})
+                self.assertAlmostEqual(got["started"], 1797904830.826322, places=3)
+                self.assertEqual(lsw.host_figures() | {"cores": 0}, {"memTotal": 1024000, "memAvailable": 409600, "cpuBusy": 16, "cpuAll": 100, "cores": 0})
+            with mock.patch.object(lsw.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="0 0001-01-01T00:00:00Z\n")):
+                self.assertEqual(lsw.machine_counters({"kind": "docker", "container": "w"}), {})  # Not running.
+        self.assertEqual(lsw.machine_counters({"kind": "remote"}), {})
+
+    def test_live_names_the_open_apps_and_counts_only_a_running_machine(self):
+        from unittest import mock
+        apps = [{"id": "excel", "name": "Excel", "icon": "/x.svg"}, {"id": "word", "name": "Word"}]
+        status = {"details": {"facts": {"edition": "Pro"}, "usage": {"cpu": 5}}, "limits": {}, "state": "running", "why": "", "answering": True,
+                  "connected": True, "shown": 2, "showing": ["lsw-w-excel", "lsw-w-excel"], "setup": None}
+        with mock.patch.object(lsw, "machine_status", return_value=status), mock.patch.object(lsw, "machine_counters", return_value={"cpu": 1}) as counters:
+            got = lsw.live_figures("w", {"kind": "docker", "apps": apps})
+            self.assertEqual(got["open"], [{"id": "excel", "name": "Excel", "icon": "/x.svg"}])
+            self.assertEqual((got["style"], got["runtime"], got["counters"], got["facts"]), ("running", "running", {"cpu": 1}, {"edition": "Pro"}))
+            status["state"] = "stopped"
+            self.assertEqual(lsw.live_figures("w", {"kind": "docker", "apps": apps})["counters"], {})
+            status["state"] = "paused"  # It still holds its memory.
+            self.assertEqual(lsw.live_figures("w", {"kind": "docker", "apps": apps})["counters"], {"cpu": 1})
+            self.assertEqual(counters.call_count, 2)
+        with mock.patch.object(lsw, "machine_status", side_effect=lsw.Failure("docker is gone")):
+            got = lsw.live_figures("w", {"kind": "docker", "apps": apps})
+            self.assertEqual((got["text"], got["style"], got["open"], got["counters"]), ("docker is gone", "bad", [], {}))

@@ -8,6 +8,7 @@ Windows apps as windows on this desktop, through lsw-client.
 
 import argparse
 import base64
+import datetime
 import errno
 import fcntl
 import getpass
@@ -770,10 +771,83 @@ def note_opened(name, app_id):
         save(data)
 
 
-def recent_apps(data, limit=8):
-    """(machine, app), the last opened first."""
-    used = [(name, app) for name, m in data["machines"].items() for app in m.get("apps", []) if app.get("last_used")]
+def recent_apps(data, limit=8, shown=False):
+    """(machine, app), the last opened first; shown: of the apps the Apps list shows (shown_apps)."""
+    used = [(name, app) for name, m in data["machines"].items() for app in (shown_apps(m) if shown else m.get("apps", [])) if app.get("last_used")]
     return sorted(used, key=lambda x: -x[1]["last_used"])[:limit]
+
+
+# Windows' and Office's own parts, which WinApps lists beside the apps.
+HELPER_WORDS = re.compile(r"shellext|\b(helper|handler|component|com|diagnostics utility|import tool|trusted web host)\b", re.I)
+
+
+def shown_apps(m):
+    """A machine's apps as its Apps list shows them: no helpers, one of each name, and WinApps' package
+    scans ("Calculator [UWP]") only when nothing better was found (the Start menu names the same apps)."""
+    apps = m.get("apps", [])
+    scans_only = all(a["name"].endswith(" [UWP]") for a in apps)
+    out, seen = [], set()
+    for app in apps:
+        if app["name"].endswith(" [UWP]") and not scans_only or HELPER_WORDS.search(app["name"]):
+            continue
+        name = app["name"].removesuffix(" [UWP]")
+        if name.lower() not in seen:
+            seen.add(name.lower())
+            out.append({**app, "name": name})
+    return out
+
+
+KIND_LABELS = {"docker": "Docker container", "podman": "Podman container", "libvirt": "Virtual machine", "remote": "Another PC"}
+
+
+def machine_status(name, m, fresh=False):
+    """What is shown of a machine; slow (asks docker, virsh), so off the GUI thread."""
+    setup = None
+    if m.get("installing"):
+        try:
+            done, step, percent = install_progress(name, go_on=False)
+            setup = {"done": done, "step": step, "percent": percent, "error": ""}
+        except Failure as e:
+            setup = {"done": False, "step": "", "percent": None, "error": str(e)}
+    state, why = runtime_state(m)
+    answering = port_open(m, timeout=0.5)
+    on, shown, showing = connected(name), 0, []
+    if on:
+        if status := client_status(name):
+            on = status["connected"]
+            showing = [w.get("app") or "" for w in status["windows"] if w.get("visible")]
+            shown = len(showing)
+        if fresh and on:
+            try:
+                gdbus(name, "RefreshDetails")  # Shown at the next look, a moment later.
+            except Failure:
+                pass  # A client from before the update.
+    # Of a machine lsw didn't make, only looked at.
+    sizes = limits(m) if fresh and not m.get("resources") else {}
+    return {"details": details(name), "limits": sizes, "state": state, "why": why, "answering": answering, "connected": on, "shown": shown, "showing": showing, "setup": setup}
+
+
+def state_text(m, status):
+    """(text, style) for a machine's state in one line."""
+    if status is None:
+        return "Checking…", "state-off"
+    setup = status["setup"]
+    if setup and not setup["done"]:
+        if setup["error"]:
+            return "Setup stopped", "state-bad"
+        return f"{setup['step']}…" + (f" {setup['percent']}%" if setup["percent"] is not None else ""), "state-busy"
+    if status["connected"]:
+        n = status["shown"]
+        return f"Running, {n} window{'' if n == 1 else 's'} open" if n else "Connected, no window open", "state-running"
+    if m["kind"] == "remote":
+        return ("Ready", "state-running") if status["answering"] else ("Doesn't answer", "state-off")
+    if status["state"] == "running":
+        return ("Running", "state-running") if status["answering"] else ("Starting up", "state-busy")
+    if status["state"] == "stopped":
+        return "Shut down", "state-off"
+    if status["state"] == "paused":
+        return "Paused", "state-off"
+    return (f"Unknown: {status['why']}" if status["why"] else "Unknown"), "state-bad"
 
 
 def details_file(name):
@@ -3236,6 +3310,16 @@ def cmd_stop(a):
     print(f"{name} is stopping.")
 
 
+def cmd_pause(a):
+    name, m = machine(load(), a.machine)
+    if m["kind"] == "remote":
+        raise Failure("A remote PC is not paused from here.")
+    if connected(name):
+        gdbus(name, "Disconnect")  # A paused Windows can't answer; its apps keep running.
+    pause_machine(m)
+    print(f"{name} is paused; opening an app wakes it.")
+
+
 def cmd_disconnect(a):
     data = load()
     for name in [machine(data, a.machine)[0]] if a.machine else data["machines"]:
@@ -3299,6 +3383,97 @@ def cmd_shortcut(a):
         remove_shortcut(name, app)
 
 
+def cmd_ui(a):
+    """JSON for the app's screens (lsw-ui): what the GTK app reads from these same functions."""
+    data = load()
+    if a.what == "home":
+        def entry(name, app):
+            return {"machine": name, "id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app)}
+        print(json.dumps({"machines": [{"name": n, "label": label(n, m), "kind": KIND_LABELS.get(m["kind"], m["kind"])} for n, m in data["machines"].items()],
+                          "recent": [entry(n, app) for n, app in recent_apps(data, shown=True)],
+                          "apps": [entry(n, app) for n, m in data["machines"].items() for app in shown_apps(m)]}))
+        return
+    if a.what == "live":
+        print(json.dumps({"time": time.time(), "host": host_figures(),
+                          "machines": {n: live_figures(n, m) for n, m in data["machines"].items()}}))
+        return
+    name, m = machine(data, a.machine)
+    if a.what == "machine":
+        print(json.dumps({"name": name, "label": label(name, m), "kind": KIND_LABELS.get(m["kind"], m["kind"]), "local": m["kind"] != "remote",
+                          "limits": m.get("resources") or limits(m), "switches": {k: setting(m, k) for k in SWITCHES},
+                          "folders": [{"name": f["name"], "path": f["path"], "readOnly": bool(f.get("read_only"))} for f in m.get("folders", [])],
+                          "apps": [{"id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app)}
+                                   for app in m.get("apps", [])]}))
+        return
+    print(json.dumps(live_figures(name, m)))
+
+
+def live_figures(name, m):
+    """What lsw-ui shows of a machine as it changes: its state in words, the apps it shows, Windows'
+    own figures and the container's."""
+    try:
+        status = machine_status(name, m)
+        text, style = state_text(m, status)
+    except Failure as e:
+        status, (text, style) = None, (str(e), "state-bad")
+    showing = set(status["showing"]) if status else set()
+    said = status["details"] if status else {"facts": {}, "usage": {}}
+    return {"text": text, "style": style.removeprefix("state-"), "runtime": status["state"] if status else "unknown",
+            "connected": bool(status and status["connected"]), "installing": bool(m.get("installing")),
+            "open": [{"id": app["id"], "name": app["name"], "icon": app.get("icon") or ""} for app in m.get("apps", []) if window_app_id(name, app) in showing],
+            "facts": said["facts"], "usage": said["usage"],
+            "counters": machine_counters(m) if status and status["state"] in ("running", "paused") else {}}  # Paused, it still holds its memory.
+
+
+PROC, CGROUP = Path("/proc"), Path("/sys/fs/cgroup")
+
+
+def host_figures():
+    """This computer's memory (bytes) and processor time (busy and all, in ticks), as Linux counts them."""
+    memory = {}
+    for line in (PROC / "meminfo").read_text().splitlines():
+        key, _, rest = line.partition(":")
+        if key in ("MemTotal", "MemAvailable"):
+            memory[key] = int(rest.split()[0]) * 1024
+    ticks = [int(x) for x in (PROC / "stat").read_text().split("\n", 1)[0].split()[1:9]]
+    return {"memTotal": memory.get("MemTotal", 0), "memAvailable": memory.get("MemAvailable", 0),
+            "cpuBusy": sum(ticks) - ticks[3] - ticks[4], "cpuAll": sum(ticks), "cores": os.cpu_count() or 1}
+
+
+def machine_counters(m):
+    """A running container's totals as Linux counts them: processor time (µs), memory, disk and network
+    bytes, and when it started; {} for what isn't a running container."""
+    # shortcut: containers only; a virtual machine's would come from virsh domstats.
+    if m["kind"] not in ("docker", "podman"):
+        return {}
+    r = subprocess.run([m["kind"], "inspect", "-f", "{{.State.Pid}} {{.State.StartedAt}}", m["container"]], text=True, capture_output=True)
+    pid, _, started = r.stdout.strip().partition(" ")
+    if r.returncode != 0 or not pid.isdigit() or pid == "0":
+        return {}
+    proc = PROC / pid
+    try:
+        group = Path(str(CGROUP) + proc.joinpath("cgroup").read_text().split("\n", 1)[0].split(":", 2)[2])
+        cpu = int(re.search(r"usage_usec (\d+)", (group / "cpu.stat").read_text())[1])
+        io = (group / "io.stat").read_text()
+        routes = proc.joinpath("net", "route").read_text().splitlines()[1:]
+        outward = next((line.split()[0] for line in routes if line.split()[1:2] == ["00000000"]), None)
+        rx = tx = 0
+        for line in proc.joinpath("net", "dev").read_text().splitlines()[2:]:
+            face, _, numbers = line.partition(":")
+            if face.strip() == outward:
+                rx, tx = int(numbers.split()[0]), int(numbers.split()[8])
+        out = {"cpu": cpu, "memory": int((group / "memory.current").read_text()),
+               "read": sum(int(x) for x in re.findall(r"rbytes=(\d+)", io)), "written": sum(int(x) for x in re.findall(r"wbytes=(\d+)", io)),
+               "received": rx, "sent": tx}
+    except (OSError, IndexError, TypeError, ValueError):
+        return {}
+    try:
+        out["started"] = datetime.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", started)).timestamp()
+    except ValueError:
+        pass
+    return out
+
+
 def cmd_logs(a):
     name, _ = machine(load(), a.machine)
     path = STATE / f"client-{name}.log"
@@ -3354,7 +3529,7 @@ def main(argv=None):
     s.set_defaults(func=cmd_remove)
     sub.add_parser("install-desktop", help="add WingOS-LSW to the app grid").set_defaults(func=cmd_install_desktop)
     for cmd, f, h in (("status", cmd_status, "is it running, is it connected"), ("start", cmd_start, "start a machine"),
-                      ("stop", cmd_stop, "disconnect and shut a machine down"), ("password", cmd_password, "change the saved password"),
+                      ("stop", cmd_stop, "disconnect and shut a machine down"), ("pause", cmd_pause, "disconnect and pause a machine"), ("password", cmd_password, "change the saved password"),
                       ("logs", cmd_logs, "the client's log")):
         s = sub.add_parser(cmd, help=h)
         s.add_argument("machine", nargs="?")
@@ -3450,6 +3625,11 @@ def main(argv=None):
     s.add_argument("machine", nargs="?")
     s.set_defaults(func=cmd_desktop)
 
+    s = sub.add_parser("ui", help="JSON for the app's screens")
+    s.add_argument("what", choices=["home", "state", "live", "machine"])
+    s.add_argument("-m", "--machine")
+    s.set_defaults(func=cmd_ui)
+
     s = sub.add_parser("apps", help="a machine's apps (+ is in the app grid)")
     s.add_argument("-m", "--machine")
     s.add_argument("--import-winapps", action="store_true", help="add the apps WinApps knows about")
@@ -3466,8 +3646,8 @@ def main(argv=None):
         a.func(a)
     except Failure as e:
         print(f"lsw: {e}", file=sys.stderr)
-        if not sys.stderr.isatty() and shutil.which("notify-send"):
-            # Started from a launcher: nobody reads stderr.
+        if not sys.stderr.isatty() and not os.environ.get("LSW_UI") and shutil.which("notify-send"):
+            # Started from a launcher: nobody reads stderr. (lsw-ui shows it itself.)
             subprocess.run(["notify-send", "--app-name=WingOS-LSW", "Could not open the app", str(e)])
         return 1
     except FileNotFoundError as e:
