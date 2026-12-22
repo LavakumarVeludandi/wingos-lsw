@@ -3221,12 +3221,22 @@ void tuneForUser()
 constexpr DWORD machineTuning = 1;  // Raised when tuneMachine() does more.
 constexpr wchar_t highPerformance[] = L"8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
 
-bool runQuietly(std::wstring line)
+// powercfg.exe from System32 by its full path: by name alone Windows looks in
+// this program's own folder first, which the user can write to, and --tune
+// runs as administrator.
+bool powercfg(const std::wstring &arguments)
 {
+    wchar_t system[MAX_PATH] = {};
+    const UINT n = GetSystemDirectoryW(system, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        return false;
+    }
+    const std::wstring program = std::wstring(system) + L"\\powercfg.exe";
+    std::wstring line = L"\"" + program + L"\" " + arguments;
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, system, &si, &pi)) {
         return false;
     }
     WaitForSingleObject(pi.hProcess, 30000);
@@ -3245,10 +3255,10 @@ bool runQuietly(std::wstring line)
 int tuneMachine()
 {
     drawSixtyPictures();
-    if (!runQuietly(std::wstring(L"powercfg.exe /setactive ") + highPerformance)) {
+    if (!powercfg(std::wstring(L"/setactive ") + highPerformance)) {
         // Hidden on some PCs: brought back under its own id first.
-        runQuietly(std::wstring(L"powercfg.exe /duplicatescheme ") + highPerformance + L" " + highPerformance);
-        runQuietly(std::wstring(L"powercfg.exe /setactive ") + highPerformance);
+        powercfg(std::wstring(L"/duplicatescheme ") + highPerformance + L" " + highPerformance);
+        powercfg(std::wstring(L"/setactive ") + highPerformance);
     }
     const struct {
         const wchar_t *key, *name;
