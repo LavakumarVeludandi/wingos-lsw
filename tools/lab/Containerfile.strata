@@ -1,0 +1,3 @@
+FROM localhost/lsw-desk3
+# Strata (the WingOS UI engine) and apps built with it.
+RUN dnf -y install qt6-qtshadertools-devel qt6-qtwayland-devel qt6-qttools-devel qt6-qtdeclarative-devel ninja-build pkgconf-pkg-config pulseaudio-libs-devel && dnf clean all
