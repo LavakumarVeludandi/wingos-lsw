@@ -901,7 +901,12 @@ void RailWindow::lanePicture(QSize window, QRect rect, const QByteArray &rows, q
 {
     // Windows' capture is at times a pixel wider or taller than Remote
     // Desktop's surface (its rounding): that edge row or column is left out.
-    const bool near = std::abs(window.width() - m_surfaceSize.width()) <= 1 && std::abs(window.height() - m_surfaceSize.height()) <= 1;
+    // Remote Desktop's surface can also be taller or wider than the window
+    // itself (rounded up to whole 16-pixel blocks, as for a maximised one):
+    // the window is its top left, as the lane's picture is.
+    const auto within = [](QSize a, QSize b) { return std::abs(a.width() - b.width()) <= 1 && std::abs(a.height() - b.height()) <= 1; };
+    const bool near = within(window, m_surfaceSize)
+        || (within(window, m_frame.size()) && window.width() <= m_surfaceSize.width() && window.height() <= m_surfaceSize.height());
     const QRect shown = rect & QRect(QPoint(0, 0), m_surfaceSize);
     if (!m_hasSurface || !near || m_resizing || !QRect(QPoint(0, 0), window).contains(rect)
         || rows.size() != qsizetype(rect.width()) * rect.height() * 4) {
