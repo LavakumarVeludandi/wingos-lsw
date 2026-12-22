@@ -66,7 +66,7 @@ Page {
                 spaceQuota: 1
                 Container {
                     horizontalAlignment: Alignment.Fill
-                    leftPadding: Units.du(7); rightPadding: Units.du(7); topPadding: Units.du(3); bottomPadding: Units.du(20)
+                    leftPadding: Units.du(7); rightPadding: Units.du(7); topPadding: Units.du(2); bottomPadding: Units.du(20)
                     Label {
                         objectName: "licenceText"
                         text: tp.body

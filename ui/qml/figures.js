@@ -20,6 +20,7 @@ function _ownMemory(m, now) {
 
 // state: what advance() last returned, or null; live: the new answer. Returns the next state:
 // { live, machines: { name: { cpu: [], memory: [], disk: [], network: [], now: {...} } }, host }
+// host.memory and host.cpu: this computer's memory and processor in use, in %, over the last minutes.
 function advance(state, live) {
     var before = state && state.live
     var dt = before ? live.time - before.time : 0
@@ -60,5 +61,8 @@ function advance(state, live) {
         host.cpuWindows = Math.min(busy, windowsCores / h1.cores * 100)
         host.cpuLinux = Math.max(0, busy - host.cpuWindows)
     }
+    var old = (state && state.host) || {}
+    host.memory = _push(old.memory, h1.memTotal > 0 ? used / h1.memTotal * 100 : 0)
+    host.cpu = h0 && h1.cpuAll > h0.cpuAll ? _push(old.cpu, host.cpuWindows + host.cpuLinux) : (old.cpu || [])
     return { live: live, machines: machines, host: host }
 }

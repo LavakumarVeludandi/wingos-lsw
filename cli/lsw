@@ -1854,8 +1854,15 @@ def remove_machine(name):
     update_autostart(data)
 
 
+def read_password(a, prompt):
+    """The password: from stdin with --password-stdin (lsw-ui: never on a command line), else asked for."""
+    if getattr(a, "password_stdin", False):
+        return sys.stdin.readline().rstrip("\n")
+    return getpass.getpass(prompt)
+
+
 def cmd_add(a):
-    add_machine(a.name, a.kind, a.host, a.port, a.user, getpass.getpass(f"Windows password for {a.user}: "), a.domain,
+    add_machine(a.name, a.kind, a.host, a.port, a.user, read_password(a, f"Windows password for {a.user}: "), a.domain,
                 a.container, a.vm, a.uri, a.share_home, a.force)
     print(f"Added '{a.name}'.")
 
@@ -3160,11 +3167,13 @@ def cmd_install(a):
             raise Failure(f"Windows can't be installed here yet. Podman: {local_way('podman')} Docker: {local_way('docker')} Virtual machine: {local_way('libvirt')}")
     defaults = default_resources()
     password = ""
-    if a.ask_password:
-        password = getpass.getpass(f"Windows password for {a.user}: ")
+    if a.ask_password or a.password_stdin:
+        password = read_password(a, f"Windows password for {a.user}: ")
     install_windows(a.name, kind, a.user, password, a.version,
                     {"memory": a.memory or defaults["memory"], "cpus": a.cpus or defaults["cpus"], "disk": a.disk or defaults["disk"]}, print)
     print(f"Windows is being installed as '{a.name}' with {kind}. It goes on if you stop waiting (Ctrl+C); 'lsw status {a.name}' shows it.")
+    if a.no_wait:
+        return
     try:
         wait_for_install(a.name, lambda text: print(f"  {text}", flush=True))
     except KeyboardInterrupt:
@@ -3183,7 +3192,18 @@ def cmd_delete(a):
 
 
 def cmd_setup_script(a):
-    sys.stdout.buffer.write(setup_script())
+    if not a.save:
+        sys.stdout.buffer.write(setup_script())
+        return
+    folder = Path(subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True).stdout.strip() or Path.home()) \
+        if shutil.which("xdg-user-dir") else Path.home()
+    path = folder / "windows-setup.bat"
+    path.write_bytes(setup_script())
+    print(path)
+
+
+def cmd_install_tools(a):
+    install_packages(a.kind)
 
 
 def cmd_status(a):
@@ -3300,6 +3320,8 @@ def cmd_start(a):
     start_machine(m)
     wait_for_rdp(m)
     print(f"{name} is up.")
+    if getattr(a, "notify", False):  # (lsw-ui: started from it, and it may be behind another window by now)
+        notify(f"{label(name, m)} is ready", "Open its apps from WingOS-LSW or the app grid.")
 
 
 def cmd_stop(a):
@@ -3389,7 +3411,7 @@ def cmd_ui(a):
     if a.what == "home":
         def entry(name, app):
             return {"machine": name, "id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app)}
-        print(json.dumps({"machines": [{"name": n, "label": label(n, m), "kind": KIND_LABELS.get(m["kind"], m["kind"])} for n, m in data["machines"].items()],
+        print(json.dumps({"machines": [{"name": n, "label": label(n, m), "kind": KIND_LABELS.get(m["kind"], m["kind"]), "local": m["kind"] != "remote"} for n, m in data["machines"].items()],
                           "recent": [entry(n, app) for n, app in recent_apps(data, shown=True)],
                           "apps": [entry(n, app) for n, m in data["machines"].items() for app in shown_apps(m)]}))
         return
@@ -3414,6 +3436,17 @@ def cmd_ui(a):
         release, update = find_update()
         print(json.dumps({"release": release, "newer": update["release"] if update else None}))
         return
+    if a.what == "setup":
+        taken = data["machines"]
+        print(json.dumps({"winapps": WINAPPS_CONF.exists() and not any(m.get("adopted") == "winapps" for m in taken.values()),
+                          "found": found_windows(), "ways": {k: local_way(k) or "" for k in ("podman", "docker", "libvirt")},
+                          "defaults": default_resources(), "memoryTotal": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30),
+                          "memoryFree": round(memory_free(), 1), "cores": max(os.cpu_count() or 2, 2), "versions": VERSIONS,
+                          "name": next(n for n in ["windows"] + [f"windows{i}" for i in range(2, 99)] if n not in taken)}))
+        return
+    if a.what == "answers":
+        print(json.dumps({"open": port_open({"host": a.host, "port": a.port}, timeout=4)}))
+        return
     if a.what == "licence":
         print(json.dumps([{"title": title, "text": path.read_text(errors="replace")} for title, path in licence_files()]))
         return
@@ -3421,6 +3454,9 @@ def cmd_ui(a):
     if a.what == "machine":
         print(json.dumps({"name": name, "label": label(name, m), "kind": KIND_LABELS.get(m["kind"], m["kind"]), "local": m["kind"] != "remote",
                           "limits": m.get("resources") or limits(m), "switches": {k: setting(m, k) for k in SWITCHES},
+                          # Its size can change (lsw limits) only if lsw made it; within what this computer has.
+                          "sizeEditable": bool(m.get("created") and m.get("resources") and not m.get("installing")),
+                          "hostMemory": max(4, round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)), "hostCores": os.cpu_count() or 1,
                           "folders": [{"name": f["name"], "path": f["path"], "readOnly": bool(f.get("read_only"))} for f in m.get("folders", [])],
                           "apps": [{"id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app)}
                                    for app in m.get("apps", [])]}))
@@ -3559,6 +3595,7 @@ def main(argv=None):
     s.add_argument("--uri", default="qemu:///system")
     s.add_argument("--share-home", action="store_true", help="show this home folder to Windows as \\\\tsclient\\home (everything in it)")
     s.add_argument("--force", action="store_true")
+    s.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
     s.set_defaults(func=cmd_add)
 
     s = sub.add_parser("install", help="download Windows and set it up on this computer, all by itself")
@@ -3570,7 +3607,12 @@ def main(argv=None):
     s.add_argument("--memory", type=int, help="GB")
     s.add_argument("--cpus", type=int)
     s.add_argument("--disk", type=int, help="GB; it takes only what Windows uses")
+    s.add_argument("--password-stdin", action="store_true", help="read its password from stdin")
+    s.add_argument("--no-wait", action="store_true", help="come back once it has started; 'lsw status' shows the rest")
     s.set_defaults(func=cmd_install)
+    s = sub.add_parser("install-tools", help="install what a way of running Windows needs (podman or libvirt)")
+    s.add_argument("kind", choices=("podman", "docker", "libvirt"))
+    s.set_defaults(func=cmd_install_tools)
     s = sub.add_parser("finish-install")  # started by install; not for people
     s.add_argument("machine")
     s.set_defaults(func=cmd_finish_install)
@@ -3578,7 +3620,9 @@ def main(argv=None):
     s.add_argument("machine")
     s.add_argument("--yes", action="store_true", help="don't ask")
     s.set_defaults(func=cmd_delete)
-    sub.add_parser("setup-script", help="print the .bat that readies another Windows PC").set_defaults(func=cmd_setup_script)
+    s = sub.add_parser("setup-script", help="print the .bat that readies another Windows PC")
+    s.add_argument("--save", action="store_true", help="save it in Downloads instead, and say where")
+    s.set_defaults(func=cmd_setup_script)
     sub.add_parser("machines", help="list machines (* is the default)").set_defaults(func=cmd_machines)
     s = sub.add_parser("remove", help="forget a machine (the machine itself is not touched)")
     s.add_argument("machine")
@@ -3589,6 +3633,8 @@ def main(argv=None):
                       ("logs", cmd_logs, "the client's log")):
         s = sub.add_parser(cmd, help=h)
         s.add_argument("machine", nargs="?")
+        if cmd == "start":
+            s.add_argument("--notify", action="store_true", help="a desktop notification once it is ready")
         s.set_defaults(func=f)
     s = sub.add_parser("set", help="what a machine gets of this computer: sound, microphone, printers, home folder")
     s.add_argument("machine", nargs="?")
@@ -3686,8 +3732,10 @@ def main(argv=None):
     s.set_defaults(func=cmd_desktop)
 
     s = sub.add_parser("ui", help="JSON for the app's screens")
-    s.add_argument("what", choices=["home", "state", "live", "machine", "settings", "doctor", "update", "licence"])
+    s.add_argument("what", choices=["home", "state", "live", "machine", "settings", "doctor", "update", "licence", "setup", "answers"])
     s.add_argument("-m", "--machine")
+    s.add_argument("--host")
+    s.add_argument("--port", type=int, default=3389)
     s.set_defaults(func=cmd_ui)
 
     s = sub.add_parser("apps", help="a machine's apps (+ is in the app grid)")

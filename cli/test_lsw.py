@@ -1197,6 +1197,56 @@ class Preferences(unittest.TestCase):
             self.assertEqual((got["idle_minutes"], got["new_apps"], got["look"], got["default"], got["programs"]), (240, False, "dark", "b", False))
             self.assertEqual([m["name"] for m in got["machines"]], ["a", "b"])
 
+    def test_a_password_comes_on_stdin_never_the_command_line(self):
+        import io, tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
+                mock.patch.object(lsw, "add_machine") as add, mock.patch("sys.stdin", io.StringIO("s3cret word\n")), \
+                mock.patch("getpass.getpass", side_effect=AssertionError("no terminal to ask on")), mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(lsw.main(["add", "pc", "--kind", "remote", "--host", "10.0.0.2", "--user", "me", "--password-stdin"]), 0)
+            self.assertEqual(add.call_args.args[5], "s3cret word")
+
+    def test_setup_answers_what_the_app_asks_first(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
+                mock.patch.object(lsw, "found_windows", return_value=[]), mock.patch.object(lsw, "local_way", return_value="not installed"), \
+                mock.patch.object(lsw, "memory_free", return_value=8.0):
+            lsw.save({"default": "windows", "machines": {"windows": {"kind": "docker"}}})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                lsw.main(["ui", "setup"])
+            got = json.loads(out.getvalue())
+            self.assertEqual(got["name"], "windows2")
+            self.assertEqual(got["ways"]["podman"], "not installed")
+            self.assertIn("11", got["versions"])
+
+    def test_machine_says_whether_its_size_can_change(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
+                mock.patch.object(lsw, "limits", return_value={}), mock.patch.object(lsw, "has_shortcut", return_value=False):
+            lsw.save({"default": "mine", "machines": {"mine": {"kind": "podman", "container": "c", "created": True, "resources": {"memory": 6, "cpus": 4}},
+                                                      "theirs": {"kind": "docker", "container": "WinApps"}}})
+            said = {}
+            for name in ("mine", "theirs"):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    lsw.main(["ui", "machine", "-m", name])
+                said[name] = json.loads(out.getvalue())
+            self.assertTrue(said["mine"]["sizeEditable"])
+            self.assertEqual(said["mine"]["limits"], {"memory": 6, "cpus": 4})
+            self.assertFalse(said["theirs"]["sizeEditable"], "made elsewhere: changed where it was made")
+            self.assertGreaterEqual(said["mine"]["hostMemory"], 4)
+
+    def test_start_can_say_when_it_is_ready(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
+                mock.patch.object(lsw, "start_machine"), mock.patch.object(lsw, "wait_for_rdp"), mock.patch.object(lsw, "notify") as told:
+            lsw.save({"default": "windows", "machines": {"windows": {"kind": "podman", "container": "c"}}})
+            with contextlib.redirect_stdout(io.StringIO()):
+                lsw.main(["start", "windows"])
+                told.assert_not_called()
+                lsw.main(["start", "windows", "--notify"])
+            self.assertIn("is ready", told.call_args[0][0])
+
     def test_licences_beside_the_sources(self):
         titles = [title for title, path in lsw.licence_files()]
         self.assertTrue(titles[0].startswith("WingOS-LSW"))

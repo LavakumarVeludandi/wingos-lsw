@@ -43,9 +43,9 @@ public:
     Q_INVOKABLE void reload();
     Q_INVOKABLE void refreshLive();
     // lsw with these arguments; done(code, output, problem) when it ends (code -1: it didn't start).
-    Q_INVOKABLE void call(const QStringList &arguments, const QJSValue &done = QJSValue());
+    // `input` goes to its stdin (a password: never on its command line), then stdin closes.
+    Q_INVOKABLE void call(const QStringList &arguments, const QJSValue &done = QJSValue(), const QString &input = QString());
     Q_INVOKABLE void openApp(const QString &machine, const QString &id);
-    Q_INVOKABLE void addWindows();
 
 Q_SIGNALS:
     void homeChanged();
@@ -54,7 +54,7 @@ Q_SIGNALS:
     void failed(const QString &message);
 
 private:
-    void run(const QStringList &arguments, const std::function<void(int, const QByteArray &, const QByteArray &)> &done);
+    void run(const QStringList &arguments, const std::function<void(int, const QByteArray &, const QByteArray &)> &done, const QByteArray &input = {});
     static QString command(const char *variable, const QString &fallback);
 
     QVariantList m_machines, m_recent, m_apps;

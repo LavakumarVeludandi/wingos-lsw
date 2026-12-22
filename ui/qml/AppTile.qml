@@ -3,11 +3,13 @@ import QtQuick as QQ
 import Strata
 
 // An app in a grid: its own icon and name, and a note under it (its machine); a tap opens it.
+// `pinned`: a pin on its icon (it is in the desktop's app grid).
 Container {
     id: tile
 
     property var app: ({}) // { id, name, icon }
     property string note
+    property bool pinned: false
 
     signal clicked()
 
@@ -30,11 +32,21 @@ Container {
             app: ({ iconFile: tile.app.icon || "", icon: "layout-grid" })
             size: Units.du(11)
             pressed: press.pressed
+            QQ.Rectangle { // (in the icon: the tile's Container would stack it under)
+                objectName: "pinMark"
+                visible: tile.pinned
+                width: Units.du(4.5); height: width; radius: width / 2
+                x: parent.width - width * 0.7; y: -height * 0.3
+                color: Theme.cardFill
+                Icon { anchors.centerIn: parent; name: "pin"; size: Units.du(3); width: size; height: size; color: Theme.accent }
+            }
         }
     }
     Label {
         text: tile.app.name || ""
         textStyle: TextStyle.Small
+        multiline: true
+        maxLines: 2 // ("Microsoft PowerPoint" whole; longer ones end in …)
         elide: true
         centered: true
         horizontalAlignment: Alignment.Fill

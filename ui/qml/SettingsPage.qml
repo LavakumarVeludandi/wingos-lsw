@@ -4,11 +4,14 @@ import Strata
 
 // Settings for all of WingOS-LSW (a machine's own are on its page): the default Windows, .exe files,
 // the app grid, pausing and how the app looks; what this desktop and each Windows lack; updates,
-// About and the licences. `lsw ui settings` reads them, `lsw setting` changes one.
+// About and the licences, a newer release first when one is out. A popup page (Main's): Done closes it.
+// `lsw ui settings` reads them, `lsw setting` changes one.
 Page {
     id: page
 
     property var settings: null
+    property string newerRelease: ""
+    signal done()
     signal openUpdates()
     signal openAbout()
     signal openLicence()
@@ -26,15 +29,30 @@ Page {
     }
     QQ.Component.onCompleted: load()
 
-    titleBar: TitleBar { title: qsTr("Settings") }
+    titleBar: TitleBar { title: qsTr("Settings"); subtitle: qsTr("WingOS-LSW") }
+    actions: [
+        ActionItem { title: qsTr("Done"); icon: "check"; placement: ActionBarPlacement.Signature; onTriggered: page.done() }
+    ]
 
     ScrollView {
         horizontalAlignment: Alignment.Fill
         spaceQuota: 1
         Container {
             horizontalAlignment: Alignment.Fill
-            leftPadding: Units.du(3); rightPadding: Units.du(3); bottomPadding: Units.du(20)
+            leftPadding: Units.du(3); rightPadding: Units.du(3); bottomPadding: Units.du(6)
 
+            GroupedSection {
+                objectName: "updateCard"
+                visible: page.newerRelease !== ""
+                ListRow {
+                    iconName: "download"
+                    iconColor: Theme.accent
+                    title: qsTr("Release %1 is out").arg(page.newerRelease)
+                    subtitle: qsTr("See what is new and install it")
+                    accessory: ListRow.Chevron
+                    onClicked: page.openUpdates()
+                }
+            }
             GroupedSection {
                 title: qsTr("Windows")
                 footer: qsTr("Pausing is only for machines with Pause when idle on.")

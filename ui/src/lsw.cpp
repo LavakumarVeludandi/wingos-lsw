@@ -26,14 +26,14 @@ void Lsw::setLiveInterval(int ms)
     Q_EMIT liveIntervalChanged();
 }
 
-// LSW_COMMAND and LSW_APP point at a source checkout's cli/lsw and cli/lsw-app.
+// LSW_COMMAND points at a source checkout's cli/lsw.
 QString Lsw::command(const char *variable, const QString &fallback)
 {
     const QString set = qEnvironmentVariable(variable);
     return set.isEmpty() ? fallback : set;
 }
 
-void Lsw::run(const QStringList &arguments, const std::function<void(int, const QByteArray &, const QByteArray &)> &done)
+void Lsw::run(const QStringList &arguments, const std::function<void(int, const QByteArray &, const QByteArray &)> &done, const QByteArray &input)
 {
     auto *process = new QProcess(this);
     process->setProcessChannelMode(QProcess::SeparateChannels);
@@ -51,6 +51,9 @@ void Lsw::run(const QStringList &arguments, const std::function<void(int, const 
         }
     });
     process->start(command("LSW_COMMAND", QStringLiteral("lsw")), arguments);
+    if (!input.isEmpty())
+        process->write(input);
+    process->closeWriteChannel(); // (lsw never waits on a terminal that isn't there)
 }
 
 void Lsw::reload()
@@ -86,7 +89,7 @@ void Lsw::refreshLive()
     });
 }
 
-void Lsw::call(const QStringList &arguments, const QJSValue &done)
+void Lsw::call(const QStringList &arguments, const QJSValue &done, const QString &input)
 {
     run(arguments, [this, done](int code, const QByteArray &out, const QByteArray &problem) {
         if (code != 0) {
@@ -95,7 +98,7 @@ void Lsw::call(const QStringList &arguments, const QJSValue &done)
         }
         if (done.isCallable())
             QJSValue(done).call({QJSValue(code), QJSValue(QString::fromUtf8(out)), QJSValue(QString::fromUtf8(problem).trimmed())});
-    });
+    }, input.toUtf8());
 }
 
 QVariantList Lsw::find(const QString &text, int most) const
@@ -129,8 +132,3 @@ void Lsw::openApp(const QString &machine, const QString &id)
     });
 }
 
-// Setting up a new Windows is still the GTK app's, until it is a Strata page too.
-void Lsw::addWindows()
-{
-    QProcess::startDetached(command("LSW_APP", QStringLiteral("lsw-app")), {QStringLiteral("--setup")});
-}

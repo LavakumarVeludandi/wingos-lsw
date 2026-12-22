@@ -3,8 +3,10 @@ import QtQuick as QQ
 import Strata
 
 // A machine: while it runs, its live graphs (Processor, Memory, Disk, Network), then Open now and its
-// apps beside Quick settings and its setting pages; shut down, a Start and the same settings. The
-// section pages (Resources, Sharing, Devices, Behaviour, About, Apps, Logs) are pushed over it.
+// apps beside Quick settings; shut down, a card saying so. Its bar: what it can do now (Desktop or
+// Connect, Start or Resume, Pause, Shut down), Logs and Settings. Settings and Logs are popup pages.
+// Settings: its size (memory and cores; lsw-made machines only, from its next start), what display and
+// input follow, then Resources, Sharing, Devices, Behaviour and About over it inside, and Remove….
 Page {
     id: dash
 
@@ -44,6 +46,18 @@ Page {
 
     signal removed()
 
+    // What the sidebar's right-click asked for: "start", "pause", "stop" (asked first), "settings".
+    function ask(what) {
+        if (what === "stop")
+            stopAlert.show()
+        else if (what === "settings")
+            popup.show(settingsPage)
+        else if (what === "pause")
+            act(["pause", name], qsTr("Pausing…"))
+        else
+            act(runtime === "paused" ? ["start", name] : ["start", name, "--notify"], runtime === "paused" ? qsTr("Waking…") : qsTr("Starting…"))
+    }
+
     function load() {
         Lsw.call(["ui", "machine", "-m", name], (code, out) => { if (code === 0) dash.machine = JSON.parse(out) })
     }
@@ -74,6 +88,19 @@ Page {
             if (!seen[app.id] && out.length < most) { seen[app.id] = true; out.push(app) }
         return out
     }
+    // Memory (GB) or cores Windows may be given here: the usual steps up to what this computer has.
+    function sizeOptions(what) {
+        const most = machine ? (what === "memory" ? machine.hostMemory : machine.hostCores) : 0
+        const now = machine && machine.limits[what] ? machine.limits[what] : 0
+        const steps = what === "memory" ? [4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128] : [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64]
+        const list = steps.filter(n => n <= most)
+        if (now && list.indexOf(now) < 0)
+            list.push(now)
+        return list.sort((a, b) => a - b).map(n => ({ text: what === "memory" ? qsTr("%1 GB").arg(n) : (n === 1 ? qsTr("1 core") : qsTr("%1 cores").arg(n)), value: n }))
+    }
+    function setSize(what, value) {
+        act(["limits", name, "--" + what, String(value)], "") // (the section's footer says: from its next start)
+    }
     function sizeText() {
         if (!machine || !machine.limits.cpus)
             return ""
@@ -101,13 +128,13 @@ Page {
     minimumWidth: Units.du(110) // narrower, the machines and it take turns (a phone)
     titleBar: TitleBar { title: dash.machine ? dash.machine.label : dash.name; subtitle: dash.subtitleText() }
     largeTitle: true
-    actions: !dash.local ? [desktopAction, logsAction, removeAction]
-             : dash.runtime === "running" ? [desktopAction, pauseAction, stopAction, restartAction, logsAction, removeAction]
-             : dash.runtime === "paused" ? [resumeAction, stopAction, logsAction, removeAction]
-             : [startAction, logsAction, removeAction]
+    actions: !dash.local ? [desktopAction, logsAction, settingsAction]
+             : dash.runtime === "running" ? [desktopAction, pauseAction, stopAction, restartAction, logsAction, settingsAction]
+             : dash.runtime === "paused" ? [resumeAction, stopAction, logsAction, settingsAction]
+             : [startAction, logsAction, settingsAction]
 
     property ActionItem desktopAction: ActionItem {
-        title: qsTr("Desktop"); icon: "monitor-play"; placement: ActionBarPlacement.Signature; enabled: dash.busy === "" && dash.on
+        title: dash.local ? qsTr("Desktop") : qsTr("Connect"); icon: "monitor-play"; placement: ActionBarPlacement.Signature; enabled: dash.busy === "" && dash.on
         onTriggered: dash.act(["desktop", dash.name], "")
     }
     property ActionItem pauseAction: ActionItem {
@@ -120,7 +147,7 @@ Page {
     }
     property ActionItem startAction: ActionItem {
         title: qsTr("Start"); icon: "play"; placement: ActionBarPlacement.Signature; enabled: dash.busy === ""
-        onTriggered: dash.act(["start", dash.name], qsTr("Starting…"))
+        onTriggered: dash.act(["start", dash.name, "--notify"], qsTr("Starting…")) // (a notification once it is ready: it takes a while)
     }
     property ActionItem stopAction: ActionItem {
         title: qsTr("Shut down"); icon: "power"; enabled: dash.busy === ""
@@ -128,14 +155,19 @@ Page {
     }
     property ActionItem restartAction: ActionItem {
         title: qsTr("Restart"); icon: "rotate-ccw"; placement: ActionBarPlacement.Overflow; enabled: dash.busy === ""
-        onTriggered: dash.act(["stop", dash.name], qsTr("Restarting…"), () => dash.act(["start", dash.name], qsTr("Restarting…")))
+        onTriggered: dash.act(["stop", dash.name], qsTr("Restarting…"), () => dash.act(["start", dash.name, "--notify"], qsTr("Restarting…")))
     }
     property ActionItem logsAction: ActionItem {
-        title: qsTr("Logs"); icon: "file-text"; placement: ActionBarPlacement.Overflow
-        onTriggered: dash.navigationPane.push(logsPage.createObject(null))
+        title: qsTr("Logs"); icon: "file-text"; placement: ActionBarPlacement.Trailing
+        onTriggered: popup.show(logsPage)
+    }
+    property ActionItem settingsAction: ActionItem {
+        objectName: "machineSettings"
+        title: qsTr("Settings"); icon: "settings"; placement: ActionBarPlacement.Trailing
+        onTriggered: popup.show(settingsPage)
     }
     property ActionItem removeAction: DeleteActionItem {
-        title: qsTr("Remove")
+        title: qsTr("Remove…")
         onTriggered: removeAlert.show()
     }
 
@@ -154,6 +186,7 @@ Page {
                 objectName: "graphs"
                 visible: dash.on && dash.local
                 horizontalAlignment: Alignment.Fill
+                topMargin: Units.du(2) // (the page's top line)
                 layout: GridLayout { columnCount: dash.roomy ? 4 : 2 }
                 Tile {
                     title: qsTr("Processor"); color: Figures.processor
@@ -187,7 +220,7 @@ Page {
                 objectName: "off"
                 visible: !dash.on && dash.live !== null
                 horizontalAlignment: Alignment.Fill
-                leftMargin: Units.du(1); rightMargin: Units.du(1); bottomMargin: Units.du(2)
+                leftMargin: Units.du(1); rightMargin: Units.du(1); topMargin: Units.du(2); bottomMargin: Units.du(2)
                 background: Theme.cardFill
                 cornerRadius: Units.du(4)
                 topPadding: Units.du(5); bottomPadding: Units.du(5); leftPadding: Units.du(4); rightPadding: Units.du(4)
@@ -231,12 +264,15 @@ Page {
                         title: qsTr("Apps")
                         visible: dash.apps().length > 0
                         Container {
+                            id: favourites
+                            // As many as fit with their names whole (a name is two lines at most).
+                            readonly property int columns: Math.max(3, Math.floor((width - Units.du(2)) / Units.du(26)))
                             horizontalAlignment: Alignment.Fill
                             leftPadding: Units.du(1); rightPadding: Units.du(1); topPadding: Units.du(1)
                             visible: dash.favourites(1).length > 0
-                            layout: GridLayout { columnCount: dash.roomy ? 6 : 4 }
+                            layout: GridLayout { columnCount: favourites.columns }
                             QQ.Repeater {
-                                model: dash.favourites(dash.roomy ? 6 : 8)
+                                model: dash.favourites(favourites.columns * (dash.roomy ? 1 : 2))
                                 AppTile {
                                     required property var modelData
                                     app: modelData
@@ -268,29 +304,6 @@ Page {
                         QuickSwitch { key: "links_in_linux"; iconName: "link"; iconColor: "#06B6D4"; title: qsTr("Open links in Linux") }
                         QuickSwitch { key: "microphone"; iconName: "mic"; iconColor: "#E5484D"; title: qsTr("Microphone") }
                         QuickSwitch { key: "pause_idle"; iconName: "pause"; iconColor: Figures.linux; title: qsTr("Pause when idle") }
-                    }
-                    GroupedSection {
-                        title: qsTr("Settings")
-                        ListRow {
-                            iconName: "chart-area"; iconColor: Figures.processor; title: qsTr("Resources"); value: dash.sizeText()
-                            accessory: ListRow.Chevron; onClicked: dash.navigationPane.push(resourcesPage.createObject(null))
-                        }
-                        ListRow {
-                            iconName: "folder-open"; iconColor: Figures.disk; title: qsTr("Sharing"); accessory: ListRow.Chevron
-                            onClicked: dash.navigationPane.push(switchesPage.createObject(null, { page: "sharing", title: qsTr("Sharing") }))
-                        }
-                        ListRow {
-                            iconName: "usb"; iconColor: Figures.network; title: qsTr("Devices"); accessory: ListRow.Chevron
-                            onClicked: dash.navigationPane.push(switchesPage.createObject(null, { page: "devices", title: qsTr("Devices") }))
-                        }
-                        ListRow {
-                            iconName: "sliders-horizontal"; iconColor: Figures.linux; title: qsTr("Behaviour"); accessory: ListRow.Chevron
-                            onClicked: dash.navigationPane.push(switchesPage.createObject(null, { page: "behaviour", title: qsTr("Behaviour") }))
-                        }
-                        ListRow {
-                            iconName: "info"; iconColor: Figures.linux; title: qsTr("About"); accessory: ListRow.Chevron
-                            onClicked: dash.navigationPane.push(aboutPage.createObject(null))
-                        }
                     }
                 }
             }
@@ -324,11 +337,95 @@ Page {
         message: qsTr("lsw forgets it and takes its apps out of the app grid. Windows itself, and what is in it, is not touched.")
         confirmTitle: qsTr("Remove")
         destructive: true
-        onConfirmed: dash.act(["remove", dash.name], qsTr("Removing…"), () => { Lsw.reload(); dash.removed() })
+        onConfirmed: { popup.close(); dash.act(["remove", dash.name], qsTr("Removing…"), () => { Lsw.reload(); dash.removed() }) }
     }
     Toast { id: note; z: 950 }
 
-    // ---- the pages pushed over it
+    // ---- the popups, and the pages pushed over them
+    Popup { id: popup }
+
+    QQ.Component {
+        id: settingsPage
+        Page {
+            id: msp
+            objectName: "machineSettingsPage"
+            titleBar: TitleBar { title: qsTr("Settings"); subtitle: dash.machine ? dash.machine.label : "" }
+            property ActionItem doneAction: ActionItem { title: qsTr("Done"); icon: "check"; placement: ActionBarPlacement.Signature; onTriggered: popup.close() }
+            actions: [dash.removeAction, doneAction]
+            ScrollView {
+                horizontalAlignment: Alignment.Fill
+                spaceQuota: 1
+                Container {
+                    horizontalAlignment: Alignment.Fill
+                    leftPadding: Units.du(3); rightPadding: Units.du(3); bottomPadding: Units.du(6)
+                    GroupedSection {
+                        objectName: "size"
+                        visible: dash.machine !== null && dash.machine.limits.cpus !== undefined
+                        title: qsTr("Size")
+                        footer: dash.machine && dash.machine.sizeEditable ? qsTr("What Windows may take of this computer, from its next start.")
+                                                                         : qsTr("Set where this Windows was made.")
+                        ChoiceRow {
+                            visible: dash.machine !== null && dash.machine.sizeEditable === true
+                            iconName: "memory-stick"; iconColor: Figures.memory
+                            title: qsTr("Memory")
+                            options: dash.sizeOptions("memory")
+                            value: dash.machine ? dash.machine.limits.memory : 0
+                            onChosen: (value) => dash.setSize("memory", value)
+                        }
+                        ChoiceRow {
+                            visible: dash.machine !== null && dash.machine.sizeEditable === true
+                            iconName: "zap"; iconColor: Figures.processor
+                            title: qsTr("Processor cores")
+                            options: dash.sizeOptions("cpus")
+                            value: dash.machine ? dash.machine.limits.cpus : 0
+                            onChosen: (value) => dash.setSize("cpus", value)
+                        }
+                        ListRow {
+                            visible: dash.machine !== null && dash.machine.sizeEditable !== true
+                            iconName: "memory-stick"; iconColor: Figures.memory
+                            title: qsTr("Memory"); value: dash.machine ? qsTr("%1 GB").arg(dash.machine.limits.memory) : ""
+                        }
+                        ListRow {
+                            visible: dash.machine !== null && dash.machine.sizeEditable !== true
+                            iconName: "zap"; iconColor: Figures.processor
+                            title: qsTr("Processor cores"); value: dash.machine ? String(dash.machine.limits.cpus) : ""
+                        }
+                    }
+                    GroupedSection {
+                        objectName: "displayAndInput"
+                        title: qsTr("Display and input")
+                        footer: qsTr("Windows follows this desktop: change them in its settings.")
+                        ListRow { iconName: "monitor"; iconColor: Figures.network; title: qsTr("Scale"); value: qsTr("As each screen") }
+                        ListRow { iconName: "keyboard"; iconColor: Figures.linux; title: qsTr("Keyboard layout"); value: qsTr("As this desktop's") }
+                    }
+                    GroupedSection {
+                        title: qsTr("More")
+                        objectName: "machineSettingsRows"
+                        ListRow {
+                            iconName: "chart-area"; iconColor: Figures.processor; title: qsTr("Resources"); value: dash.sizeText()
+                            accessory: ListRow.Chevron; onClicked: msp.navigationPane.push(resourcesPage.createObject(null))
+                        }
+                        ListRow {
+                            iconName: "folder-open"; iconColor: Figures.disk; title: qsTr("Sharing"); accessory: ListRow.Chevron
+                            onClicked: msp.navigationPane.push(switchesPage.createObject(null, { page: "sharing", title: qsTr("Sharing") }))
+                        }
+                        ListRow {
+                            iconName: "usb"; iconColor: Figures.network; title: qsTr("Devices"); accessory: ListRow.Chevron
+                            onClicked: msp.navigationPane.push(switchesPage.createObject(null, { page: "devices", title: qsTr("Devices") }))
+                        }
+                        ListRow {
+                            iconName: "sliders-horizontal"; iconColor: Figures.linux; title: qsTr("Behaviour"); accessory: ListRow.Chevron
+                            onClicked: msp.navigationPane.push(switchesPage.createObject(null, { page: "behaviour", title: qsTr("Behaviour") }))
+                        }
+                        ListRow {
+                            iconName: "info"; iconColor: Figures.linux; title: qsTr("About"); accessory: ListRow.Chevron
+                            onClicked: msp.navigationPane.push(aboutPage.createObject(null))
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     QQ.Component {
         id: switchesPage
@@ -399,6 +496,7 @@ Page {
                     Container {
                         visible: dash.on && dash.local
                         horizontalAlignment: Alignment.Fill
+                        topMargin: Units.du(2) // (the page's top line)
                         layout: GridLayout { columnCount: dash.roomy ? 2 : 1 }
                         Tile { title: qsTr("Processor"); color: Figures.processor; values: dash.series.cpu; maximum: dash.cpus
                                value: dash.series.now && dash.cpus ? qsTr("%1 %").arg(Math.round(dash.series.now.cores / dash.cpus * 100)) : "–" }
@@ -410,6 +508,7 @@ Page {
                                value: dash.series.now ? qsTr("%1 down · %2 up").arg(Figures.rate(dash.series.now.received)).arg(Figures.rate(dash.series.now.sent)) : "–" }
                     }
                     GroupedSection {
+                        leftMargin: Units.du(1); rightMargin: Units.du(1) // (in line with the tiles, whose margins make the gutters)
                         visible: dash.sizeText() !== ""
                         title: qsTr("Size")
                         footer: qsTr("What Windows may take of this computer.")
@@ -419,6 +518,7 @@ Page {
                                   value: dash.usage.diskTotal ? Region.formatSize(dash.usage.diskTotal * 1048576) : "" }
                     }
                     GroupedSection {
+                        leftMargin: Units.du(1); rightMargin: Units.du(1) // (in line with the tiles, whose margins make the gutters)
                         visible: (dash.usage.programs || []).length > 0
                         title: qsTr("Using the most memory")
                         QQ.Repeater {

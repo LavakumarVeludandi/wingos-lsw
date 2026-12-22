@@ -58,6 +58,8 @@ TestCase {
         compare(s.host.memWindows, 300)
         compare(s.host.memLinux, 300)
         compare(s.host.memFree, 400)
+        compare(s.host.memory, [60, 60], "memory in use over time, in %")
+        compare(s.host.cpu, [50], "the processor once there are two answers")
         compare(s.host.cpuWindows, 25, "1 core of 4")
         compare(s.host.cpuLinux, 25, "50 % busy in all")
     }

@@ -26,7 +26,6 @@ qt_add_qml_module(lsw-ui
     QML_FILES
         qml/Main.qml
         qml/MachinesPage.qml
-        qml/MachineTile.qml
         qml/DashboardPage.qml
         qml/AppTile.qml
         qml/AppsPage.qml
@@ -34,6 +33,8 @@ qt_add_qml_module(lsw-ui
         qml/AboutPage.qml
         qml/UpdatesPage.qml
         qml/LicencePage.qml
+        qml/Popup.qml
+        qml/SetupPage.qml
         qml/Figures.qml
         qml/figures.js
     RESOURCES ../data/org.wingos.lsw.App.svg

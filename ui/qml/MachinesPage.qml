@@ -2,12 +2,15 @@
 import QtQuick as QQ
 import Strata
 
-// The sidebar (a phone's first page): Apps, with how many windows are open, then the machines, each
-// with its state and a live processor line, then what Windows takes of this computer beside Linux.
+// The sidebar (a phone's first page): Apps first; then the machines, each with what it is doing (a bar
+// while it gets ready, red when it can't, a small graph of its processor while it runs; right-click
+// for Start, Pause, Shut down and its Settings); then this computer's memory and processor as two
+// small graphs. Its bar: Add Windows, and the app's Settings (the gear, from the app's Menu).
 Page {
     id: page
 
-    property string chosen: "" // what is open beside it, in a wide window: "apps", a machine, or nothing
+    // What is open beside it, in a wide window: "apps", a machine's name, "setup"; or nothing.
+    property string chosen: ""
     readonly property int openCount: {
         let n = 0
         for (const m of Lsw.machines) {
@@ -19,115 +22,124 @@ Page {
 
     signal openMachine(string name)
     signal openApps()
+    signal openPage(string which)
+    signal machineAction(string name, string what) // "start", "pause", "stop", "settings"
 
     objectName: "machinesPage"
-    titleBar: TitleBar { title: qsTr("Machines") }
+    titleBar: TitleBar { title: "WingOS-LSW" }
     largeTitle: true
     actions: [
         ActionItem {
-            objectName: "addWindows"
+            objectName: "addMachine"
             title: qsTr("Add Windows")
             icon: "plus"
-            onTriggered: Lsw.addWindows()
+            onTriggered: page.openPage("setup")
         }
     ]
 
-    EmptyState {
-        objectName: "noWindows"
-        visible: Lsw.loaded && Lsw.machines.length === 0
-        spaceQuota: 1
-        iconName: Lsw.problem !== "" ? "triangle-alert" : "server"
-        title: Lsw.problem !== "" ? qsTr("Can't read your machines") : qsTr("No Windows yet")
-        text: Lsw.problem !== "" ? Lsw.problem
-                                 : qsTr("Set up Windows on this computer, or connect to one you have: a container, a virtual machine, WinApps' or another PC.")
-        buttonText: Lsw.problem !== "" ? "" : qsTr("Set up Windows")
-        onButtonClicked: Lsw.addWindows()
-    }
-
     ScrollView {
-        visible: Lsw.machines.length > 0
         horizontalAlignment: Alignment.Fill
         spaceQuota: 1
 
         Container {
             horizontalAlignment: Alignment.Fill
-            leftPadding: Units.du(3)
-            rightPadding: Units.du(3)
-            bottomPadding: Units.du(20)
+            leftPadding: Units.du(3); rightPadding: Units.du(3); topPadding: Units.du(2); bottomPadding: Units.du(10)
 
-            MachineTile {
+            SidebarItem {
                 objectName: "apps"
-                icon: "layout-grid"
-                tint: Figures.memory
+                iconName: "layout-grid"
+                iconColor: Figures.memory
                 title: qsTr("Apps")
-                detail: page.openCount > 0 ? qsTr("%1 open").arg(page.openCount) : qsTr("%1 apps").arg(Lsw.apps.length)
-                chosen: page.chosen === "apps"
+                subtitle: page.openCount > 0 ? qsTr("%1 open").arg(page.openCount) : qsTr("%1 apps").arg(Lsw.apps.length)
+                selected: page.chosen === "apps"
                 onClicked: page.openApps()
             }
-            Header { title: qsTr("Machines"); topMargin: Units.du(2) }
+
+            Header { title: qsTr("Machines"); leftPadding: Units.du(3) }
+            Label {
+                objectName: "noWindows"
+                visible: Lsw.loaded && Lsw.machines.length === 0
+                text: Lsw.problem !== "" ? Lsw.problem : qsTr("No Windows yet.")
+                textStyle: TextStyle.Small
+                color: Theme.textSecondary
+                multiline: true
+                horizontalAlignment: Alignment.Fill
+                leftMargin: Units.du(3); bottomMargin: Units.du(1)
+            }
             QQ.Repeater {
                 model: Lsw.machines
-                MachineTile {
+                SidebarItem {
+                    id: row
                     required property var modelData
                     readonly property var live: Figures.of(modelData.name)
+                    readonly property string runtime: live ? live.runtime : "unknown"
                     objectName: "machine-" + modelData.name
+                    iconName: modelData.kind === "Another PC" ? "network" : "server"
+                    iconColor: Figures.stateColor(live ? live.style : "off")
                     title: modelData.label
-                    detail: live ? (modelData.kind === "Another PC" ? modelData.kind + " · " + live.text : live.text) : qsTr("Checking…")
-                    tint: Figures.stateColor(live ? live.style : "off")
+                    subtitle: live ? live.text : qsTr("Checking…")
+                    value: live && live.open.length > 0 ? String(live.open.length) : ""
+                    busy: live !== null && live.style === "busy"
+                    alert: live !== null && live.style === "bad"
                     values: Figures.series(modelData.name).cpu
-                    chosen: page.chosen === modelData.name
+                    graphColor: Figures.processor
+                    selected: page.chosen === modelData.name
                     onClicked: page.openMachine(modelData.name)
+                    contextActions: [ActionSet {
+                        title: row.modelData.label
+                        ActionItem {
+                            title: row.runtime === "running" ? qsTr("Pause") : row.runtime === "paused" ? qsTr("Resume") : qsTr("Start")
+                            icon: row.runtime === "running" ? "pause" : "play"
+                            enabled: row.modelData.local !== false
+                            onTriggered: page.machineAction(row.modelData.name, row.runtime === "running" ? "pause" : "start")
+                        }
+                        ActionItem {
+                            title: qsTr("Shut down")
+                            icon: "power"
+                            enabled: row.modelData.local !== false && (row.runtime === "running" || row.runtime === "paused")
+                            onTriggered: page.machineAction(row.modelData.name, "stop")
+                        }
+                        ActionItem {
+                            title: qsTr("Settings")
+                            icon: "settings"
+                            onTriggered: page.machineAction(row.modelData.name, "settings")
+                        }
+                    }]
                 }
             }
+        }
+    }
 
-            // What Windows takes of this computer, beside Linux.
-            Header {
-                visible: Figures.host !== null
-                title: qsTr("This computer")
-                topMargin: Units.du(2)
-            }
-            Container {
-                id: computer
-                objectName: "thisComputer"
-                readonly property var host: Figures.host
-                visible: host !== null
-                horizontalAlignment: Alignment.Fill
-                background: Theme.cardFill
-                cornerRadius: Units.du(4)
-                topPadding: Units.du(2.5); bottomPadding: Units.du(2.5); leftPadding: Units.du(3); rightPadding: Units.du(3)
-
-                Label { text: qsTr("Memory"); textStyle: TextStyle.Small; color: Theme.textSecondary }
-                UsageBar {
-                    topMargin: Units.du(1)
-                    total: computer.host ? computer.host.memTotal : 0
-                    parts: computer.host ? [{ name: qsTr("Windows"), bytes: computer.host.memWindows, color: Figures.processor },
-                                          { name: qsTr("Linux"), bytes: computer.host.memLinux, color: Figures.linux }] : []
-                }
-                Label {
-                    topMargin: Units.du(1)
-                    textStyle: TextStyle.Small
-                    multiline: true
-                    horizontalAlignment: Alignment.Fill
-                    text: computer.host ? qsTr("Windows %1 · Linux %2 · %3 free").arg(Region.formatSize(computer.host.memWindows))
-                                        .arg(Region.formatSize(computer.host.memLinux)).arg(Region.formatSize(computer.host.memFree)) : ""
-                }
-                Label { text: qsTr("Processor"); textStyle: TextStyle.Small; color: Theme.textSecondary; topMargin: Units.du(2.5) }
-                UsageBar {
-                    topMargin: Units.du(1)
-                    total: 100
-                    parts: computer.host ? [{ name: qsTr("Windows"), bytes: computer.host.cpuWindows, color: Figures.processor },
-                                          { name: qsTr("Linux"), bytes: computer.host.cpuLinux, color: Figures.linux }] : []
-                    QQ.Accessible.name: computer.host ? qsTr("Processor: Windows %1 %, Linux %2 %").arg(Math.round(computer.host.cpuWindows)).arg(Math.round(computer.host.cpuLinux)) : ""
-                }
-                Label {
-                    topMargin: Units.du(1)
-                    textStyle: TextStyle.Small
-                    multiline: true
-                    horizontalAlignment: Alignment.Fill
-                    text: computer.host ? qsTr("Windows %1 % · Linux %2 % of %3 cores").arg(Math.round(computer.host.cpuWindows))
-                                        .arg(Math.round(computer.host.cpuLinux)).arg(computer.host.cores) : ""
-                }
-            }
+    // This computer: memory and processor in use, under the list, over the bar.
+    Container {
+        objectName: "thisComputer"
+        visible: Figures.host !== null
+        horizontalAlignment: Alignment.Fill
+        leftPadding: Units.du(3); rightPadding: Units.du(3); bottomPadding: Units.du(2)
+        layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+        GraphTile {
+            objectName: "memoryTile"
+            compact: true
+            spaceQuota: 1; preferredWidth: 0
+            rightMargin: Units.du(1)
+            title: qsTr("Memory")
+            value: Figures.host ? qsTr("%1 %").arg(Math.round((Figures.host.memTotal - Figures.host.memFree) / Figures.host.memTotal * 100)) : ""
+            detail: Figures.host ? qsTr("Windows %1").arg(Region.formatSize(Figures.host.memWindows)) : ""
+            values: Figures.host ? Figures.host.memory : []
+            maximum: 100
+            color: Figures.memory
+        }
+        GraphTile {
+            objectName: "processorTile"
+            compact: true
+            spaceQuota: 1; preferredWidth: 0
+            leftMargin: Units.du(1)
+            title: qsTr("Processor")
+            value: Figures.host ? qsTr("%1 %").arg(Math.round(Figures.host.cpuWindows + Figures.host.cpuLinux)) : ""
+            detail: Figures.host ? qsTr("Windows %1 %").arg(Math.round(Figures.host.cpuWindows)) : ""
+            values: Figures.host ? Figures.host.cpu : []
+            maximum: 100
+            color: Figures.processor
         }
     }
 }
