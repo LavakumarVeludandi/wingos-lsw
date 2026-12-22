@@ -50,4 +50,4 @@ if(QMLTESTRUNNER)
     set_tests_properties(lsw-ui_figures PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 set_tests_properties(lsw-ui_smoke PROPERTIES
-    ENVIRONMENT "QML_DISABLE_DISK_CACHE=1;QT_QPA_PLATFORM=offscreen;STRATA_DU_PX=4;WINGOS_SHELL_SERVICE=org.wingos.test.none;LSW_COMMAND=/bin/false")
+    ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1;QML_DISABLE_DISK_CACHE=1;QT_QPA_PLATFORM=offscreen;STRATA_DU_PX=4;WINGOS_SHELL_SERVICE=org.wingos.test.none;LSW_COMMAND=/bin/false")
