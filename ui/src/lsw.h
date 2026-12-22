@@ -19,6 +19,8 @@ class Lsw : public QObject
     Q_PROPERTY(QVariantList machines READ machines NOTIFY homeChanged)
     Q_PROPERTY(QVariantList recent READ recent NOTIFY homeChanged)
     Q_PROPERTY(QVariantList apps READ apps NOTIFY homeChanged)
+    // The Apps page's Pinned row: app names, in the user's order.
+    Q_PROPERTY(QStringList favourites READ favourites NOTIFY homeChanged)
     Q_PROPERTY(bool loaded READ loaded NOTIFY homeChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY homeChanged)
     Q_PROPERTY(QVariantMap live READ live NOTIFY liveChanged)
@@ -31,6 +33,7 @@ public:
     QVariantList machines() const { return m_machines; }
     QVariantList recent() const { return m_recent; }
     QVariantList apps() const { return m_apps; }
+    QStringList favourites() const { return m_favourites; }
     bool loaded() const { return m_loaded; }
     QString problem() const { return m_problem; }
     QVariantMap live() const { return m_live; }
@@ -58,6 +61,7 @@ private:
     static QString command(const char *variable, const QString &fallback);
 
     QVariantList m_machines, m_recent, m_apps;
+    QStringList m_favourites;
     QVariantMap m_live;
     QTimer m_poll;
     bool m_asking = false;

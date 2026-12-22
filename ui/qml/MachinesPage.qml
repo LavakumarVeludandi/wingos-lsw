@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick as QQ
 import Strata
+import "apps.js" as A
 
 // The sidebar (a phone's first page): Apps first; then the machines, each with what it is doing (a bar
 // while it gets ready, red when it can't, a small graph of its processor while it runs; right-click
@@ -50,7 +51,7 @@ Page {
                 iconName: "layout-grid"
                 iconColor: Figures.memory
                 title: qsTr("Apps")
-                subtitle: page.openCount > 0 ? qsTr("%1 open").arg(page.openCount) : qsTr("%1 apps").arg(Lsw.apps.length)
+                subtitle: page.openCount > 0 ? qsTr("%1 open").arg(page.openCount) : qsTr("%1 apps").arg(A.group(Lsw.apps, Lsw.machines).length)
                 selected: page.chosen === "apps"
                 onClicked: page.openApps()
             }

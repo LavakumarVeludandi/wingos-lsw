@@ -797,6 +797,35 @@ def shown_apps(m):
     return out
 
 
+# Windows' own tools for looking after the system: the Apps page keeps them in a Windows Tools folder.
+TOOL_WORDS = re.compile(r"^(character map|component services|computer management|defragment.*|disk cleanup|disk management|event viewer|"
+                        r"iscsi initiator|local security policy|magnify|memory diagnostics.*|windows memory diagnostic|narrator|odbc data sources.*|"
+                        r"on-screen keyboard|performance monitor|print management|quick assist|recovery ?drive|registry editor|resource monitor|"
+                        r"services|steps recorder|system configuration|system information|task scheduler|windows powershell ise.*|"
+                        r"windows fax and scan|xps viewer|windows media player legacy|remote desktop connection|voice ?access|dfrgui|application verifier.*|"
+                        r"windows app cert kit|touch keyboard.*|telemetry log for office)$", re.I)
+
+
+def set_favourites(names):
+    """The Apps page's Pinned row: app names, in the user's order, once each."""
+    data = load()
+    seen, out = set(), []
+    for n in names:
+        if n.lower() not in seen:
+            seen.add(n.lower())
+            out.append(n)
+    data["favourites"] = out
+    save(data)
+    return out
+
+
+def cmd_favourites(a):
+    if a.set is not None:
+        set_favourites(a.set)
+    for n in load().get("favourites", []):
+        print(n)
+
+
 KIND_LABELS = {"docker": "Docker container", "podman": "Podman container", "libvirt": "Virtual machine", "remote": "Another PC"}
 
 
@@ -3410,8 +3439,11 @@ def cmd_ui(a):
     data = load()
     if a.what == "home":
         def entry(name, app):
-            return {"machine": name, "id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app)}
-        print(json.dumps({"machines": [{"name": n, "label": label(n, m), "kind": KIND_LABELS.get(m["kind"], m["kind"]), "local": m["kind"] != "remote"} for n, m in data["machines"].items()],
+            return {"machine": name, "id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app),
+                    "tool": bool(TOOL_WORDS.match(app["name"]))}
+        print(json.dumps({"machines": [{"name": n, "label": label(n, m), "kind": KIND_LABELS.get(m["kind"], m["kind"]), "local": m["kind"] != "remote",
+                                        "default": n == data.get("default")} for n, m in data["machines"].items()],
+                          "favourites": data.get("favourites", []),
                           "recent": [entry(n, app) for n, app in recent_apps(data, shown=True)],
                           "apps": [entry(n, app) for n, m in data["machines"].items() for app in shown_apps(m)]}))
         return
@@ -3737,6 +3769,10 @@ def main(argv=None):
     s.add_argument("--host")
     s.add_argument("--port", type=int, default=3389)
     s.set_defaults(func=cmd_ui)
+
+    s = sub.add_parser("favourites", help="the apps pinned at the top of the Apps page, in their order")
+    s.add_argument("--set", nargs="*", metavar="NAME", help="pin these apps, in this order (none: unpin all)")
+    s.set_defaults(func=cmd_favourites)
 
     s = sub.add_parser("apps", help="a machine's apps (+ is in the app grid)")
     s.add_argument("-m", "--machine")

@@ -18,7 +18,7 @@ export default class {
   // Where the window is, or was last (a placeholder window can give way to another meanwhile).
   rect() { const w = this.win(); if (w) { const r = w.get_frame_rect(); this.last = [r.x, r.y, r.width, r.height]; } return this.last ?? [0, 0, 0, 0]; }
   to(x, y) { this.p.notify_absolute_motion(GLib.get_monotonic_time(), x, y); }
-  btn(d) { this.p.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, d ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED); }
+  btn(d, b) { this.p.notify_button(GLib.get_monotonic_time(), b ?? Clutter.BUTTON_PRIMARY, d ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED); }
   async path(x0, y0, x1, y1, ms, press, tag) {
     this.to(x0, y0); await wait(300); if (press) { this.btn(true); await wait(120); }
     const n = Math.max(1, Math.round(ms / 8));
@@ -39,6 +39,8 @@ export default class {
       else if (s[0] === 'sweep') await this.path(x + s[1], y + s[2], x + s[3], y + s[4], s[5], false, 'at');
       else if (s[0] === 'click') { let t; for (let i = 0; i < 150 && !t; i++) { t = global.get_window_actors().map(a => a.meta_window).find(q => (q.get_title() ?? '').includes(s[1])); if (!t) await wait(200); }
         if (!t) log('no window ' + s[1]); else { await wait(1500); const r = t.get_frame_rect(); this.to(r.x + (s[2] < 0 ? r.width + s[2] : s[2]), r.y + (s[3] < 0 ? r.height + s[3] : s[3])); await wait(300); this.btn(true); await wait(60); this.btn(false); } }
+      // ['rclick', x, y] / ['hover', x, y]: in the window, a right click / the pointer resting there
+      else if (s[0] === 'rclick' || s[0] === 'hover') { this.to(x + s[1], y + s[2]); await wait(400); if (s[0] === 'rclick') { this.btn(true, Clutter.BUTTON_SECONDARY); await wait(60); this.btn(false, Clutter.BUTTON_SECONDARY); } }
       else if (s[0] === 'button') { this.to(x + w - s[1], y + 15); await wait(400); this.btn(true); await wait(40); this.btn(false); }
       else if (s[0] === 'shellmax') this.win().maximize(); else if (s[0] === 'shellunmax') this.win().unmaximize();
       else if (s[0] === 'place') this.win().move_resize_frame(true, ...s.slice(1));

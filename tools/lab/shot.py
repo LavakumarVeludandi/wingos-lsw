@@ -30,7 +30,7 @@ for _ in range(100):
     if os.path.exists(C + '/rt/lab'):
         break
     time.sleep(.2)
-app_env = dict(base, QT_QPA_PLATFORM='wayland', QT_FORCE_STDERR_LOGGING='1', LSW_COMMAND=R + '/cli/lsw', LSW_APP=R + '/cli/lsw-app',
+app_env = dict(base, QT_QPA_PLATFORM='wayland', QT_FORCE_STDERR_LOGGING='1', LSW_COMMAND=os.environ.get('LAB_LSW', R + '/cli/lsw'), LSW_APP=R + '/cli/lsw-app',
                LD_LIBRARY_PATH=C + '/strata-sdk/lib64', GTK_THEME='Adwaita:dark' if dark else os.environ.get('GTK_THEME', ''))
 app = subprocess.Popen(program, stdout=open(f'{C}/{run}.log', 'wb'), stderr=subprocess.STDOUT, env=app_env)
 end = time.time() + int(os.environ.get('MAX', '60'))

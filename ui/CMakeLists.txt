@@ -37,6 +37,7 @@ qt_add_qml_module(lsw-ui
         qml/SetupPage.qml
         qml/Figures.qml
         qml/figures.js
+        qml/apps.js
     RESOURCES ../data/org.wingos.lsw.App.svg
 )
 target_include_directories(lsw-ui PRIVATE src)  # (for the generated QML registrations)
@@ -53,6 +54,14 @@ find_program(QMLTESTRUNNER qmltestrunner PATHS ${QT6_INSTALL_PREFIX}/${QT6_INSTA
 if(QMLTESTRUNNER)
     add_test(NAME lsw-ui_figures COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_figures.qml)
     set_tests_properties(lsw-ui_figures PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME lsw-ui_apps COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_apps.qml)
+    set_tests_properties(lsw-ui_apps PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(Strata_DIR) # (the tiles need Strata's QML: an installed SDK's, beside its CMake files)
+        get_filename_component(strata_root "${Strata_DIR}/../../.." ABSOLUTE)
+        add_test(NAME lsw-ui_apptile COMMAND ${QMLTESTRUNNER} -input ${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_apptile.qml)
+        set_tests_properties(lsw-ui_apptile PROPERTIES ENVIRONMENT
+            "QT_QPA_PLATFORM=offscreen;QML_IMPORT_PATH=${strata_root}/lib64/qml;LD_LIBRARY_PATH=${strata_root}/lib64;WINGOS_SHELL_SERVICE=org.wingos.test.none")
+    endif()
 endif()
 set_tests_properties(lsw-ui_smoke PROPERTIES
     ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1;QML_DISABLE_DISK_CACHE=1;QT_QPA_PLATFORM=offscreen;STRATA_DU_PX=4;WINGOS_SHELL_SERVICE=org.wingos.test.none;LSW_COMMAND=/bin/false")

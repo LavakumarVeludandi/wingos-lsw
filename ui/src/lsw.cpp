@@ -68,6 +68,7 @@ void Lsw::reload()
             m_machines = home.value(QStringLiteral("machines")).toVariant().toList();
             m_recent = home.value(QStringLiteral("recent")).toVariant().toList();
             m_apps = home.value(QStringLiteral("apps")).toVariant().toList();
+            m_favourites = home.value(QStringLiteral("favourites")).toVariant().toStringList();
         }
         Q_EMIT homeChanged();
     });

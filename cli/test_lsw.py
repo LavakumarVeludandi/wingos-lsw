@@ -1236,6 +1236,31 @@ class Preferences(unittest.TestCase):
             self.assertFalse(said["theirs"]["sizeEditable"], "made elsewhere: changed where it was made")
             self.assertGreaterEqual(said["mine"]["hostMemory"], 4)
 
+    def test_home_says_the_default_the_tools_and_the_favourites(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
+                mock.patch.object(lsw, "has_shortcut", return_value=False):
+            apps = [{"id": "calc", "name": "Calculator"}, {"id": "regedit", "name": "Registry Editor"},
+                    {"id": "charmap", "name": "Character Map"}, {"id": "word", "name": "Word"}, {"id": "dfrgui", "name": "dfrgui"}]
+            lsw.save({"default": "b", "machines": {"a": {"kind": "podman", "container": "c", "apps": apps},
+                                                   "b": {"kind": "docker", "container": "d", "apps": apps[:1]}}})
+            def home():
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    lsw.main(["ui", "home"])
+                return json.loads(out.getvalue())
+            said = home()
+            self.assertEqual([m["default"] for m in said["machines"]], [False, True])
+            tools = {app["name"] for app in said["apps"] if app["tool"]}
+            self.assertEqual(tools, {"Registry Editor", "Character Map", "dfrgui"}, "the system's own tools, not its apps")
+            self.assertEqual(said["favourites"], [])
+            with contextlib.redirect_stdout(io.StringIO()):
+                lsw.main(["favourites", "--set", "Word", "calculator", "Word"])
+            self.assertEqual(home()["favourites"], ["Word", "calculator"], "in the order given, once each")
+            with contextlib.redirect_stdout(io.StringIO()):
+                lsw.main(["favourites", "--set"])
+            self.assertEqual(home()["favourites"], [])
+
     def test_start_can_say_when_it_is_ready(self):
         import contextlib, io, tempfile
         with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
