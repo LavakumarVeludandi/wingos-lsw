@@ -40,7 +40,7 @@ namespace
 constexpr char channelName[] = "LSWBRG";
 constexpr uint32_t maxFrame = 48u * 1024 * 1024;
 // Raised when the helper changes: an older one running is replaced.
-constexpr char version[] = "88";
+constexpr char version[] = "89";
 constexpr wchar_t mutexName[] = L"Local\\lsw-bridge";
 constexpr wchar_t quitName[] = L"Local\\lsw-bridge-quit";
 constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -422,6 +422,7 @@ LRESULT CALLBACK listen(HWND window, UINT message, WPARAM w, LPARAM l)
 }
 
 void serve(HANDLE channel);
+void snapForThisSession();
 
 // The channel as a file, to read and write at the same time:
 // WTSVirtualChannelRead loses what it was about to receive when another
@@ -489,6 +490,7 @@ void serve(HANDLE channel)
         return;
     }
     SetEvent(connectedEvent);
+    snapForThisSession();
     std::string buffer;
     std::string chunk(64 * 1024, '\0');
     static const HANDLE arrived = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -3149,6 +3151,42 @@ void forceQuit(uint32_t pid, const std::string &storeApp)
     }
     tell(TerminateProcess(process, 1) ? "force quit: ended" : "force quit: Windows refused");
     CloseHandle(process);
+}
+
+// Windows' snapping (the layouts over the maximise button, dragging to an
+// edge) is for its own desktop. App windows are arranged by Linux, so in a
+// session of app windows (Windows' RemoteApp shell runs in it) it is off, and
+// back on for the whole desktop. Only what the helper turned off is turned
+// back on: snapping the user switched off stays off. Takes effect at once.
+void snapForThisSession()
+{
+    bool apps = false;
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = all != INVALID_HANDLE_VALUE && Process32FirstW(all, &entry); more && !apps; more = Process32NextW(all, &entry)) {
+        DWORD its = 0;
+        apps = _wcsicmp(entry.szExeFile, L"rdpshell.exe") == 0 && ProcessIdToSessionId(entry.th32ProcessID, &its) && its == session;
+    }
+    if (all != INVALID_HANDLE_VALUE) {
+        CloseHandle(all);
+    }
+    BOOL on = TRUE;
+    SystemParametersInfoW(SPI_GETWINARRANGING, 0, &on, 0);
+    DWORD ours = 0, size = sizeof(ours);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"SnapOffForApps", RRF_RT_REG_DWORD, nullptr, &ours, &size);
+    if (apps && on) {
+        ours = 1;
+        RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"SnapOffForApps", REG_DWORD, &ours, sizeof(ours));
+        SystemParametersInfoW(SPI_SETWINARRANGING, FALSE, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+        say("snapping off for app windows");
+    } else if (!apps && ours) {
+        SystemParametersInfoW(SPI_SETWINARRANGING, TRUE, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\WingOS", L"SnapOffForApps");
+        say("snapping on for the desktop");
+    }
 }
 
 // Light or dark, as GNOME is: apps and Windows' own parts.
