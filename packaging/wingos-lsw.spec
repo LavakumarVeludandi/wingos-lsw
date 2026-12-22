@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        62%{?dist}
+Release:        63%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later
 URL:            https://github.com/LavakumarVeludandi/wingos-lsw
@@ -80,6 +80,12 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Tue Dec 22 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-63
+- Fast Pictures removed: every picture comes over Remote Desktop again
+- Windows tuned for its apps over Remote Desktop: animations off, sixty
+  pictures a second, high-performance power plan, unneeded services off
+- Ordinary windows tell the desktop they are solid (opaque region)
+
 * Tue Dec 22 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-62
 - Fast Pictures: no app left on an old picture; maximised windows too
 
