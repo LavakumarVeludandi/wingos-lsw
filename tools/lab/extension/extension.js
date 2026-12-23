@@ -8,6 +8,9 @@
 // ["button", fromRight]                   click a title bar button,
 // ["drag", x0, y0, x1, y1, ms]            drag inside the window (window coordinates), button down,
 // ["wheel", x, y, clicks, ms]             turn the wheel over the window (positive: down), one click each ms,
+// ["swipe", x, y, px, ms]                a two-finger touchpad swipe over the window (positive: content up),
+//                                         px (scroll units, 10 px each) in all over ms at one speed, then the fingers lift
+//                                         (the axis stops); with ms 0 they rest first, so nothing should glide
 // ["shot", file]
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import Shell from 'gi://Shell'; import Gio from 'gi://Gio'; import GLib from 'gi://GLib'; import Clutter from 'gi://Clutter'; import Meta from 'gi://Meta';
@@ -36,6 +39,12 @@ export default class {
       else if (s[0] === 'drag') await this.path(x + s[1], y + s[2], x + s[3], y + s[4], s[5], true);
       else if (s[0] === 'wheel') { this.to(x + s[1], y + s[2]); await wait(300);
         for (let i = 0; i < Math.abs(s[3]); i++) { this.p.notify_discrete_scroll(GLib.get_monotonic_time(), s[3] > 0 ? Clutter.ScrollDirection.DOWN : Clutter.ScrollDirection.UP, Clutter.ScrollSource.WHEEL); await wait(s[4]); } }
+      else if (s[0] === 'swipe') { this.to(x + s[1], y + s[2]); await wait(300);
+        const ms = Math.max(8, s[4]), n = Math.max(1, Math.round(ms / 8)); let done = 0;
+        for (let i = 1; i <= n; i++) { const to = s[3] * i / n, d = to - done; done = to; // (steady: the fingers still moving as they lift)
+          this.p.notify_scroll_continuous(GLib.get_monotonic_time(), 0, d, Clutter.ScrollSource.FINGER, Clutter.ScrollFinishFlags.NONE); log(`swipe ${Math.round(done)}`); await wait(8); }
+        if (s[4] === 0) await wait(300);
+        this.p.notify_scroll_continuous(GLib.get_monotonic_time(), 0, 0, Clutter.ScrollSource.FINGER, Clutter.ScrollFinishFlags.VERTICAL); log('lift'); }
       else if (s[0] === 'sweep') await this.path(x + s[1], y + s[2], x + s[3], y + s[4], s[5], false, 'at');
       else if (s[0] === 'click') { let t; for (let i = 0; i < 150 && !t; i++) { t = global.get_window_actors().map(a => a.meta_window).find(q => (q.get_title() ?? '').includes(s[1])); if (!t) await wait(200); }
         if (!t) log('no window ' + s[1]); else { await wait(1500); const r = t.get_frame_rect(); this.to(r.x + (s[2] < 0 ? r.width + s[2] : s[2]), r.y + (s[3] < 0 ? r.height + s[3] : s[3])); await wait(300); this.btn(true); await wait(60); this.btn(false); } }

@@ -16,11 +16,11 @@ class Lsw : public QObject
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
-    Q_PROPERTY(QVariantList machines READ machines NOTIFY homeChanged)
-    Q_PROPERTY(QVariantList recent READ recent NOTIFY homeChanged)
-    Q_PROPERTY(QVariantList apps READ apps NOTIFY homeChanged)
+    Q_PROPERTY(QVariantList machines READ machines NOTIFY machinesChanged)
+    Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)
+    Q_PROPERTY(QVariantList apps READ apps NOTIFY appsChanged)
     // The Apps page's Pinned row: app names, in the user's order.
-    Q_PROPERTY(QStringList favourites READ favourites NOTIFY homeChanged)
+    Q_PROPERTY(QStringList favourites READ favourites NOTIFY favouritesChanged)
     Q_PROPERTY(bool loaded READ loaded NOTIFY homeChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY homeChanged)
     Q_PROPERTY(QVariantMap live READ live NOTIFY liveChanged)
@@ -52,6 +52,11 @@ public:
 
 Q_SIGNALS:
     void homeChanged();
+    // (each only when it is not what it was: a new list rebuilds every tile shown from it)
+    void machinesChanged();
+    void recentChanged();
+    void appsChanged();
+    void favouritesChanged();
     void liveChanged();
     void liveIntervalChanged();
     void failed(const QString &message);

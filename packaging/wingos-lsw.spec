@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        66%{?dist}
+Release:        67%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later AND Apache-2.0%{?strata_prefix: AND OFL-1.1 AND ISC}
 URL:            https://github.com/LavakumarVeludandi/wingos-lsw
@@ -103,6 +103,14 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Wed Dec 23 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-67
+- Scrolling glides and springs back at the ends, on a touchpad and a wheel
+- A machine's page opens about five times faster; opening an app no longer
+  rebuilds the Apps page
+- One physics for everything that moves
+- A machine's controls in its card; its facts as rows under About; the title
+  bar has the title alone
+
 * Wed Dec 23 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-66
 - A machine's page: the machine beside its apps, a launcher with a search
   bar, Recent and all apps A to Z; narrower, the machine as one card above them

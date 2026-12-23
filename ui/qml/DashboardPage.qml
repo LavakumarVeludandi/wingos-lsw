@@ -2,10 +2,11 @@
 import QtQuick as QQ
 import Strata
 
-// A machine: a card saying how it is (running for how long, or shut down) and what it is; while it
-// runs its live graphs (Processor, Memory, Disk, Network) and Open now; then all its apps, searched
-// in place. Its bar: what it can do now (Desktop or Connect, Start or Resume, Pause, Shut down),
-// Settings, and Restart and Logs under …. Settings and Logs are popup pages.
+// A machine: one card saying how it is (running for how long, or shut down) with its controls in it
+// (the main one filled: Desktop or Connect, Start or Resume; round ones: Pause, Shut down, Settings,
+// and … for Restart and Logs); while it runs its live graphs and Open now; About, a fact a row; and
+// its apps as a launcher, searched in place. The title bar has the title alone. Settings and Logs
+// are popup pages. Narrower, the card opens Details (the graphs, Open now, About).
 // Settings: its size (memory and cores; lsw-made machines only, from its next start), what display and
 // input follow, then Resources, Sharing, Devices, Behaviour and About over it inside, and Remove….
 Page {
@@ -19,10 +20,9 @@ Page {
     readonly property string runtime: live ? live.runtime : "unknown"
     readonly property bool local: machine ? machine.local : true
     readonly property bool on: local ? runtime === "running" || runtime === "paused" : live !== null && live.style === "running"
-    // wide: the machine and its launcher side by side; narrower, one column; a phone: its buttons in it
+    // wide: the machine and its launcher side by side; narrower and a phone, one column
     readonly property bool roomy: width > Units.du(170)
     readonly property bool twoPanes: desktopForm && width >= Units.du(196)
-    readonly property bool phone: !desktopForm
     property string query // its launcher's search
     readonly property var usage: live ? live.usage : ({})
     readonly property int cpus: machine && machine.limits.cpus ? machine.limits.cpus : 0
@@ -107,6 +107,7 @@ Page {
             parts.push(Region.formatSize(usage.diskTotal * 1048576))
         return parts.join(" · ")
     }
+    readonly property var appsShown: shownApps() // (worked out once for every grid)
     function shownApps() {
         const q = query.trim().toLowerCase()
         return apps().filter(a => (!onlyPinned || a.pinned) && (q === "" || a.name.toLowerCase().indexOf(q) >= 0))
@@ -126,51 +127,26 @@ Page {
             parts.push(n === 0 ? qsTr("No apps open") : n === 1 ? qsTr("1 app open") : qsTr("%1 apps open").arg(n))
             return parts.join(" · ")
         }
-        return local ? qsTr("Takes no memory or processor. Start it, or open one of its apps.")
-                     : qsTr("This PC is started by whoever has it. lsw connects when it answers.")
+        return local ? qsTr("Starts when you open an app")
+                     : qsTr("Started by whoever has it; lsw connects when it answers")
     }
-    // Its card, narrow: what it uses now and what is open (how long it has run: in Details).
-    function figuresLine() {
-        const parts = []
-        const now = series.now
-        if (local && now && cpus)
-            parts.push(qsTr("CPU %1 %").arg(Math.round(now.cores / cpus * 100)))
-        if (local && now && now.memory !== undefined)
-            parts.push(Region.formatSize(now.memory))
-        const n = live ? live.open.length : 0
-        parts.push(n === 0 ? qsTr("No apps open") : n === 1 ? qsTr("1 app open") : qsTr("%1 apps open").arg(n))
-        return parts.join(" · ")
-    }
-    // What it is: Windows' edition, its size, the kind of machine.
-    function factsLine() {
-        const parts = []
-        if (live && live.facts.edition)
-            parts.push(qsTr("Windows %1").arg(live.facts.edition))
-        if (machine && machine.limits.cpus)
-            parts.push(qsTr("%1 cores").arg(machine.limits.cpus), qsTr("%1 GB memory").arg(machine.limits.memory))
-        if (usage.diskTotal)
-            parts.push(qsTr("%1 disk").arg(Region.formatSize(usage.diskTotal * 1048576)))
-        if (machine)
-            parts.push(machine.kind)
-        return parts.join(" · ")
-    }
-
     objectName: "dashboard-" + name
     // its bar (title, actions, Desktop, the window's buttons) and four tiles; narrower, the sidebar
     // slides in over it (a phone's window: they take turns)
     minimumWidth: Units.du(130)
     titleBar: TitleBar { title: dash.machine ? dash.machine.label : dash.name } // (how it is: in its card)
     largeTitle: true
-    // (a phone: Desktop, Pause, Shut down are buttons under its card; its bar keeps Back and the rest)
+    // What it can do now: the first is its card's filled button, the others its round ones.
     readonly property var mainActions: !local ? [desktopAction]
              : runtime === "running" ? [desktopAction, pauseAction, stopAction]
              : runtime === "paused" ? [resumeAction, stopAction]
              : [startAction]
-    actions: phone ? (local && runtime === "running" ? [restartAction, logsAction, settingsAction] : [logsAction, settingsAction])
-             : !dash.local ? [desktopAction, logsAction, settingsAction]
-             : dash.runtime === "running" ? [desktopAction, pauseAction, stopAction, restartAction, logsAction, settingsAction]
-             : dash.runtime === "paused" ? [resumeAction, stopAction, logsAction, settingsAction]
-             : [startAction, logsAction, settingsAction]
+    // … in its card: what is done less often.
+    property ActionSet moreSet: ActionSet {
+        title: qsTr("More")
+        ActionItem { title: qsTr("Restart"); icon: "rotate-ccw"; enabled: dash.local && dash.runtime === "running" && dash.busy === ""; onTriggered: dash.restartAction.triggered() }
+        ActionItem { title: qsTr("Logs"); icon: "file-text"; onTriggered: dash.logsAction.triggered() }
+    }
 
     property ActionItem desktopAction: ActionItem {
         title: dash.local ? qsTr("Desktop") : qsTr("Connect"); icon: "monitor-play"; placement: ActionBarPlacement.Signature; enabled: dash.busy === "" && dash.on
@@ -223,9 +199,10 @@ Page {
             verticalAlignment: Alignment.Fill
             Container {
                 horizontalAlignment: Alignment.Fill
-                StateCard {}
+                MachineCard {}
                 Graphs { topMargin: Units.du(3) }
                 OpenNow {}
+                About {}
             }
         }
         Launcher {
@@ -236,27 +213,15 @@ Page {
         }
     }
 
-    // narrower, a phone: the machine as one card (a tap: Details), a phone's buttons, then the launcher
+    // narrower, a phone: the machine's card (its top row: Details), then the launcher
     ScrollView {
         visible: !dash.twoPanes
         horizontalAlignment: Alignment.Fill
         spaceQuota: 1
         Container {
             horizontalAlignment: Alignment.Fill
-            leftPadding: Units.du(3); rightPadding: Units.du(3); topPadding: Units.du(2); bottomPadding: Units.du(20)
-            GroupedSection {
-                objectName: "simpleCard"
-                visible: dash.live !== null
-                ListRow {
-                    iconName: dash.on ? "monitor-play" : "power"
-                    iconColor: Figures.stateColor(dash.live ? dash.live.style : "off")
-                    title: dash.live ? dash.live.text : ""
-                    subtitle: dash.busy !== "" ? dash.busy : dash.on ? dash.figuresLine() : dash.factsLine()
-                    accessory: ListRow.Chevron
-                    onClicked: popup.show(detailsPage)
-                }
-            }
-            MainButtons { visible: dash.phone; topMargin: Units.du(3) }
+            leftPadding: Units.du(3); rightPadding: Units.du(3); topPadding: Units.du(2); bottomPadding: Units.du(6)
+            MachineCard { opensDetails: true }
             Launcher { topMargin: Units.du(3) }
         }
     }
@@ -270,42 +235,86 @@ Page {
         ActionItem { title: qsTr("Choose for the app grid…"); icon: "settings"; onTriggered: dash.navigationPane.push(appsPage.createObject(null)) }
     }
 
-    // How it is, whole: running for how long, or shut down and what that takes; what it is.
-    component StateCard: Container {
+    // The machine, one card: how it is, then its controls, all one height (10 du). Narrower, its top
+    // row opens Details (›).
+    component MachineCard: Container {
+        id: mc
+        property bool opensDetails: false
         objectName: "state"
         visible: dash.live !== null
         horizontalAlignment: Alignment.Fill
         cornerRadius: Units.du(5)
         CardFill { radius: Units.du(5) }
         topPadding: Units.du(4); bottomPadding: Units.du(4); leftPadding: Units.du(4); rightPadding: Units.du(4)
-        layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
-        IconSquircle {
-            iconName: dash.on ? "monitor-play" : "power"
-            color: Figures.stateColor(dash.live ? dash.live.style : "off")
-            size: Units.du(12)
-            verticalAlignment: Alignment.Center
+        Container {
+            objectName: "stateRow"
+            horizontalAlignment: Alignment.Fill
+            layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+            IconSquircle {
+                iconName: dash.on ? "monitor-play" : "power"
+                color: Figures.stateColor(dash.live ? dash.live.style : "off")
+                size: Units.du(12)
+                verticalAlignment: Alignment.Center
+            }
+            Container {
+                spaceQuota: 1; preferredWidth: 0
+                leftMargin: Units.du(4)
+                verticalAlignment: Alignment.Center
+                Label { objectName: "stateTitle"; text: dash.live ? dash.live.text : ""; textStyle: TextStyle.Title }
+                Label {
+                    objectName: "stateLine"
+                    text: dash.stateLine()
+                    color: Theme.textSecondary
+                    elide: true
+                    horizontalAlignment: Alignment.Fill
+                }
+            }
+            Icon { visible: mc.opensDetails; name: "chevron-right"; size: Units.du(6); color: Theme.textSecondary; verticalAlignment: Alignment.Center }
+            QQ.TapHandler { enabled: mc.opensDetails; onTapped: popup.show(detailsPage) }
+            QQ.HoverHandler { enabled: mc.opensDetails; cursorShape: Qt.PointingHandCursor }
         }
         Container {
-            spaceQuota: 1; preferredWidth: 0
-            leftMargin: Units.du(4)
-            verticalAlignment: Alignment.Center
-            Label { objectName: "stateTitle"; text: dash.live ? dash.live.text : ""; textStyle: TextStyle.Title }
-            Label {
-                objectName: "stateLine"
-                text: dash.stateLine()
-                multiline: true; color: Theme.textSecondary
-                horizontalAlignment: Alignment.Fill
+            objectName: "machineControls"
+            horizontalAlignment: Alignment.Fill
+            topMargin: Units.du(4)
+            layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+            QQ.Repeater {
+                model: dash.mainActions
+                Button {
+                    required property var modelData
+                    required property int index
+                    objectName: "machineAction_" + modelData.icon
+                    text: index === 0 ? modelData.title : ""
+                    iconName: modelData.icon
+                    accessibleName: modelData.title
+                    appearance: index === 0 ? ControlAppearance.Primary : ControlAppearance.Default
+                    enabled: modelData.enabled
+                    spaceQuota: index === 0 ? 1 : 0
+                    preferredWidth: index === 0 ? 0 : Units.du(10)
+                    diameter: index === 0 ? 0 : Units.du(10)
+                    leftMargin: index === 0 ? 0 : Units.du(2)
+                    verticalAlignment: Alignment.Center
+                    onClicked: modelData.triggered()
+                }
             }
-            Label {
-                objectName: "stateFacts"
-                visible: text !== ""
-                text: dash.factsLine()
-                textStyle: TextStyle.Small; color: Theme.textSecondary
-                multiline: true
-                horizontalAlignment: Alignment.Fill
-                topMargin: Units.du(1)
-            }
+            Round { objectName: "machineSettings"; iconName: "settings"; accessibleName: qsTr("Settings"); onClicked: dash.settingsAction.triggered() }
+            Round { id: moreButton; objectName: "machineMore"; iconName: "ellipsis"; accessibleName: qsTr("More"); onClicked: dash.contextMenu.show(dash.moreSet, undefined, moreButton) }
         }
+    }
+    component Round: Button { diameter: Units.du(10); leftMargin: Units.du(2); verticalAlignment: Alignment.Center }
+    // What it is, as rows: a fact a row.
+    component About: GroupedSection {
+        objectName: "about"
+        visible: dash.machine !== null
+        title: qsTr("About")
+        ListRow { visible: value !== ""; title: qsTr("Windows"); value: dash.live && dash.live.facts.edition ? dash.live.facts.edition : "" }
+        ListRow { visible: value !== ""; title: qsTr("Processor"); value: dash.cpus ? (dash.cpus === 1 ? qsTr("1 core") : qsTr("%1 cores").arg(dash.cpus)) : "" }
+        ListRow { visible: value !== ""; title: qsTr("Memory"); value: dash.machine && dash.machine.limits.memory ? qsTr("%1 GB").arg(dash.machine.limits.memory) : "" }
+        ListRow {
+            visible: value !== ""; title: qsTr("Disk")
+            value: dash.usage.diskTotal ? qsTr("%1 of %2 used").arg(Region.formatSize(dash.usage.disk * 1048576)).arg(Region.formatSize(dash.usage.diskTotal * 1048576)) : ""
+        }
+        ListRow { visible: value !== ""; title: qsTr("Runs in"); value: dash.machine ? dash.machine.kind : "" }
     }
     // Live: what it uses now, and over the last minutes; two by two.
     component Graphs: Container {
@@ -360,27 +369,6 @@ Page {
             }
         }
     }
-    // A phone's main buttons (and Details'): the main one filled with its icon, the others by name.
-    component MainButtons: Container {
-        objectName: "mainButtons"
-        horizontalAlignment: Alignment.Fill
-        layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
-        QQ.Repeater {
-            model: dash.mainActions
-            Button {
-                required property var modelData
-                required property int index
-                text: modelData.title
-                iconName: index === 0 ? modelData.icon : ""
-                appearance: index === 0 ? ControlAppearance.Primary : ControlAppearance.Default
-                enabled: modelData.enabled
-                spaceQuota: 1; preferredWidth: 0
-                leftMargin: index === 0 ? 0 : Units.du(2)
-                onClicked: modelData.triggered()
-            }
-        }
-    }
-
     // Its apps, as a phone's launcher: its search bar, Recent, then all of them A–Z.
     component Launcher: Container {
         id: la
@@ -418,7 +406,7 @@ Page {
         id: lap
         // As many as fit with their names whole (a name is two lines at most).
         readonly property int columns: Math.max(3, Math.floor(width / Units.du(24)))
-        readonly property var recent: dash.query.trim() !== "" || dash.onlyPinned ? []
+        readonly property var recent: !visible || dash.query.trim() !== "" || dash.onlyPinned ? []
             : dash.apps().filter(a => a.used > 0).sort((a, b) => b.used - a.used).slice(0, columns)
         horizontalAlignment: Alignment.Fill
         topPadding: Units.du(1); leftPadding: Units.du(2); rightPadding: Units.du(2)
@@ -436,20 +424,20 @@ Page {
         Header {
             leftPadding: 0; rightPadding: 0
             title: dash.query.trim() !== "" ? qsTr("Found") : dash.onlyPinned ? qsTr("In the app grid") : qsTr("All apps")
-            Label { text: String(dash.shownApps().length); textStyle: TextStyle.Small; color: Theme.textSecondary; verticalAlignment: Alignment.Center }
+            Label { text: String(dash.appsShown.length); textStyle: TextStyle.Small; color: Theme.textSecondary; verticalAlignment: Alignment.Center }
         }
         Container {
             objectName: "machineApps"
             horizontalAlignment: Alignment.Fill
             layout: GridLayout { columnCount: lap.columns }
             QQ.Repeater {
-                model: dash.shownApps()
+                model: lap.visible ? dash.appsShown : [] // (the grid shown, not the other form's: hundreds of tiles each)
                 AppTile { required property var modelData; app: modelData; onClicked: Lsw.openApp(dash.name, modelData.id) }
             }
         }
         Label {
             objectName: "noMachineApps"
-            visible: dash.shownApps().length === 0
+            visible: dash.appsShown.length === 0
             text: dash.query.trim() !== "" ? qsTr("No app called “%1”").arg(dash.query.trim()) : qsTr("None in the app grid yet")
             color: Theme.textSecondary
             horizontalAlignment: Alignment.Center
@@ -457,7 +445,7 @@ Page {
         }
     }
 
-    // Details: everything about it, from its card (a popup page; a sheet on a phone).
+    // Details: what it uses and what it is, from its card (a popup page; a sheet on a phone).
     QQ.Component {
         id: detailsPage
         Page {
@@ -469,10 +457,9 @@ Page {
                 Container {
                     horizontalAlignment: Alignment.Fill
                     leftPadding: Units.du(3); rightPadding: Units.du(3); topPadding: Units.du(2); bottomPadding: Units.du(6)
-                    StateCard {}
-                    MainButtons { topMargin: Units.du(3) }
-                    Graphs { topMargin: Units.du(3) }
+                    Graphs {}
                     OpenNow {}
+                    About {}
                 }
             }
         }

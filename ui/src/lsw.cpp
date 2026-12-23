@@ -65,10 +65,16 @@ void Lsw::reload()
             m_problem = tr("lsw didn't answer. Is it installed?");
         } else {
             m_problem.clear();
-            m_machines = home.value(QStringLiteral("machines")).toVariant().toList();
-            m_recent = home.value(QStringLiteral("recent")).toVariant().toList();
-            m_apps = home.value(QStringLiteral("apps")).toVariant().toList();
-            m_favourites = home.value(QStringLiteral("favourites")).toVariant().toStringList();
+            const auto replace = [](auto &now, const auto &fresh, auto changed) {
+                if (now != fresh) {
+                    now = fresh;
+                    changed();
+                }
+            };
+            replace(m_machines, home.value(QStringLiteral("machines")).toVariant().toList(), [this] { Q_EMIT machinesChanged(); });
+            replace(m_recent, home.value(QStringLiteral("recent")).toVariant().toList(), [this] { Q_EMIT recentChanged(); });
+            replace(m_apps, home.value(QStringLiteral("apps")).toVariant().toList(), [this] { Q_EMIT appsChanged(); });
+            replace(m_favourites, home.value(QStringLiteral("favourites")).toVariant().toStringList(), [this] { Q_EMIT favouritesChanged(); });
         }
         Q_EMIT homeChanged();
     });
