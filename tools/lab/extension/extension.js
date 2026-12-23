@@ -51,6 +51,8 @@ export default class {
       // ['rclick', x, y] / ['hover', x, y]: in the window, a right click / the pointer resting there
       else if (s[0] === 'rclick' || s[0] === 'hover') { this.to(x + s[1], y + s[2]); await wait(400); if (s[0] === 'rclick') { this.btn(true, Clutter.BUTTON_SECONDARY); await wait(60); this.btn(false, Clutter.BUTTON_SECONDARY); } }
       else if (s[0] === 'button') { this.to(x + w - s[1], y + 15); await wait(400); this.btn(true); await wait(40); this.btn(false); }
+      else if (s[0] === 'restorer') { // for s[1] seconds, restore the window 1.5 s after it is minimized, as a click in the dock (an app can't un-minimize itself on Wayland)
+        (async () => { for (let i = 0; i < s[1] * 2; i++) { const t = this.win(); if (t && t.minimized) { await wait(1500); t.unminimize(); t.activate(global.get_current_time()); } await wait(500); } })(); }
       else if (s[0] === 'shellmax') this.win().maximize(); else if (s[0] === 'shellunmax') this.win().unmaximize();
       else if (s[0] === 'place') this.win().move_resize_frame(true, ...s.slice(1));
       else if (s[0] === 'shot') { const f = Gio.File.new_for_path(s[1]).replace(null, false, 0, null); await new Promise(r => new Shell.Screenshot().screenshot(false, f, (o, q) => { try { o.screenshot_finish(q); } catch (e) { log('' + e); } f.close(null); r(); })); }

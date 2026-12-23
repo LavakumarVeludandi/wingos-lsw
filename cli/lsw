@@ -3519,7 +3519,7 @@ def cmd_ui(a):
                           "folders": [{"name": f["name"], "path": f["path"], "readOnly": bool(f.get("read_only"))} for f in m.get("folders", [])],
                           "apps": [{"id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app),
                                     "used": app.get("last_used", 0)}  # (its launcher's Recent row)
-                                   for app in m.get("apps", [])]}))
+                                   for app in shown_apps(m)]}))  # (as the Apps page: no helpers, no package scans twice)
         return
     print(json.dumps(live_figures(name, m)))
 

@@ -67,7 +67,8 @@ Window {
 
         anchors.fill: parent
         // Narrower than the sidebar's names and a page need side by side: one column (a phone's way).
-        sidebarMinWidth: Units.du(64)
+        // (its bar's "WingOS-LSW", + and the gear whole: never "WingO…")
+        sidebarMinWidth: Units.du(76)
         sidebarMaxWidth: Units.du(120)
         // How wide its edge was dragged, kept for the next time.
         sidebarPreferredWidth: layout.sidebarWidth
@@ -122,7 +123,7 @@ Window {
     }
     Shortcut { sequences: ["Ctrl+,"]; onActivated: window.openSettings() }
 
-    Toast { id: toast; z: 950 }
+    Toast { id: toast; z: 950; x: (parent.width - width) / 2; y: parent.height - height - Units.du(10) } // (the frame lays nothing out: placed by hand, low in the middle)
     }
 
     // Opened with a machine's name (the tray's menu) or a Windows program (the file manager), now

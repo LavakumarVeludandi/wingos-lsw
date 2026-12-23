@@ -113,10 +113,11 @@ Page {
         return apps().filter(a => (!onlyPinned || a.pinned) && (q === "" || a.name.toLowerCase().indexOf(q) >= 0))
                      .sort((a, b) => a.name.localeCompare(b.name)) // (A–Z, as the Apps page)
     }
-    // The card's line: what is being done, how long it has run and what is open, or what shut down means.
+    // The card's line: how long it has run and what is open, or what shut down means; while something is
+    // being done (the title says what), how it was.
     function stateLine() {
         if (busy !== "")
-            return busy
+            return live ? live.text : ""
         if (!live)
             return ""
         if (on) {
@@ -133,7 +134,7 @@ Page {
     objectName: "dashboard-" + name
     // its bar (title, actions, Desktop, the window's buttons) and four tiles; narrower, the sidebar
     // slides in over it (a phone's window: they take turns)
-    minimumWidth: Units.du(130)
+    minimumWidth: Units.du(150)
     titleBar: TitleBar { title: dash.machine ? dash.machine.label : dash.name } // (how it is: in its card)
     largeTitle: true
     // What it can do now: the first is its card's filled button, the others its round ones.
@@ -260,7 +261,7 @@ Page {
                 spaceQuota: 1; preferredWidth: 0
                 leftMargin: Units.du(4)
                 verticalAlignment: Alignment.Center
-                Label { objectName: "stateTitle"; text: dash.live ? dash.live.text : ""; textStyle: TextStyle.Title }
+                Label { objectName: "stateTitle"; text: dash.busy !== "" ? dash.busy : dash.live ? dash.live.text : ""; textStyle: TextStyle.Title; elide: true; horizontalAlignment: Alignment.Fill } // (what is being done, while it is)
                 Label {
                     objectName: "stateLine"
                     text: dash.stateLine()
@@ -726,20 +727,36 @@ Page {
             id: lp
             property string text: qsTr("Reading…")
             titleBar: TitleBar { title: qsTr("Logs"); subtitle: dash.machine ? dash.machine.label : "" }
+            property bool loaded: false
             actions: [
-                ActionItem { title: qsTr("Again"); icon: "refresh-cw"; onTriggered: lp.read() }
+                ActionItem { title: qsTr("Again"); icon: "refresh-cw"; onTriggered: lp.read() },
+                ActionItem { title: qsTr("Copy"); icon: "copy"; enabled: lp.loaded; onTriggered: Clipboard.text = lp.text }
             ]
             function read() {
-                Lsw.call(["logs", dash.name], (code, out) => { lp.text = out.trim() !== "" ? out : qsTr("Nothing yet.") })
+                Lsw.call(["logs", dash.name], (code, out) => { lp.loaded = out.trim() !== ""; lp.text = lp.loaded ? out.trim() : qsTr("Nothing yet.") })
             }
             QQ.Component.onCompleted: read()
             ScrollView {
                 horizontalAlignment: Alignment.Fill
                 spaceQuota: 1
-                Container {
+                Container { // a line a row, in a card (as the other facts), the newest last
                     horizontalAlignment: Alignment.Fill
-                    leftPadding: Units.du(3); rightPadding: Units.du(3); bottomPadding: Units.du(20)
-                    Label { text: lp.text; textStyle: TextStyle.Small; multiline: true; horizontalAlignment: Alignment.Fill }
+                    leftMargin: Units.du(3); rightMargin: Units.du(3); bottomMargin: Units.du(20)
+                    topPadding: Units.du(3); bottomPadding: Units.du(3); leftPadding: Units.du(4); rightPadding: Units.du(4)
+                    CardFill { radius: Units.du(5) }
+                    QQ.Repeater {
+                        model: lp.text.split("\n")
+                        Label {
+                            required property string modelData
+                            objectName: "logLine"
+                            text: modelData
+                            textStyle: TextStyle.Small
+                            color: lp.loaded ? Theme.textPrimary : Theme.textSecondary
+                            multiline: true
+                            horizontalAlignment: Alignment.Fill
+                            bottomMargin: Units.du(1)
+                        }
+                    }
                 }
             }
         }

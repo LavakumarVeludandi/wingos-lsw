@@ -56,6 +56,11 @@ Page {
         s[g.name.toLowerCase()] = { machine: e.machine, at: Date.now() }
         starting = s
     }
+    // How long to wait for its window: Windows starting takes a while, an app on one that runs a few seconds.
+    function patience(machine) {
+        const live = Figures.of(machine)
+        return live && live.style === "running" ? 30000 : 120000
+    }
     QQ.Timer { // a window that never came: no spinner for ever
         interval: 5000
         repeat: true
@@ -63,7 +68,7 @@ Page {
         onTriggered: {
             const s = {}
             for (const k in page.starting)
-                if (Date.now() - page.starting[k].at < 120000 && !page.groups.some(g => g.name.toLowerCase() === k && A.isOpen(g, page.openKeys)))
+                if (Date.now() - page.starting[k].at < page.patience(page.starting[k].machine) && !page.groups.some(g => g.name.toLowerCase() === k && A.isOpen(g, page.openKeys)))
                     s[k] = page.starting[k]
             page.starting = s
         }
@@ -110,7 +115,7 @@ Page {
     onVisibleChanged: if (visible) forceActiveFocus()
 
     objectName: "appsPage"
-    minimumWidth: Units.du(130) // its bar: the title, search wide enough to read, the window's buttons
+    minimumWidth: Units.du(150) // its bar: the title, search wide enough to read, the window's buttons
     titleBar: TitleBar {
         title: qsTr("Apps")
         subtitle: page.several ? qsTr("%1 apps on %2 machines").arg(page.groups.length).arg(Lsw.machines.length)

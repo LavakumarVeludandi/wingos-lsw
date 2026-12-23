@@ -82,7 +82,7 @@ Page {
                     value: live && live.open.length > 0 ? String(live.open.length) : ""
                     busy: live !== null && live.style === "busy"
                     alert: live !== null && live.style === "bad"
-                    values: Figures.series(modelData.name).cpu
+                    values: row.runtime === "running" ? Figures.series(modelData.name).cpu : [] // (only while it runs: always the same)
                     graphColor: Figures.processor
                     selected: page.chosen === modelData.name
                     onClicked: page.openMachine(modelData.name)
@@ -125,7 +125,7 @@ Page {
             rightMargin: Units.du(1)
             title: qsTr("Memory")
             value: Figures.host ? qsTr("%1 %").arg(Math.round((Figures.host.memTotal - Figures.host.memFree) / Figures.host.memTotal * 100)) : ""
-            detail: Figures.host ? qsTr("Windows %1").arg(Region.formatSize(Figures.host.memWindows)) : ""
+            detail: !Figures.host ? "" : Figures.host.memWindows > 0 ? qsTr("Windows %1").arg(Region.formatSize(Figures.host.memWindows)) : qsTr("None for Windows")
             values: Figures.host ? Figures.host.memory : []
             maximum: 100
             color: Figures.memory

@@ -4,7 +4,7 @@ import Strata
 
 // Settings for all of WingOS-LSW (a machine's own are on its page): the default Windows, .exe files,
 // the app grid, pausing and how the app looks; what this desktop and each Windows lack; updates,
-// About and the licences, a newer release first when one is out. A popup page (Main's): Done closes it.
+// About and the licences, a newer release first when one is out. A popup page (Main's): Close shuts it.
 // `lsw ui settings` reads them, `lsw setting` changes one.
 Page {
     id: page
@@ -39,9 +39,7 @@ Page {
     QQ.Component.onCompleted: load()
 
     titleBar: TitleBar { title: qsTr("Settings"); subtitle: qsTr("WingOS-LSW") }
-    actions: [
-        ActionItem { title: qsTr("Done"); icon: "check"; placement: ActionBarPlacement.Signature; onTriggered: page.done() }
-    ]
+    // (no Done: each choice takes at once, and Close shuts it, as a machine's Settings)
 
     ScrollView {
         horizontalAlignment: Alignment.Fill
