@@ -6,7 +6,7 @@ project(lsw-ui VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Quick)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Quick Network)
 if(NOT TARGET Strata::Strata)
     find_package(Strata 0.1 REQUIRED)
 endif()
@@ -27,6 +27,7 @@ qt_add_qml_module(lsw-ui
         qml/Main.qml
         qml/MachinesPage.qml
         qml/DashboardPage.qml
+        qml/ProgramPage.qml
         qml/AppTile.qml
         qml/AppsPage.qml
         qml/SettingsPage.qml
@@ -41,7 +42,7 @@ qt_add_qml_module(lsw-ui
     RESOURCES ../data/org.wingos.lsw.App.svg
 )
 target_include_directories(lsw-ui PRIVATE src)  # (for the generated QML registrations)
-target_link_libraries(lsw-ui PRIVATE Qt6::Quick Strata::Strata)
+target_link_libraries(lsw-ui PRIVATE Qt6::Quick Qt6::Network Strata::Strata)
 # Installed, it finds a Strata that is not in the system's folders (the rpm's own copy).
 set_target_properties(lsw-ui PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
 

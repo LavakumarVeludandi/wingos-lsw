@@ -360,6 +360,24 @@ def cannot_open_programs(m):
     return None
 
 
+PROGRAM_PARTS = {".dll", ".cab", ".msi", ".mst", ".pak", ".dat", ".bin", ".inf"}
+
+
+def comes_as_several(path):
+    """Whether a program seems to need the files beside it (a guess for the switch); never for a folder of all kinds of downloads."""
+    installers = others = 0
+    try:
+        for i, f in enumerate(path.parent.iterdir()):
+            if i > 500:
+                return False
+            if f != path:
+                installers += f.suffix.lower() == ".exe"
+                others += f.suffix.lower() in PROGRAM_PARTS
+    except OSError:
+        return False
+    return bool(others) and installers < 5 and path.parent != Path.home() and path.parent.name != "Downloads"
+
+
 def open_program(name, m, file, folder=False):
     """A Windows program or installer from Linux, copied into Windows and opened there; with folder, everything beside it too."""
     path = Path(file).resolve()
@@ -3437,8 +3455,15 @@ def cmd_shortcut(a):
 
 
 def cmd_ui(a):
-    """JSON for the app's screens (lsw-ui): what the GTK app reads from these same functions."""
+    """JSON for the app's screens (lsw-ui)."""
     data = load()
+    if a.what == "program":  # opening a Windows program from Linux: where it can open, and the guess for its folder
+        path = Path(a.file or "").resolve()
+        machines = sorted(data["machines"].items(), key=lambda nm: nm[0] != data["default"])
+        print(json.dumps({"file": path.name, "several": comes_as_several(path),
+                          "machines": [{"name": n, "label": label(n, m), "kind": KIND_LABELS.get(m["kind"], m["kind"]),
+                                        "default": n == data["default"], "why": cannot_open_programs(m) or ""} for n, m in machines]}))
+        return
     if a.what == "home":
         def entry(name, app):
             return {"machine": name, "id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app),
@@ -3797,8 +3822,9 @@ def main(argv=None):
     s.set_defaults(func=cmd_desktop)
 
     s = sub.add_parser("ui", help="JSON for the app's screens")
-    s.add_argument("what", choices=["home", "state", "live", "machine", "settings", "doctor", "update", "licence", "setup", "answers"])
+    s.add_argument("what", choices=["home", "state", "live", "machine", "settings", "doctor", "update", "licence", "setup", "answers", "program"])
     s.add_argument("-m", "--machine")
+    s.add_argument("--file")
     s.add_argument("--host")
     s.add_argument("--port", type=int, default=3389)
     s.set_defaults(func=cmd_ui)

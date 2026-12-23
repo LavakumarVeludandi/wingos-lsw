@@ -27,9 +27,8 @@ Proposal of 2026-12-17. One app for every Wayland desktop, in three layers.
    automatic tests where they can run without a screen; fixed when reported.
 3. **Desktops that still default to X11**: out of scope until they run on Wayland.
 
-The app (`lsw-app`) stays one GTK program: it runs on all of them and looks like
-a GNOME app. The `lsw` command does everything it does, so a KDE-style front end
-can be added later without touching the rest.
+The app (`lsw-ui`, started by `lsw-app`) is one Qt Quick program on the Strata SDK: it
+runs on all of them with its own look. The `lsw` command does everything it does.
 
 ## Tested so far (2026-12-18, with a real Windows 11)
 

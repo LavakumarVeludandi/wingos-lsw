@@ -6,6 +6,8 @@ import importlib.util
 import os
 import socket
 import json
+import re
+import tempfile
 import subprocess
 from unittest import mock
 import unittest
@@ -279,21 +281,29 @@ class StartMenu(unittest.TestCase):
 
 
 class AppWindow(unittest.TestCase):
-    """The app's tables, read without GTK."""
+    """The app's switch pages (lsw-ui's machine page), read as text."""
 
     def setUp(self):
-        import ast
-        tree = ast.parse((Path(lsw.__file__).parent / "lsw_app" / "core.py").read_text())
-        self.core = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
-                     and n.targets[0].id in ("SWITCH_PAGES", "OVERRULED", "LOCAL_ONLY")}
+        qml = (Path(lsw.__file__).parent.parent / "ui" / "qml" / "DashboardPage.qml").read_text()
+        pages = qml[qml.index("readonly property var pages"):qml.index("readonly property var overruled")]
+        self.keys = re.findall(r'\["([a-z_]+)", qsTr\(', pages)
+        self.overruled = set(re.findall(r'"([a-z_]+)"', re.search(r"property var overruled: \[(.*?)\]", qml).group(1)))
 
     def test_every_switch_is_on_one_page(self):
-        keys = [key for page in self.core["SWITCH_PAGES"].values() for key, _, _ in page]
-        self.assertEqual(sorted(keys), sorted(set(lsw.SWITCHES) - {"share_home"}))  # Home is in the list of folders.
+        self.assertEqual(sorted(self.keys), sorted(set(lsw.SWITCHES) - {"share_home"}))  # Home is in the list of folders.
 
     def test_isolate_overrules_all_but_these(self):
-        self.assertEqual(set(lsw.SWITCHES) - self.core["OVERRULED"],
+        self.assertEqual(set(lsw.SWITCHES) - self.overruled,
                          {"sound", "start_at_login", "pause_idle", "bridge", "isolated", "share_home", "tray_icons"})
+
+    def test_a_program_says_where_it_can_open(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / "setup.exe"
+            exe.write_bytes(b"MZ")
+            (Path(d) / "data.cab").write_bytes(b"")
+            self.assertTrue(lsw.comes_as_several(exe))
+            (Path(d) / "data.cab").unlink()
+            self.assertFalse(lsw.comes_as_several(exe))
 
 
 class Certificates(unittest.TestCase):

@@ -1,22 +1,5 @@
-#!/usr/bin/python3
+#!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""WingOS-LSW. The app itself is the lsw_app package."""
-
-import os
-import sys
-from pathlib import Path
-
-here = Path(os.path.realpath(__file__)).parent
-# Beside this file in the source; /usr/share/lsw once installed.
-sys.path.insert(0, str(here if (here / "lsw_app").is_dir() else here.parent / "share" / "lsw"))
-
-# Opened plainly (no file, no --settings or --setup): the app's new screens, where installed.
-# LSW_GTK=1 keeps this one.
-ui = here.parent / "libexec" / "lsw" / "lsw-ui"
-if len(sys.argv) == 1 and ui.is_file() and not os.environ.get("LSW_GTK"):
-    os.execv(ui, [str(ui)])
-
-from lsw_app.window import App  # noqa: E402
-
-if __name__ == "__main__":
-    sys.exit(App().run(sys.argv))
+# WingOS-LSW: the app (lsw-ui), with a machine's name or a Windows program if one is given.
+# (What desktop files, the tray's menu and "Open With" start.)
+exec "${LSW_UI:-$(dirname "$(readlink -f "$0")")/../libexec/lsw/lsw-ui}" "$@"

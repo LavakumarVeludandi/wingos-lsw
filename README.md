@@ -90,7 +90,7 @@ What is missing, and what Parallels does that lsw doesn't yet:
 |---|---|
 | `client/` | `lsw-client`, the RDP client (C++, Qt 6, FreeRDP 3) |
 | `cli/lsw` | The `lsw` command: machines, apps, starting and connecting (Python, standard library only) |
-| `cli/lsw-app`, `cli/lsw_app/` | WingOS-LSW, the GTK 4 / libadwaita app |
+| `ui/` | WingOS-LSW, the app (`lsw-ui`, Qt Quick on the Strata SDK); `cli/lsw-app` starts it |
 | `bridge/` | `lsw-bridge.exe`, the helper inside Windows (C++, built with MinGW-w64) |
 
 ## Installing
@@ -107,8 +107,7 @@ then `lsw doctor` says whether this desktop lacks anything.
 | Debian testing (forky) | `wingos-lsw_*~debianforky_amd64.deb` | `sudo apt install ./wingos-lsw_*.deb` |
 
 Each package is tied to the exact Qt of the system it was built for: after
-a Qt update, wait for a new package. Ubuntu 24.04 and Debian 13 have a Qt and
-libadwaita too old for it.
+a Qt update, wait for a new package. Ubuntu 24.04 and Debian 13 have a Qt too old for it.
 
 Or build a package in a throwaway container (needs Podman):
 
@@ -119,8 +118,8 @@ packaging/build-deb.sh ubuntu:26.04    # or ubuntu:26.10, debian:testing
 
 **Other distributions:** needs CMake 3.25, a C++20 compiler, Qt 6.8 or later
 (base, private headers, Wayland), FreeRDP 3.32 or later, Wayland and
-wayland-protocols; MinGW-w64 for the Windows helper; and to run, Python 3,
-PyGObject, GTK 4 and libadwaita.
+wayland-protocols; MinGW-w64 for the Windows helper; the Strata SDK for the
+app; and to run, Python 3 and PyGObject (GLib, Gio).
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

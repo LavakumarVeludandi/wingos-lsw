@@ -38,8 +38,6 @@ Requires:       kf6-kimageformats%{?_isa}
 Requires:       freerdp-libs%{?_isa} >= 3.32
 Requires:       python3
 Requires:       python3-gobject
-Requires:       gtk4
-Requires:       libadwaita
 # gdbus, busctl and ss
 Requires:       glib2
 Requires:       systemd
@@ -110,6 +108,8 @@ QT_QPA_PLATFORM=offscreen %ctest
 - One physics for everything that moves
 - A machine's controls in its card; its facts as rows under About; the title
   bar has the title alone
+- The GTK app removed: programs open in the new app's Open in Windows page;
+  one window; no GTK 4 or libadwaita needed
 
 * Wed Dec 23 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-66
 - A machine's page: the machine beside its apps, a launcher with a search

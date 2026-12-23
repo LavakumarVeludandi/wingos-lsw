@@ -53,7 +53,14 @@ Window {
         }
         readonly property var pages: ({ setup: setupPage })
         // Something is always open over the sidebar: Apps, until a machine is chosen (or after it is gone).
+        property string asked: "" // a machine asked for before the machines were read (the tray's menu)
         function opening() {
+            if (asked !== "" && Lsw.machines.some(m => m.name === asked)) {
+                const name = asked
+                asked = ""
+                openMachine(name)
+                return
+            }
             if (chosen === "" || chosen !== "apps" && !pages[chosen] && !Lsw.machines.some(m => m.name === chosen))
                 openApps()
         }
@@ -100,6 +107,8 @@ Window {
     Component { id: updatesPage; UpdatesPage {} }
     Component { id: licencePage; LicencePage {} }
     Component { id: setupPage; SetupPage {} }
+    Component { id: programPage; ProgramPage {} }
+    Popup { id: programPopup }
 
     // The app's Settings: a popup page; About, updates and the licences go over it inside.
     Popup { id: settingsPopup }
@@ -114,6 +123,31 @@ Window {
     Shortcut { sequences: ["Ctrl+,"]; onActivated: window.openSettings() }
 
     Toast { id: toast; z: 950 }
+    }
+
+    // Opened with a machine's name (the tray's menu) or a Windows program (the file manager), now
+    // or again while it runs.
+    function handleLaunch(args) {
+        if (args.length === 0)
+            return
+        const a = args[0]
+        if (/\.(exe|msi)$/i.test(a) || a.indexOf("/") >= 0) {
+            const page = programPopup.show(programPage, { path: a.startsWith("file://") ? decodeURIComponent(a.slice(7)) : a })
+            page.done.connect(() => programPopup.close())
+        } else {
+            split.asked = a
+            if (Lsw.loaded)
+                split.opening()
+        }
+    }
+    Connections {
+        target: Launch
+        function onAsked(args) {
+            window.show()
+            window.raise()
+            window.requestActivate()
+            window.handleLaunch(args)
+        }
     }
 
     Connections {
@@ -151,6 +185,7 @@ Window {
     property var wallpapers: ["", ""] // light, dark
     Component.onCompleted: {
         Lsw.reload()
+        handleLaunch(Launch.arguments)
         Lsw.call(["ui", "settings"], (code, out) => { if (code === 0) applyStyle(JSON.parse(out)) })
         // (once a start: whether a newer release is out, for the gear's dot)
         Lsw.call(["ui", "update"], (code, out) => {
