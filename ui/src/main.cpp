@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // lsw-ui: WingOS-LSW's own screens, made with Strata (the Wing OS UI engine),
 // so they can become Wing OS's Windows mode as they are.
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QStandardPaths>
+#include <QUrl>
 #include <QTimer>
 #include <cstdio>
-#include <unistd.h>
 
 namespace {
 
@@ -42,13 +44,21 @@ private:
     QStringList m_arguments;
 };
 
-// What was asked for: a machine's name, or a file; not Qt's own options.
+// What was asked for: a machine's name, or a file; not Qt's own options. A file is made absolute
+// here, where it was named: the window it goes to may have been started in another folder.
 QStringList asked(const QStringList &all)
 {
     QStringList out;
-    for (const QString &a : all.mid(1))
-        if (!a.startsWith(QLatin1Char('-')))
+    for (const QString &a : all.mid(1)) {
+        if (a.startsWith(QLatin1Char('-')))
+            continue;
+        if (a.startsWith(QLatin1String("file:")))
+            out << QFileInfo(QUrl(a).toLocalFile()).absoluteFilePath();
+        else if (a.contains(QLatin1Char('/')) || a.endsWith(QLatin1String(".exe"), Qt::CaseInsensitive) || a.endsWith(QLatin1String(".msi"), Qt::CaseInsensitive))
+            out << QFileInfo(a).absoluteFilePath();
+        else
             out << a;
+    }
     return out;
 }
 
@@ -63,9 +73,11 @@ int main(int argc, char *argv[])
         g_previousHandler = qInstallMessageHandler(smokeHandler);
     }
     const QStringList arguments = asked(app.arguments());
-    const QString key = QStringLiteral("org.wingos.lsw.App-%1").arg(getuid());
+    // In the user's own runtime folder (0700): no one else can listen there first. None: no handing over.
+    const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    const QString key = runtime.isEmpty() ? QString() : runtime + QStringLiteral("/org.wingos.lsw.App.socket");
     QLocalServer server;
-    if (!smoke) {
+    if (!smoke && !key.isEmpty()) {
         QLocalSocket running;
         running.connectToServer(key);
         if (running.waitForConnected(500)) {
@@ -82,7 +94,10 @@ int main(int argc, char *argv[])
     QObject::connect(&server, &QLocalServer::newConnection, &launch, [&server, &launch] {
         while (QLocalSocket *other = server.nextPendingConnection()) {
             QObject::connect(other, &QLocalSocket::disconnected, &launch, [other, &launch] { // (it has said all)
-                Q_EMIT launch.asked(QString::fromUtf8(other->readAll()).split(QChar(0), Qt::SkipEmptyParts));
+                QStringList args = QString::fromUtf8(other->readAll()).split(QChar(0), Qt::SkipEmptyParts);
+                if (!args.isEmpty() && args.first().contains(QLatin1Char('/')) && !QFileInfo(args.first()).isAbsolute())
+                    args.clear(); // (a file always comes absolute: asked())
+                Q_EMIT launch.asked(args);
                 other->deleteLater();
             });
         }

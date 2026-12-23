@@ -61,6 +61,14 @@ Page {
                 horizontalAlignment: Alignment.Center
                 topMargin: Units.du(3)
             }
+            Label { // where it is: the whole path, so it is plain which file opens
+                objectName: "programFolder"
+                text: pp.path.substring(0, pp.path.lastIndexOf("/") + 1)
+                textStyle: TextStyle.Small
+                color: Theme.textSecondary
+                multiline: true
+                horizontalAlignment: Alignment.Center
+            }
             Label {
                 text: qsTr("It can do in Windows what any app there can, also with the folders you share. Open only what you trust.")
                 color: Theme.textSecondary
@@ -90,7 +98,7 @@ Page {
             GroupedSection {
                 visible: pp.info !== null && !pp.opening
                 ListRow {
-                    objectName: "programFolder"
+                    objectName: "programCopyFolder"
                     title: qsTr("Copy the files beside it too")
                     subtitle: qsTr("For programs that come as several files")
                     accessory: ListRow.Toggle
