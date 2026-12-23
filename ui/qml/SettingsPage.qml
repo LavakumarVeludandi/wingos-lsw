@@ -18,7 +18,7 @@ Page {
 
     // (each one, whichever changed: the others are as they were)
     function saveStyle(look) {
-        const style = { look: look, material: ["solid", "frosted", "glass"][Theme.material],
+        const style = { look: look,
                         reduce_transparency: Theme.reduceTransparency ? "on" : "off",
                         increase_contrast: Theme.increaseContrast ? "on" : "off" }
         Object.keys(style).forEach(key => {

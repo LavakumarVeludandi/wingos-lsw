@@ -2,9 +2,10 @@
 import QtQuick as QQ
 import Strata
 
-// A machine: while it runs, its live graphs (Processor, Memory, Disk, Network), then Open now and its
-// apps beside Quick settings; shut down, a card saying so. Its bar: what it can do now (Desktop or
-// Connect, Start or Resume, Pause, Shut down), Logs and Settings. Settings and Logs are popup pages.
+// A machine: a card saying how it is (running for how long, or shut down) and what it is; while it
+// runs its live graphs (Processor, Memory, Disk, Network) and Open now; then all its apps, searched
+// in place. Its bar: what it can do now (Desktop or Connect, Start or Resume, Pause, Shut down),
+// Settings, and Restart and Logs under …. Settings and Logs are popup pages.
 // Settings: its size (memory and cores; lsw-made machines only, from its next start), what display and
 // input follow, then Resources, Sharing, Devices, Behaviour and About over it inside, and Remove….
 Page {
@@ -18,28 +19,32 @@ Page {
     readonly property string runtime: live ? live.runtime : "unknown"
     readonly property bool local: machine ? machine.local : true
     readonly property bool on: local ? runtime === "running" || runtime === "paused" : live !== null && live.style === "running"
+    // wide: the machine and its launcher side by side; narrower, one column; a phone: its buttons in it
     readonly property bool roomy: width > Units.du(170)
+    readonly property bool twoPanes: desktopForm && width >= Units.du(196)
+    readonly property bool phone: !desktopForm
+    property string query // its launcher's search
     readonly property var usage: live ? live.usage : ({})
     readonly property int cpus: machine && machine.limits.cpus ? machine.limits.cpus : 0
     readonly property real memoryTotal: usage.memoryTotal ? usage.memoryTotal * 1048576 : machine && machine.limits.memory ? machine.limits.memory * 1073741824 : 0
     readonly property var switches: machine ? machine.switches : ({})
 
-    // What the switches are; the same words as `lsw set`'s.
+    // What the switches are (key, name, what it does, icon, its colour); the keys are `lsw set`'s.
     readonly property var pages: ({
-        sharing: [["isolated", qsTr("Isolate from Linux"), qsTr("Shares nothing but sound; for programs you don't trust")],
-                  ["same_folders", qsTr("Same folders as Linux"), qsTr("Windows' Documents, Pictures, Music and Videos become yours here; what is in them moves over")],
-                  ["disks", qsTr("Windows' disks in Files"), qsTr("C: and the others while Windows is connected")],
-                  ["links_in_linux", qsTr("Open links in Linux"), qsTr("Every link clicked in Windows opens in your browser here; Edge itself stays closed")],
-                  ["linux_apps", qsTr("Linux apps in Windows"), qsTr("In its Start menu and its “Open with”")]],
-        devices: [["sound", qsTr("Sound"), qsTr("Windows plays through this computer")],
-                  ["microphone", qsTr("Microphone"), qsTr("Apps in Windows can record from it")],
-                  ["camera", qsTr("Cameras"), qsTr("Apps in Windows can use this computer's cameras")],
-                  ["printers", qsTr("Printers"), qsTr("Windows can print to this computer's printers")]],
-        behaviour: [["start_at_login", qsTr("Start at login"), qsTr("Windows is ready by the time you open an app")],
-                    ["pause_idle", qsTr("Pause when idle"), qsTr("When no Windows app has been open for a while")],
-                    ["follow_theme", qsTr("Light or dark as Linux"), qsTr("Windows and its apps switch when your desktop does")],
-                    ["tray_icons", qsTr("Windows' tray icons"), qsTr("In this desktop's tray; off, their messages still come")],
-                    ["bridge", qsTr("Windows Helper"), qsTr("Needed for new apps in the app grid, drag and drop, links and disks")]]
+        sharing: [["isolated", qsTr("Isolate from Linux"), qsTr("Shares nothing but sound; for programs you don't trust"), "shield", Figures.linux],
+                  ["same_folders", qsTr("Same folders as Linux"), qsTr("Windows' Documents, Pictures, Music and Videos become yours here; what is in them moves over"), "folder", Figures.disk],
+                  ["disks", qsTr("Windows' disks in Files"), qsTr("C: and the others while Windows is connected"), "hard-drive", Figures.disk],
+                  ["links_in_linux", qsTr("Open links in Linux"), qsTr("Every link clicked in Windows opens in your browser here; Edge itself stays closed"), "link", "#06B6D4"],
+                  ["linux_apps", qsTr("Linux apps in Windows"), qsTr("In its Start menu and its “Open with”"), "layout-grid", Figures.memory]],
+        devices: [["sound", qsTr("Sound"), qsTr("Windows plays through this computer"), "volume-2", Figures.network],
+                  ["microphone", qsTr("Microphone"), qsTr("Apps in Windows can record from it"), "mic", "#E5484D"],
+                  ["camera", qsTr("Cameras"), qsTr("Apps in Windows can use this computer's cameras"), "camera", Figures.linux],
+                  ["printers", qsTr("Printers"), qsTr("Windows can print to this computer's printers"), "printer", Figures.linux]],
+        behaviour: [["start_at_login", qsTr("Start at login"), qsTr("Windows is ready by the time you open an app"), "power", Figures.linux],
+                    ["pause_idle", qsTr("Pause when idle"), qsTr("When no Windows app has been open for a while"), "pause", Figures.linux],
+                    ["follow_theme", qsTr("Light or dark as Linux"), qsTr("Windows and its apps switch when your desktop does"), "sun-moon", Figures.linux],
+                    ["tray_icons", qsTr("Windows' tray icons"), qsTr("In this desktop's tray; off, their messages still come"), "bell", Figures.linux],
+                    ["bridge", qsTr("Windows Helper"), qsTr("Needed for new apps in the app grid, drag and drop, links and disks"), "wrench", Figures.linux]]
     })
     readonly property var overruled: ["same_folders", "disks", "links_in_linux", "linux_apps", "microphone", "camera", "printers", "follow_theme"]
     readonly property var localOnly: ["start_at_login", "pause_idle"]
@@ -81,13 +86,6 @@ Page {
     function shown(key) { return local || localOnly.indexOf(key) < 0 }
     function locked(key) { return switches.isolated === true && overruled.indexOf(key) >= 0 }
     function apps() { return machine ? machine.apps : [] }
-    // Its apps for the grid: the ones used last, then those in the app grid.
-    function favourites(most) {
-        const out = [], seen = {}
-        for (const app of Lsw.recent.filter(a => a.machine === name).concat(apps().filter(a => a.pinned)))
-            if (!seen[app.id] && out.length < most) { seen[app.id] = true; out.push(app) }
-        return out
-    }
     // Memory (GB) or cores Windows may be given here: the usual steps up to what this computer has.
     function sizeOptions(what) {
         const most = machine ? (what === "memory" ? machine.hostMemory : machine.hostCores) : 0
@@ -109,26 +107,67 @@ Page {
             parts.push(Region.formatSize(usage.diskTotal * 1048576))
         return parts.join(" · ")
     }
-    function subtitleText() {
-        const parts = []
+    function shownApps() {
+        const q = query.trim().toLowerCase()
+        return apps().filter(a => (!onlyPinned || a.pinned) && (q === "" || a.name.toLowerCase().indexOf(q) >= 0))
+                     .sort((a, b) => a.name.localeCompare(b.name)) // (A–Z, as the Apps page)
+    }
+    // The card's line: what is being done, how long it has run and what is open, or what shut down means.
+    function stateLine() {
         if (busy !== "")
-            parts.push(busy)
-        else if (live && live.counters.started && runtime === "running")
-            parts.push(qsTr("Running for %1").arg(Figures.duration(live.time ? live.time - live.counters.started : Date.now() / 1000 - live.counters.started)))
-        else if (live)
-            parts.push(live.text)
+            return busy
+        if (!live)
+            return ""
+        if (on) {
+            const parts = []
+            if (live.counters.started && runtime === "running")
+                parts.push(qsTr("For %1").arg(Figures.duration(live.time ? live.time - live.counters.started : Date.now() / 1000 - live.counters.started)))
+            const n = live.open.length
+            parts.push(n === 0 ? qsTr("No apps open") : n === 1 ? qsTr("1 app open") : qsTr("%1 apps open").arg(n))
+            return parts.join(" · ")
+        }
+        return local ? qsTr("Takes no memory or processor. Start it, or open one of its apps.")
+                     : qsTr("This PC is started by whoever has it. lsw connects when it answers.")
+    }
+    // Its card, narrow: what it uses now and what is open (how long it has run: in Details).
+    function figuresLine() {
+        const parts = []
+        const now = series.now
+        if (local && now && cpus)
+            parts.push(qsTr("CPU %1 %").arg(Math.round(now.cores / cpus * 100)))
+        if (local && now && now.memory !== undefined)
+            parts.push(Region.formatSize(now.memory))
+        const n = live ? live.open.length : 0
+        parts.push(n === 0 ? qsTr("No apps open") : n === 1 ? qsTr("1 app open") : qsTr("%1 apps open").arg(n))
+        return parts.join(" · ")
+    }
+    // What it is: Windows' edition, its size, the kind of machine.
+    function factsLine() {
+        const parts = []
         if (live && live.facts.edition)
             parts.push(qsTr("Windows %1").arg(live.facts.edition))
+        if (machine && machine.limits.cpus)
+            parts.push(qsTr("%1 cores").arg(machine.limits.cpus), qsTr("%1 GB memory").arg(machine.limits.memory))
+        if (usage.diskTotal)
+            parts.push(qsTr("%1 disk").arg(Region.formatSize(usage.diskTotal * 1048576)))
         if (machine)
             parts.push(machine.kind)
         return parts.join(" · ")
     }
 
     objectName: "dashboard-" + name
-    minimumWidth: Units.du(110) // narrower, the machines and it take turns (a phone)
-    titleBar: TitleBar { title: dash.machine ? dash.machine.label : dash.name; subtitle: dash.subtitleText() }
+    // its bar (title, actions, Desktop, the window's buttons) and four tiles; narrower, the sidebar
+    // slides in over it (a phone's window: they take turns)
+    minimumWidth: Units.du(130)
+    titleBar: TitleBar { title: dash.machine ? dash.machine.label : dash.name } // (how it is: in its card)
     largeTitle: true
-    actions: !dash.local ? [desktopAction, logsAction, settingsAction]
+    // (a phone: Desktop, Pause, Shut down are buttons under its card; its bar keeps Back and the rest)
+    readonly property var mainActions: !local ? [desktopAction]
+             : runtime === "running" ? [desktopAction, pauseAction, stopAction]
+             : runtime === "paused" ? [resumeAction, stopAction]
+             : [startAction]
+    actions: phone ? (local && runtime === "running" ? [restartAction, logsAction, settingsAction] : [logsAction, settingsAction])
+             : !dash.local ? [desktopAction, logsAction, settingsAction]
              : dash.runtime === "running" ? [desktopAction, pauseAction, stopAction, restartAction, logsAction, settingsAction]
              : dash.runtime === "paused" ? [resumeAction, stopAction, logsAction, settingsAction]
              : [startAction, logsAction, settingsAction]
@@ -158,7 +197,7 @@ Page {
         onTriggered: dash.act(["stop", dash.name], qsTr("Restarting…"), () => dash.act(["start", dash.name, "--notify"], qsTr("Restarting…")))
     }
     property ActionItem logsAction: ActionItem {
-        title: qsTr("Logs"); icon: "file-text"; placement: ActionBarPlacement.Trailing
+        title: qsTr("Logs"); icon: "file-text"; placement: ActionBarPlacement.Overflow
         onTriggered: popup.show(logsPage)
     }
     property ActionItem settingsAction: ActionItem {
@@ -166,163 +205,278 @@ Page {
         title: qsTr("Settings"); icon: "settings"; placement: ActionBarPlacement.Trailing
         onTriggered: popup.show(settingsPage)
     }
-    property ActionItem removeAction: DeleteActionItem {
-        title: qsTr("Remove…")
-        onTriggered: removeAlert.show()
-    }
 
     QQ.Component.onCompleted: load()
 
+    // wide: the machine on a rail of its own, its launcher beside it, each scrolling on its own
+    Container {
+        objectName: "twoPanes"
+        visible: dash.twoPanes
+        horizontalAlignment: Alignment.Fill
+        verticalAlignment: Alignment.Fill
+        spaceQuota: 1
+        leftPadding: Units.du(3); rightPadding: Units.du(3); topPadding: Units.du(2); bottomPadding: Units.du(3)
+        layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+        ScrollView {
+            spaceQuota: 0 // (a fixed rail: the launcher has what is left)
+            preferredWidth: Units.du(88)
+            verticalAlignment: Alignment.Fill
+            Container {
+                horizontalAlignment: Alignment.Fill
+                StateCard {}
+                Graphs { topMargin: Units.du(3) }
+                OpenNow {}
+            }
+        }
+        Launcher {
+            scrolls: true
+            spaceQuota: 1
+            verticalAlignment: Alignment.Fill
+            leftMargin: Units.du(3)
+        }
+    }
+
+    // narrower, a phone: the machine as one card (a tap: Details), a phone's buttons, then the launcher
     ScrollView {
+        visible: !dash.twoPanes
         horizontalAlignment: Alignment.Fill
         spaceQuota: 1
-
         Container {
             horizontalAlignment: Alignment.Fill
-            leftPadding: Units.du(2); rightPadding: Units.du(2); bottomPadding: Units.du(20)
-
-            // Live: what it uses now, and over the last minutes.
-            Container {
-                objectName: "graphs"
-                visible: dash.on && dash.local
-                horizontalAlignment: Alignment.Fill
-                topMargin: Units.du(2) // (the page's top line)
-                layout: GridLayout { columnCount: dash.roomy ? 4 : 2 }
-                Tile {
-                    title: qsTr("Processor"); color: Figures.processor
-                    value: dash.series.now && dash.cpus ? qsTr("%1 %").arg(Math.round(dash.series.now.cores / dash.cpus * 100)) : "–"
-                    detail: dash.cpus ? qsTr("of %1 cores").arg(dash.cpus) : ""
-                    values: dash.series.cpu; maximum: dash.cpus
-                }
-                Tile {
-                    title: qsTr("Memory"); color: Figures.memory
-                    value: dash.series.now && dash.series.now.memory !== undefined ? Region.formatSize(dash.series.now.memory) : "–"
-                    detail: !dash.series.now ? "" : dash.series.now.ownMemory && dash.memoryTotal ? qsTr("of %1").arg(Region.formatSize(dash.memoryTotal))
-                                                                       : qsTr("held for it by Linux")
-                    values: dash.series.memory; maximum: dash.series.now && dash.series.now.ownMemory ? dash.memoryTotal : 0
-                }
-                Tile {
-                    title: qsTr("Disk"); color: Figures.disk
-                    value: dash.series.now ? Figures.rate(dash.series.now.read + dash.series.now.written) : "–"
-                    detail: dash.usage.diskTotal ? qsTr("%1 of %2 used").arg(Region.formatSize(dash.usage.disk * 1048576)).arg(Region.formatSize(dash.usage.diskTotal * 1048576)) : ""
-                    values: dash.series.disk
-                }
-                Tile {
-                    title: qsTr("Network"); color: Figures.network
-                    value: dash.series.now ? Figures.rate(dash.series.now.received) : "–"
-                    detail: dash.series.now ? qsTr("down · %1 up").arg(Figures.rate(dash.series.now.sent)) : ""
-                    values: dash.series.network
+            leftPadding: Units.du(3); rightPadding: Units.du(3); topPadding: Units.du(2); bottomPadding: Units.du(20)
+            GroupedSection {
+                objectName: "simpleCard"
+                visible: dash.live !== null
+                ListRow {
+                    iconName: dash.on ? "monitor-play" : "power"
+                    iconColor: Figures.stateColor(dash.live ? dash.live.style : "off")
+                    title: dash.live ? dash.live.text : ""
+                    subtitle: dash.busy !== "" ? dash.busy : dash.on ? dash.figuresLine() : dash.factsLine()
+                    accessory: ListRow.Chevron
+                    onClicked: popup.show(detailsPage)
                 }
             }
+            MainButtons { visible: dash.phone; topMargin: Units.du(3) }
+            Launcher { topMargin: Units.du(3) }
+        }
+    }
 
-            // Shut down (or another PC that doesn't answer): what it takes, and how to start it.
-            Container {
-                objectName: "off"
-                visible: !dash.on && dash.live !== null
+    // All, or only those in the app grid; and the grid itself chosen app by app.
+    property bool onlyPinned: false
+    property ActionSet filterSet: ActionSet {
+        title: qsTr("Show")
+        ActionItem { title: qsTr("All apps"); icon: dash.onlyPinned ? "layout-grid" : "check"; onTriggered: dash.onlyPinned = false }
+        ActionItem { title: qsTr("In the app grid"); icon: dash.onlyPinned ? "check" : "pin"; onTriggered: dash.onlyPinned = true }
+        ActionItem { title: qsTr("Choose for the app grid…"); icon: "settings"; onTriggered: dash.navigationPane.push(appsPage.createObject(null)) }
+    }
+
+    // How it is, whole: running for how long, or shut down and what that takes; what it is.
+    component StateCard: Container {
+        objectName: "state"
+        visible: dash.live !== null
+        horizontalAlignment: Alignment.Fill
+        cornerRadius: Units.du(5)
+        CardFill { radius: Units.du(5) }
+        topPadding: Units.du(4); bottomPadding: Units.du(4); leftPadding: Units.du(4); rightPadding: Units.du(4)
+        layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+        IconSquircle {
+            iconName: dash.on ? "monitor-play" : "power"
+            color: Figures.stateColor(dash.live ? dash.live.style : "off")
+            size: Units.du(12)
+            verticalAlignment: Alignment.Center
+        }
+        Container {
+            spaceQuota: 1; preferredWidth: 0
+            leftMargin: Units.du(4)
+            verticalAlignment: Alignment.Center
+            Label { objectName: "stateTitle"; text: dash.live ? dash.live.text : ""; textStyle: TextStyle.Title }
+            Label {
+                objectName: "stateLine"
+                text: dash.stateLine()
+                multiline: true; color: Theme.textSecondary
                 horizontalAlignment: Alignment.Fill
-                leftMargin: Units.du(1); rightMargin: Units.du(1); topMargin: Units.du(2); bottomMargin: Units.du(2)
-                background: Theme.cardFill
-                cornerRadius: Units.du(4)
-                topPadding: Units.du(5); bottomPadding: Units.du(5); leftPadding: Units.du(4); rightPadding: Units.du(4)
-                IconSquircle { iconName: "power"; color: Figures.linux; size: Units.du(12); horizontalAlignment: Alignment.Center }
-                Label { text: dash.live ? dash.live.text : ""; textStyle: TextStyle.Title; horizontalAlignment: Alignment.Center; topMargin: Units.du(2) }
-                Label {
-                    text: dash.local ? qsTr("It takes no memory or processor now. Start it, or open one of its apps.")
-                                     : qsTr("This PC is started by whoever has it. lsw connects when it answers.")
-                    multiline: true; centered: true; color: Theme.textSecondary
-                    horizontalAlignment: Alignment.Fill; topMargin: Units.du(1)
-                }
             }
-
-            Container {
+            Label {
+                objectName: "stateFacts"
+                visible: text !== ""
+                text: dash.factsLine()
+                textStyle: TextStyle.Small; color: Theme.textSecondary
+                multiline: true
                 horizontalAlignment: Alignment.Fill
-                layout: StackLayout { orientation: dash.roomy ? LayoutOrientation.LeftToRight : LayoutOrientation.TopToBottom }
-
-                // What is open, and what to open.
-                Container {
-                    horizontalAlignment: Alignment.Fill
-                    spaceQuota: dash.roomy ? 3 : 0
-                    preferredWidth: 0 // side by side: shared 3 to 2, whatever they hold
-                    leftPadding: Units.du(1); rightPadding: Units.du(1)
-                    GroupedSection {
-                        objectName: "openNow"
-                        visible: dash.live !== null && dash.live.open.length > 0
-                        title: qsTr("Open now")
-                        QQ.Repeater {
-                            model: dash.live ? dash.live.open : []
-                            ListRow {
-                                required property var modelData
-                                imageSource: modelData.icon !== "" ? "file://" + modelData.icon : ""
-                                iconName: modelData.icon !== "" ? "" : "layout-grid"
-                                title: modelData.name
-                                onClicked: Lsw.openApp(dash.name, modelData.id)
-                            }
-                        }
-                    }
-                    GroupedSection {
-                        objectName: "apps"
-                        title: qsTr("Apps")
-                        visible: dash.apps().length > 0
-                        Container {
-                            id: favourites
-                            // As many as fit with their names whole (a name is two lines at most).
-                            readonly property int columns: Math.max(3, Math.floor((width - Units.du(2)) / Units.du(26)))
-                            horizontalAlignment: Alignment.Fill
-                            leftPadding: Units.du(1); rightPadding: Units.du(1); topPadding: Units.du(1)
-                            visible: dash.favourites(1).length > 0
-                            layout: GridLayout { columnCount: favourites.columns }
-                            QQ.Repeater {
-                                model: dash.favourites(favourites.columns * (dash.roomy ? 1 : 2))
-                                AppTile {
-                                    required property var modelData
-                                    app: modelData
-                                    onClicked: Lsw.openApp(dash.name, modelData.id)
-                                }
-                            }
-                        }
-                        ListRow {
-                            iconName: "layout-grid"; iconColor: Figures.memory
-                            title: qsTr("All apps")
-                            value: qsTr("%1, %2 in the app grid").arg(dash.apps().length).arg(dash.apps().filter(a => a.pinned).length)
-                            accessory: ListRow.Chevron
-                            onClicked: dash.navigationPane.push(appsPage.createObject(null))
-                        }
-                    }
-                }
-
-                // How it is set.
-                Container {
-                    horizontalAlignment: Alignment.Fill
-                    spaceQuota: dash.roomy ? 2 : 0
-                    preferredWidth: 0 // side by side: shared 3 to 2, whatever they hold
-                    leftPadding: Units.du(1); rightPadding: Units.du(1)
-                    GroupedSection {
-                        objectName: "quickSettings"
-                        visible: dash.machine !== null
-                        title: qsTr("Quick settings")
-                        QuickSwitch { key: "same_folders"; iconName: "folder"; iconColor: Figures.disk; title: qsTr("Same folders as Linux") }
-                        QuickSwitch { key: "links_in_linux"; iconName: "link"; iconColor: "#06B6D4"; title: qsTr("Open links in Linux") }
-                        QuickSwitch { key: "microphone"; iconName: "mic"; iconColor: "#E5484D"; title: qsTr("Microphone") }
-                        QuickSwitch { key: "pause_idle"; iconName: "pause"; iconColor: Figures.linux; title: qsTr("Pause when idle") }
-                    }
-                }
+                topMargin: Units.du(1)
+            }
+        }
+    }
+    // Live: what it uses now, and over the last minutes; two by two.
+    component Graphs: Container {
+        objectName: "graphs"
+        visible: dash.on && dash.local
+        horizontalAlignment: Alignment.Fill
+        layout: GridLayout { columnCount: 2 }
+        Tile {
+            idx: 0; title: qsTr("Processor"); color: Figures.processor
+            value: dash.series.now && dash.cpus ? qsTr("%1 %").arg(Math.round(dash.series.now.cores / dash.cpus * 100)) : "–"
+            detail: dash.cpus ? qsTr("of %1 cores").arg(dash.cpus) : ""
+            values: dash.series.cpu; maximum: dash.cpus
+        }
+        Tile {
+            idx: 1; title: qsTr("Memory"); color: Figures.memory
+            value: dash.series.now && dash.series.now.memory !== undefined ? Region.formatSize(dash.series.now.memory) : "–"
+            detail: !dash.series.now ? "" : dash.series.now.ownMemory && dash.memoryTotal ? qsTr("of %1").arg(Region.formatSize(dash.memoryTotal))
+                                                               : qsTr("held for it by Linux")
+            values: dash.series.memory; maximum: dash.series.now && dash.series.now.ownMemory ? dash.memoryTotal : 0
+        }
+        Tile {
+            idx: 2; title: qsTr("Disk"); color: Figures.disk
+            value: dash.series.now ? Figures.rate(dash.series.now.read + dash.series.now.written) : "–"
+            detail: dash.usage.diskTotal ? qsTr("%1 of %2 used").arg(Region.formatSize(dash.usage.disk * 1048576)).arg(Region.formatSize(dash.usage.diskTotal * 1048576)) : ""
+            values: dash.series.disk
+        }
+        Tile {
+            idx: 3; title: qsTr("Network"); color: Figures.network
+            value: dash.series.now ? Figures.rate(dash.series.now.received) : "–"
+            detail: dash.series.now ? qsTr("down · %1 up").arg(Figures.rate(dash.series.now.sent)) : ""
+            values: dash.series.network
+        }
+    }
+    component Tile: GraphTile { // (3 du between two, none at the edges)
+        property int idx
+        readonly property int col: idx % 2
+        leftMargin: Units.du(1.5) * col; rightMargin: Units.du(1.5) * (1 - col)
+        bottomMargin: Units.du(3)
+    }
+    component OpenNow: GroupedSection {
+        objectName: "openNow"
+        visible: dash.live !== null && dash.live.open.length > 0
+        title: qsTr("Open now")
+        QQ.Repeater {
+            model: dash.live ? dash.live.open : []
+            ListRow {
+                required property var modelData
+                imageSource: modelData.icon !== "" ? "file://" + modelData.icon : ""
+                iconName: modelData.icon !== "" ? "" : "layout-grid"
+                title: modelData.name
+                onClicked: Lsw.openApp(dash.name, modelData.id)
+            }
+        }
+    }
+    // A phone's main buttons (and Details'): the main one filled with its icon, the others by name.
+    component MainButtons: Container {
+        objectName: "mainButtons"
+        horizontalAlignment: Alignment.Fill
+        layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+        QQ.Repeater {
+            model: dash.mainActions
+            Button {
+                required property var modelData
+                required property int index
+                text: modelData.title
+                iconName: index === 0 ? modelData.icon : ""
+                appearance: index === 0 ? ControlAppearance.Primary : ControlAppearance.Default
+                enabled: modelData.enabled
+                spaceQuota: 1; preferredWidth: 0
+                leftMargin: index === 0 ? 0 : Units.du(2)
+                onClicked: modelData.triggered()
             }
         }
     }
 
-    component Tile: GraphTile {
-        leftMargin: Units.du(1); rightMargin: Units.du(1); bottomMargin: Units.du(2)
+    // Its apps, as a phone's launcher: its search bar, Recent, then all of them A–Z.
+    component Launcher: Container {
+        id: la
+        objectName: "launcher"
+        property bool scrolls: false // (wide: the apps scroll inside, under the search bar)
+        visible: dash.apps().length > 0
+        horizontalAlignment: Alignment.Fill
+        cornerRadius: Units.du(5)
+        CardFill { radius: Units.du(5) }
+        topPadding: Units.du(2); leftPadding: Units.du(2); rightPadding: Units.du(2); bottomPadding: Units.du(2)
+        SearchBar {
+            id: bar
+            objectName: "machineAppSearch"
+            hintText: qsTr("Search %1's apps").arg(dash.machine ? dash.machine.label : dash.name)
+            text: dash.query // (one search for both forms: it stays across a resize)
+            onTextChanged: dash.query = text
+            BarButton {
+                id: filterButton
+                objectName: "machineAppFilter"
+                iconName: "list-filter"
+                accessibleName: qsTr("Show")
+                verticalAlignment: Alignment.Center
+                onClicked: dash.contextMenu.show(dash.filterSet, undefined, filterButton)
+            }
+        }
+        ScrollView {
+            visible: la.scrolls
+            horizontalAlignment: Alignment.Fill
+            spaceQuota: 1
+            LauncherApps {}
+        }
+        LauncherApps { visible: !la.scrolls }
     }
-    component QuickSwitch: ListRow {
-        property string key
-        visible: dash.shown(key)
-        accessory: ListRow.Toggle
-        checked: dash.switches[key] === true && !dash.locked(key)
-        enabled: !dash.locked(key)
-        subtitle: dash.locked(key) ? qsTr("Off while isolated from Linux") : ""
-        onToggled: (on) => dash.setSwitch(key, on)
+    component LauncherApps: Container {
+        id: lap
+        // As many as fit with their names whole (a name is two lines at most).
+        readonly property int columns: Math.max(3, Math.floor(width / Units.du(24)))
+        readonly property var recent: dash.query.trim() !== "" || dash.onlyPinned ? []
+            : dash.apps().filter(a => a.used > 0).sort((a, b) => b.used - a.used).slice(0, columns)
+        horizontalAlignment: Alignment.Fill
+        topPadding: Units.du(1); leftPadding: Units.du(2); rightPadding: Units.du(2)
+        Header { visible: lap.recent.length > 0; title: qsTr("Recent"); leftPadding: 0; rightPadding: 0 }
+        Container {
+            visible: lap.recent.length > 0
+            horizontalAlignment: Alignment.Fill
+            layout: GridLayout { columnCount: lap.columns }
+            QQ.Repeater {
+                model: lap.recent
+                AppTile { required property var modelData; app: modelData; onClicked: Lsw.openApp(dash.name, modelData.id) }
+            }
+        }
+        Divider { visible: lap.recent.length > 0; topMargin: Units.du(2) }
+        Header {
+            leftPadding: 0; rightPadding: 0
+            title: dash.query.trim() !== "" ? qsTr("Found") : dash.onlyPinned ? qsTr("In the app grid") : qsTr("All apps")
+            Label { text: String(dash.shownApps().length); textStyle: TextStyle.Small; color: Theme.textSecondary; verticalAlignment: Alignment.Center }
+        }
+        Container {
+            objectName: "machineApps"
+            horizontalAlignment: Alignment.Fill
+            layout: GridLayout { columnCount: lap.columns }
+            QQ.Repeater {
+                model: dash.shownApps()
+                AppTile { required property var modelData; app: modelData; onClicked: Lsw.openApp(dash.name, modelData.id) }
+            }
+        }
+        Label {
+            objectName: "noMachineApps"
+            visible: dash.shownApps().length === 0
+            text: dash.query.trim() !== "" ? qsTr("No app called “%1”").arg(dash.query.trim()) : qsTr("None in the app grid yet")
+            color: Theme.textSecondary
+            horizontalAlignment: Alignment.Center
+            topMargin: Units.du(4); bottomMargin: Units.du(4)
+        }
     }
 
+    // Details: everything about it, from its card (a popup page; a sheet on a phone).
+    QQ.Component {
+        id: detailsPage
+        Page {
+            objectName: "machineDetails"
+            titleBar: TitleBar { title: dash.machine ? dash.machine.label : dash.name }
+            ScrollView {
+                horizontalAlignment: Alignment.Fill
+                spaceQuota: 1
+                Container {
+                    horizontalAlignment: Alignment.Fill
+                    leftPadding: Units.du(3); rightPadding: Units.du(3); topPadding: Units.du(2); bottomPadding: Units.du(6)
+                    StateCard {}
+                    MainButtons { topMargin: Units.du(3) }
+                    Graphs { topMargin: Units.du(3) }
+                    OpenNow {}
+                }
+            }
+        }
+    }
     Alert {
         id: stopAlert
         title: qsTr("Shut down %1?").arg(dash.machine ? dash.machine.label : dash.name)
@@ -349,9 +503,8 @@ Page {
         Page {
             id: msp
             objectName: "machineSettingsPage"
+            readonly property var facts: dash.live ? dash.live.facts : ({})
             titleBar: TitleBar { title: qsTr("Settings"); subtitle: dash.machine ? dash.machine.label : "" }
-            property ActionItem doneAction: ActionItem { title: qsTr("Done"); icon: "check"; placement: ActionBarPlacement.Signature; onTriggered: popup.close() }
-            actions: [dash.removeAction, doneAction]
             ScrollView {
                 horizontalAlignment: Alignment.Fill
                 spaceQuota: 1
@@ -390,78 +543,19 @@ Page {
                             iconName: "zap"; iconColor: Figures.processor
                             title: qsTr("Processor cores"); value: dash.machine ? String(dash.machine.limits.cpus) : ""
                         }
-                    }
-                    GroupedSection {
-                        objectName: "displayAndInput"
-                        title: qsTr("Display and input")
-                        footer: qsTr("Windows follows this desktop: change them in its settings.")
-                        ListRow { iconName: "monitor"; iconColor: Figures.network; title: qsTr("Scale"); value: qsTr("As each screen") }
-                        ListRow { iconName: "keyboard"; iconColor: Figures.linux; title: qsTr("Keyboard layout"); value: qsTr("As this desktop's") }
-                    }
-                    GroupedSection {
-                        title: qsTr("More")
-                        objectName: "machineSettingsRows"
                         ListRow {
-                            iconName: "chart-area"; iconColor: Figures.processor; title: qsTr("Resources"); value: dash.sizeText()
-                            accessory: ListRow.Chevron; onClicked: msp.navigationPane.push(resourcesPage.createObject(null))
-                        }
-                        ListRow {
-                            iconName: "folder-open"; iconColor: Figures.disk; title: qsTr("Sharing"); accessory: ListRow.Chevron
-                            onClicked: msp.navigationPane.push(switchesPage.createObject(null, { page: "sharing", title: qsTr("Sharing") }))
-                        }
-                        ListRow {
-                            iconName: "usb"; iconColor: Figures.network; title: qsTr("Devices"); accessory: ListRow.Chevron
-                            onClicked: msp.navigationPane.push(switchesPage.createObject(null, { page: "devices", title: qsTr("Devices") }))
-                        }
-                        ListRow {
-                            iconName: "sliders-horizontal"; iconColor: Figures.linux; title: qsTr("Behaviour"); accessory: ListRow.Chevron
-                            onClicked: msp.navigationPane.push(switchesPage.createObject(null, { page: "behaviour", title: qsTr("Behaviour") }))
-                        }
-                        ListRow {
-                            iconName: "info"; iconColor: Figures.linux; title: qsTr("About"); accessory: ListRow.Chevron
-                            onClicked: msp.navigationPane.push(aboutPage.createObject(null))
+                            visible: dash.usage.diskTotal !== undefined
+                            iconName: "hard-drive"; iconColor: Figures.disk
+                            title: qsTr("Disk")
+                            value: dash.usage.diskTotal ? qsTr("%1 of %2 used").arg(Region.formatSize(dash.usage.disk * 1048576)).arg(Region.formatSize(dash.usage.diskTotal * 1048576)) : ""
                         }
                     }
-                }
-            }
-        }
-    }
-
-    QQ.Component {
-        id: switchesPage
-        Page {
-            id: sp
-            property string page
-            property string title
-            titleBar: TitleBar { title: sp.title; subtitle: dash.machine ? dash.machine.label : "" }
-            ScrollView {
-                horizontalAlignment: Alignment.Fill
-                spaceQuota: 1
-                Container {
-                    horizontalAlignment: Alignment.Fill
-                    leftPadding: Units.du(3); rightPadding: Units.du(3); bottomPadding: Units.du(20)
-                    GroupedSection {
-                        footer: sp.page === "sharing" ? qsTr("Changes take effect the next time Windows connects.") : ""
-                        QQ.Repeater {
-                            model: dash.pages[sp.page] || []
-                            ListRow {
-                                required property var modelData
-                                visible: dash.shown(modelData[0])
-                                title: modelData[1]
-                                subtitle: dash.locked(modelData[0]) ? qsTr("Off while isolated from Linux") : modelData[2]
-                                subtitleWraps: true
-                                accessory: ListRow.Toggle
-                                checked: dash.switches[modelData[0]] === true && !dash.locked(modelData[0])
-                                enabled: !dash.locked(modelData[0])
-                                onToggled: (on) => dash.setSwitch(modelData[0], on)
-                            }
-                        }
-                    }
-                    GroupedSection {
-                        visible: sp.page === "sharing"
-                        title: qsTr("Folders")
+                    SwitchSection {
+                        objectName: "sharing"
+                        page: "sharing"; title: qsTr("Sharing")
+                        footer: qsTr("Changes take effect the next time Windows connects.")
                         ListRow {
-                            iconName: "folder"; iconColor: Figures.disk
+                            iconName: "folder-open"; iconColor: Figures.disk
                             title: qsTr("Home folder"); subtitle: qsTr("All of it, as a drive in Windows")
                             accessory: ListRow.Toggle
                             checked: dash.switches.share_home === true && !dash.switches.isolated
@@ -478,7 +572,60 @@ Page {
                             }
                         }
                     }
+                    SwitchSection { objectName: "devices"; page: "devices"; title: qsTr("Devices") }
+                    SwitchSection { objectName: "behaviour"; page: "behaviour"; title: qsTr("Behaviour") }
+                    GroupedSection {
+                        objectName: "displayAndInput"
+                        title: qsTr("Display and input")
+                        footer: qsTr("Windows follows this desktop: change them in its settings.")
+                        ListRow { iconName: "monitor"; iconColor: Figures.network; title: qsTr("Scale"); value: qsTr("As each screen") }
+                        ListRow { iconName: "keyboard"; iconColor: Figures.linux; title: qsTr("Keyboard layout"); value: qsTr("As this desktop's") }
+                    }
+                    GroupedSection {
+                        objectName: "about"
+                        title: qsTr("About")
+                        footer: msp.facts.edition ? "" : qsTr("Windows says what it is once it has connected.")
+                        ListRow { title: qsTr("Windows"); value: msp.facts.edition || "–" }
+                        ListRow { title: qsTr("Version"); value: msp.facts.version ? msp.facts.version + (msp.facts.build ? " (" + msp.facts.build + ")" : "") : "–" }
+                        ListRow { title: qsTr("Activated"); value: msp.facts.activated === true ? qsTr("Yes") : msp.facts.activated === false ? qsTr("No") : "–" }
+                        ListRow { title: qsTr("Name"); value: dash.name }
+                        ListRow { title: qsTr("Kind"); value: dash.machine ? dash.machine.kind : "" }
+                        ListRow {
+                            iconName: "chart-area"; iconColor: Figures.processor; title: qsTr("Resources"); value: dash.sizeText()
+                            accessory: ListRow.Chevron; onClicked: msp.navigationPane.push(resourcesPage.createObject(null))
+                        }
+                    }
+                    Button { // the end of its settings: what can't be undone, apart
+                        objectName: "removeMachine"
+                        text: qsTr("Remove %1…").arg(dash.machine ? dash.machine.label : dash.name)
+                        iconName: "trash-2"
+                        appearance: ControlAppearance.Destructive
+                        horizontalAlignment: Alignment.Center
+                        topMargin: Units.du(4)
+                        onClicked: removeAlert.show()
+                    }
                 }
+            }
+        }
+    }
+
+    // A section of switches: those of `page` that apply here, then what else it holds.
+    component SwitchSection: GroupedSection {
+        id: section
+        property string page
+        QQ.Repeater {
+            model: dash.pages[section.page] || []
+            ListRow {
+                required property var modelData
+                visible: dash.shown(modelData[0])
+                iconName: modelData[3]; iconColor: modelData[4]
+                title: modelData[1]
+                subtitle: dash.locked(modelData[0]) ? qsTr("Off while isolated from Linux") : modelData[2]
+                subtitleWraps: true
+                accessory: ListRow.Toggle
+                checked: dash.switches[modelData[0]] === true && !dash.locked(modelData[0])
+                enabled: !dash.locked(modelData[0])
+                onToggled: (on) => dash.setSwitch(modelData[0], on)
             }
         }
     }
@@ -529,35 +676,6 @@ Page {
                                 value: Region.formatSize(modelData[1] * 1048576)
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-
-    QQ.Component {
-        id: aboutPage
-        Page {
-            id: abp
-            readonly property var facts: dash.live ? dash.live.facts : ({})
-            titleBar: TitleBar { title: qsTr("About"); subtitle: dash.machine ? dash.machine.label : "" }
-            ScrollView {
-                horizontalAlignment: Alignment.Fill
-                spaceQuota: 1
-                Container {
-                    horizontalAlignment: Alignment.Fill
-                    leftPadding: Units.du(3); rightPadding: Units.du(3); bottomPadding: Units.du(20)
-                    GroupedSection {
-                        title: qsTr("Windows")
-                        footer: abp.facts.edition ? "" : qsTr("Windows says what it is once it has connected.")
-                        ListRow { title: qsTr("Edition"); value: abp.facts.edition || "–" }
-                        ListRow { title: qsTr("Version"); value: abp.facts.version ? abp.facts.version + (abp.facts.build ? " (" + abp.facts.build + ")" : "") : "–" }
-                        ListRow { title: qsTr("Activated"); value: abp.facts.activated === true ? qsTr("Yes") : abp.facts.activated === false ? qsTr("No") : "–" }
-                    }
-                    GroupedSection {
-                        title: qsTr("This machine")
-                        ListRow { title: qsTr("Name"); value: dash.name }
-                        ListRow { title: qsTr("Kind"); value: dash.machine ? dash.machine.kind : "" }
                     }
                 }
             }

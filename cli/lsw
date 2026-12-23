@@ -50,7 +50,7 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 BOOT_TIMEOUT = 180
 VERSION = "0.1.0"  # As in CMakeLists.txt.
 # lsw's own settings, with what they are until changed.
-PREFERENCES = {"look": "system", "material": "glass", "reduce_transparency": False, "increase_contrast": False,
+PREFERENCES = {"look": "system", "reduce_transparency": False, "increase_contrast": False,
                "new_apps": True, "idle_minutes": 10}
 
 
@@ -3492,7 +3492,8 @@ def cmd_ui(a):
                           "sizeEditable": bool(m.get("created") and m.get("resources") and not m.get("installing")),
                           "hostMemory": max(4, round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)), "hostCores": os.cpu_count() or 1,
                           "folders": [{"name": f["name"], "path": f["path"], "readOnly": bool(f.get("read_only"))} for f in m.get("folders", [])],
-                          "apps": [{"id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app)}
+                          "apps": [{"id": app["id"], "name": app["name"], "icon": app.get("icon") or "", "pinned": has_shortcut(name, app),
+                                    "used": app.get("last_used", 0)}  # (its launcher's Recent row)
                                    for app in m.get("apps", [])]}))
         return
     print(json.dumps(live_figures(name, m)))
@@ -3517,7 +3518,6 @@ def licence_files():
 ON_OFF = lambda v: {"on": True, "off": False}.get(v)
 SETTINGS = {"new_apps": lambda v: v == "on", "idle_minutes": lambda v: min(240, max(1, int(v))),
             "look": lambda v: v if v in ("system", "light", "dark") else None,
-            "material": lambda v: v if v in ("glass", "frosted", "solid") else None,
             "reduce_transparency": ON_OFF, "increase_contrast": ON_OFF}
 
 
@@ -3763,8 +3763,8 @@ def main(argv=None):
     s.add_argument("machine")
     s.set_defaults(func=cmd_idle_watch)
     s = sub.add_parser("setting", help="change a setting: default MACHINE, programs on|off, new_apps on|off, idle_minutes N, "
-                                         "look system|light|dark, material glass|frosted|solid, reduce_transparency on|off, increase_contrast on|off")
-    s.add_argument("key", choices=["default", "programs", "new_apps", "idle_minutes", "look", "material", "reduce_transparency", "increase_contrast"])
+                                         "look system|light|dark, reduce_transparency on|off, increase_contrast on|off")
+    s.add_argument("key", choices=["default", "programs", "new_apps", "idle_minutes", "look", "reduce_transparency", "increase_contrast"])
     s.add_argument("value")
     s.set_defaults(func=cmd_setting)
     s = sub.add_parser("default", help="make a machine the default")

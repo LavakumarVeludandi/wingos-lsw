@@ -110,6 +110,7 @@ Page {
     onVisibleChanged: if (visible) forceActiveFocus()
 
     objectName: "appsPage"
+    minimumWidth: Units.du(130) // its bar: the title, search wide enough to read, the window's buttons
     titleBar: TitleBar {
         title: qsTr("Apps")
         subtitle: page.several ? qsTr("%1 apps on %2 machines").arg(page.groups.length).arg(Lsw.machines.length)

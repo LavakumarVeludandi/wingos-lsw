@@ -116,7 +116,7 @@ Page {
         objectName: "thisComputer"
         visible: Figures.host !== null
         horizontalAlignment: Alignment.Fill
-        leftPadding: Units.du(3); rightPadding: Units.du(3); bottomPadding: Units.du(2)
+        leftPadding: Units.du(3); rightPadding: Units.du(3); bottomPadding: Units.du(3)
         layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
         GraphTile {
             objectName: "memoryTile"

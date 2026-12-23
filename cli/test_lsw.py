@@ -1205,18 +1205,18 @@ class Preferences(unittest.TestCase):
                 mock.patch.object(lsw, "opens_programs", return_value=False):
             lsw.save({"default": "a", "machines": {"a": {"kind": "docker"}, "b": {"kind": "docker"}}})
             for key, value in (("idle_minutes", "500"), ("new_apps", "off"), ("look", "dark"), ("default", "b"),
-                               ("material", "frosted"), ("reduce_transparency", "on")):
+                               ("reduce_transparency", "on")):
                 self.assertEqual(lsw.main(["setting", key, value]), 0)
             with mock.patch("sys.stderr", io.StringIO()):
                 self.assertNotEqual(lsw.main(["setting", "look", "purple"]), 0)
-                self.assertNotEqual(lsw.main(["setting", "material", "metal"]), 0)
                 self.assertNotEqual(lsw.main(["setting", "increase_contrast", "maybe"]), 0)
             out = io.StringIO()
             with contextlib.redirect_stdout(out), mock.patch.object(lsw, "desktop_wallpapers", return_value=["file:///a.jpg", "file:///b.jpg"]):
                 lsw.main(["ui", "settings"])
             got = json.loads(out.getvalue())
             self.assertEqual((got["idle_minutes"], got["new_apps"], got["look"], got["default"], got["programs"]), (240, False, "dark", "b", False))
-            self.assertEqual((got["material"], got["reduce_transparency"], got["increase_contrast"]), ("frosted", True, False))
+            self.assertEqual((got["reduce_transparency"], got["increase_contrast"]), (True, False))
+            self.assertNotIn("material", got)
             self.assertEqual(got["wallpapers"], ["file:///a.jpg", "file:///b.jpg"])
             self.assertEqual([m["name"] for m in got["machines"]], ["a", "b"])
 
@@ -1258,6 +1258,18 @@ class Preferences(unittest.TestCase):
             self.assertEqual(said["mine"]["limits"], {"memory": 6, "cpus": 4})
             self.assertFalse(said["theirs"]["sizeEditable"], "made elsewhere: changed where it was made")
             self.assertGreaterEqual(said["mine"]["hostMemory"], 4)
+
+    def test_machine_says_when_each_app_was_last_used(self):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lsw, "CONFIG", Path(d) / "machines.json"), \
+                mock.patch.object(lsw, "limits", return_value={}), mock.patch.object(lsw, "has_shortcut", return_value=False):
+            lsw.save({"default": "m", "machines": {"m": {"kind": "podman", "container": "c", "apps": [
+                {"id": "calc", "name": "Calculator", "last_used": 1700000000}, {"id": "paint", "name": "Paint"}]}}})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                lsw.main(["ui", "machine", "-m", "m"])
+            used = {a["id"]: a["used"] for a in json.loads(out.getvalue())["apps"]}
+            self.assertEqual(used, {"calc": 1700000000, "paint": 0}, "never opened: 0, not in Recent")
 
     def test_home_says_the_default_the_tools_and_the_favourites(self):
         import contextlib, io, tempfile

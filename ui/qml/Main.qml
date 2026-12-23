@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 import QtQuick.Window
+import QtCore
 import Strata
 
 // WingOS-LSW: the Windows apps first, the machines they run on second. In a wide window the sidebar
@@ -60,9 +61,19 @@ Window {
         anchors.fill: parent
         // Narrower than the sidebar's names and a page need side by side: one column (a phone's way).
         sidebarMinWidth: Units.du(64)
+        sidebarMaxWidth: Units.du(120)
+        // How wide its edge was dragged, kept for the next time.
+        sidebarPreferredWidth: layout.sidebarWidth
+        onSidebarPreferredWidthChanged: layout.sidebarWidth = sidebarPreferredWidth
+        Settings {
+            id: layout
+            location: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation) + "/lsw/ui.ini"
+            category: "window"
+            property real sidebarWidth: -1
+        }
         sidebar: Component {
             MachinesPage {
-                chosen: split.split ? split.chosen : ""
+                chosen: split.folded ? "" : split.chosen // (a phone's list chooses nothing: it opens)
                 onOpenMachine: (name) => split.openMachine(name)
                 onOpenApps: split.openApps()
                 onOpenPage: (which) => split.openPage(which)
@@ -125,7 +136,7 @@ Window {
         page.done.connect(() => settingsPopup.close())
     }
     // The app's style (Settings › Style, which changes it at once): dark or light as the desktop or
-    // always one, its material, legibility; and the desktop's pictures, for the window to be layered over.
+    // always one, legibility; and the desktop's pictures, for the window to be layered over.
     function applyStyle(saved) {
         if (saved.look === "light")
             Theme.style = Theme.Bright
@@ -133,7 +144,6 @@ Window {
             Theme.style = Theme.Dark
         else
             Theme.followDesktop()
-        Theme.material = ({ glass: Material.Glass, frosted: Material.Frosted, solid: Material.Plain })[saved.material] ?? Material.Glass
         Theme.reduceTransparency = saved.reduce_transparency === true
         Theme.increaseContrast = saved.increase_contrast === true
         window.wallpapers = saved.wallpapers || ["", ""]
