@@ -43,6 +43,13 @@ qt_add_qml_module(lsw-ui
 )
 target_include_directories(lsw-ui PRIVATE src)  # (for the generated QML registrations)
 target_link_libraries(lsw-ui PRIVATE Qt6::Quick Qt6::Network Strata::Strata)
+option(LSW_UI_TOUR "The screenshot tour (developers only; ui/src/tour.cpp)" OFF)
+if(LSW_UI_TOUR)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    target_sources(lsw-ui PRIVATE src/tour.cpp)
+    target_compile_definitions(lsw-ui PRIVATE LSW_UI_TOUR)
+    target_link_libraries(lsw-ui PRIVATE Qt6::Test)
+endif()
 # Installed, it finds a Strata that is not in the system's folders (the rpm's own copy).
 set_target_properties(lsw-ui PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
 

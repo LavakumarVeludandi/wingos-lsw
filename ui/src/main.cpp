@@ -64,6 +64,10 @@ QStringList asked(const QStringList &all)
 
 } // namespace
 
+#ifdef LSW_UI_TOUR
+void startTour(QQmlApplicationEngine &engine);
+#endif
+
 int main(int argc, char *argv[])
 {
     QGuiApplication app(argc, argv);
@@ -107,6 +111,9 @@ int main(int argc, char *argv[])
     engine.addImportPath(QStringLiteral(STRATA_QML_IMPORT_DIR));
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     engine.loadFromModule("WingOS.Lsw", "Main");
+#ifdef LSW_UI_TOUR
+    startTour(engine);
+#endif
     if (smoke) {
         QTimer::singleShot(1500, &app, [] {
             std::printf("smoke: %s (%d problems)\n", g_problems ? "FAILED" : "ok", g_problems);
