@@ -375,6 +375,7 @@ Page {
         id: la
         objectName: "launcher"
         property bool scrolls: false // (wide: the apps scroll inside, under the search bar)
+        readonly property bool current: scrolls === dash.twoPanes // (this form's launcher, not the other's)
         visible: dash.apps().length > 0
         horizontalAlignment: Alignment.Fill
         cornerRadius: Units.du(5)
@@ -399,15 +400,18 @@ Page {
             visible: la.scrolls
             horizontalAlignment: Alignment.Fill
             spaceQuota: 1
-            LauncherApps {}
+            LauncherApps { inUse: la.current && la.scrolls }
         }
-        LauncherApps { visible: !la.scrolls }
+        LauncherApps { visible: !la.scrolls; inUse: la.current && !la.scrolls }
     }
     component LauncherApps: Container {
         id: lap
+        // Its tiles are made for the form in use only (hundreds each), and kept while the page is
+        // hidden: made again at each showing, a machine's page took a tenth of a second to open.
+        property bool inUse: false
         // As many as fit with their names whole (a name is two lines at most).
         readonly property int columns: Math.max(3, Math.floor(width / Units.du(24)))
-        readonly property var recent: !visible || dash.query.trim() !== "" || dash.onlyPinned ? []
+        readonly property var recent: !inUse || dash.query.trim() !== "" || dash.onlyPinned ? []
             : dash.apps().filter(a => a.used > 0).sort((a, b) => b.used - a.used).slice(0, columns)
         horizontalAlignment: Alignment.Fill
         topPadding: Units.du(1); leftPadding: Units.du(2); rightPadding: Units.du(2)
@@ -432,7 +436,7 @@ Page {
             horizontalAlignment: Alignment.Fill
             layout: GridLayout { columnCount: lap.columns }
             QQ.Repeater {
-                model: lap.visible ? dash.appsShown : [] // (the grid shown, not the other form's: hundreds of tiles each)
+                model: lap.inUse ? dash.appsShown : []
                 AppTile { required property var modelData; app: modelData; onClicked: Lsw.openApp(dash.name, modelData.id) }
             }
         }

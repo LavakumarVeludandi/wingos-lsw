@@ -30,19 +30,61 @@ Window {
 
         property string chosen: ""
 
+        // Apps and each machine's page are built once and kept: going back to one shows it at once, as it
+        // was (a machine's is read again behind it). A machine removed, its page goes.
+        property var built: ({})
+        keptPages: Object.values(built)
+        function keep(key, page) {
+            const b = Object.assign({}, built)
+            b[key] = page
+            built = b
+            return page
+        }
+        function forget(key) {
+            const b = Object.assign({}, built)
+            delete b[key]
+            built = b
+        }
+        function wire(name, page) {
+            page.removed.connect(() => { split.forget("m:" + name); split.openApps() })
+            return keep("m:" + name, page)
+        }
+        function machinePage(name) {
+            return built["m:" + name] || wire(name, dashboard.createObject(null, { name: name }))
+        }
         function openMachine(name) {
             chosen = name
-            const page = dashboard.createObject(null, { name: name })
-            page.removed.connect(() => split.openApps())
+            const page = machinePage(name)
             show(page)
+            page.load()
             return page
         }
         function openApps() {
             chosen = "apps"
-            const page = apps.createObject(null)
-            page.showMachine.connect(name => split.openMachine(name))
-            page.addWindows.connect(() => split.openPage("setup"))
+            let page = built.apps
+            if (!page) {
+                page = keep("apps", apps.createObject(null))
+                page.showMachine.connect(name => split.openMachine(name))
+                page.addWindows.connect(() => split.openPage("setup"))
+            }
             show(page)
+        }
+        // After the first page shows: the machines' pages, one at a time in the background, so opening
+        // one never waits for it to be built.
+        property bool building: false
+        function buildAhead() {
+            if (building)
+                return
+            for (const m of Lsw.machines) {
+                if (built["m:" + m.name])
+                    continue
+                building = true
+                const inc = dashboard.incubateObject(null, { name: m.name }, Qt.Asynchronous)
+                const done = () => { split.building = false; if (!built["m:" + m.name]) wire(m.name, inc.object); else inc.object.destroy(); Qt.callLater(split.buildAhead) }
+                if (inc.status === Component.Ready) done()
+                else inc.onStatusChanged = (status) => { if (status === Component.Ready) done(); else if (status === Component.Error) split.building = false }
+                return
+            }
         }
         // A page of the sidebar's own: Add Windows.
         function openPage(which) {
@@ -153,7 +195,7 @@ Window {
 
     Connections {
         target: Lsw
-        function onHomeChanged() { split.opening() }
+        function onHomeChanged() { split.opening(); Qt.callLater(split.buildAhead) }
         function onFailed(message) { toast.show(message) }
     }
     Binding {

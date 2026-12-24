@@ -15,7 +15,10 @@
 namespace
 {
 constexpr double slowAfter = 20;
-constexpr double titleBar = 40;
+constexpr double titleBar = 64; // as lsw-ui's title bar: 40 px buttons with 12 px around them
+constexpr double windowButton = 40;
+constexpr double barMargin = 12;
+constexpr double buttonGap = 8;
 constexpr double ringSize = 112;
 // The closing sequence: the ring closes, then the loader fades out as the
 // app fades in.
@@ -170,9 +173,9 @@ double LoadingView::appOpacity() const
 QRectF LoadingView::buttonRect(Hit which, const QSizeF &size) const
 {
     switch (which) {
-    case Hit::Minimise: return QRectF(size.width() - 138, 0, 46, titleBar);
-    case Hit::Maximise: return QRectF(size.width() - 92, 0, 46, titleBar);
-    case Hit::Close: return QRectF(size.width() - 46, 0, 46, titleBar);
+    case Hit::Close: return QRectF(size.width() - barMargin - windowButton, barMargin, windowButton, windowButton);
+    case Hit::Maximise: return QRectF(size.width() - barMargin - 2 * windowButton - buttonGap, barMargin, windowButton, windowButton);
+    case Hit::Minimise: return QRectF(size.width() - barMargin - 3 * windowButton - 2 * buttonGap, barMargin, windowButton, windowButton);
     default: return {};
     }
 }
@@ -229,51 +232,50 @@ LoadingView::Layout LoadingView::layout(const QSizeF &size) const
 
 void LoadingView::paintTitleBar(QPainter &p, const QSizeF &size) const
 {
+    // As lsw-ui's title bar: no band or line, the app's icon and name, the machine, round buttons.
     const QColor ink = m_style.ink;
-    p.fillRect(QRectF(0, 0, size.width(), titleBar), withAlpha(ink, 0.04));
-    p.fillRect(QRectF(0, titleBar - 1, size.width(), 1), withAlpha(ink, 0.06));
-    double x = 14;
+    double x = barMargin + 4;
     if (!m_icon.isNull()) {
-        m_icon.paint(&p, QRect(int(x), 11, 18, 18));
-        x += 18 + 10;
+        m_icon.paint(&p, QRect(int(x), int((titleBar - 24) / 2), 24, 24));
+        x += 24 + 12;
     }
-    const QFont name = font(13, QFont::DemiBold);
+    const QFont name = font(17, QFont::DemiBold);
     p.setFont(name);
     p.setPen(ink);
-    const double room = size.width() - 138 - x - 120;
+    const double room = buttonRect(Hit::Minimise, size).left() - x - 120;
     const QString shown = QFontMetricsF(name).elidedText(m_app, Qt::ElideRight, std::max(40.0, room));
     const double nameWidth = QFontMetricsF(name).horizontalAdvance(shown);
     p.drawText(QRectF(x, 0, nameWidth + 2, titleBar), Qt::AlignVCenter | Qt::AlignLeft, shown);
     x += nameWidth + 10;
 
     // Which machine the app comes from.
-    const QFont chipFont = font(11, QFont::DemiBold);
-    const double w = QFontMetricsF(chipFont).horizontalAdvance(machineName) + 18;
-    const QRectF chip(x, 10, w, 20);
-    p.setPen(Qt::NoPen);
-    p.setBrush(withAlpha(m_style.accent, m_style.dark ? 0.22 : 0.14));
-    p.drawRoundedRect(chip, 10, 10);
-    p.setFont(chipFont);
-    p.setPen(m_style.dark ? m_style.accent.lighter(150) : m_style.accent.darker(130));
-    p.drawText(chip, Qt::AlignCenter, machineName);
+    // Which machine the app comes from: in the secondary colour, as a subtitle.
+    const QFont machineFont = font(14);
+    p.setFont(machineFont);
+    p.setPen(withAlpha(ink, 0.6));
+    p.drawText(QRectF(x, 0, std::max(0.0, buttonRect(Hit::Minimise, size).left() - x - 8), titleBar), Qt::AlignVCenter | Qt::AlignLeft,
+               QFontMetricsF(machineFont).elidedText(machineName, Qt::ElideRight, std::max(0.0, buttonRect(Hit::Minimise, size).left() - x - 8)));
 
     for (Hit b : {Hit::Minimise, Hit::Maximise, Hit::Close}) {
+        // Round, as lsw-ui's: a faint circle under the pointer, red for close; Lucide's strokes.
         const QRectF r = buttonRect(b, size);
         if (m_hover == b) {
-            p.fillRect(r, b == Hit::Close ? QColor(0xe0, 0x1b, 0x24) : withAlpha(ink, 0.08));
+            p.setPen(Qt::NoPen);
+            p.setBrush(b == Hit::Close ? QColor(0xc6, 0x28, 0x28) : withAlpha(ink, 0.08));
+            p.drawEllipse(r);
         }
         const QColor glyph = m_hover == Hit::Close && b == Hit::Close ? QColor(Qt::white) : ink;
         p.save();
-        p.translate(r.center().x() - 5, r.center().y() - 5);
+        p.translate(r.center().x() - 8, r.center().y() - 8); // a 16 px glyph (Lucide's 24 at 2/3)
         p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(glyph, 1.2, Qt::SolidLine, Qt::RoundCap));
+        p.setPen(QPen(glyph, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         if (b == Hit::Minimise) {
-            p.drawLine(QPointF(0.5, 5), QPointF(9.5, 5));
+            p.drawLine(QPointF(2.7, 8), QPointF(13.3, 8));
         } else if (b == Hit::Maximise) {
-            p.drawRoundedRect(QRectF(0.5, 0.5, 9, 9), 1.5, 1.5);
+            p.drawRoundedRect(QRectF(2, 2, 12, 12), 1.5, 1.5);
         } else {
-            p.drawLine(QPointF(0.5, 0.5), QPointF(9.5, 9.5));
-            p.drawLine(QPointF(9.5, 0.5), QPointF(0.5, 9.5));
+            p.drawLine(QPointF(3.3, 3.3), QPointF(12.7, 12.7));
+            p.drawLine(QPointF(12.7, 3.3), QPointF(3.3, 12.7));
         }
         p.restore();
     }

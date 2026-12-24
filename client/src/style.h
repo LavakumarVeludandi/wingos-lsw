@@ -2,10 +2,10 @@
 
 #include <QColor>
 
-// The desktop's look, read once from the XDG desktop portal's Settings
-// (works on GNOME, KDE and any desktop with a portal): light or dark, the
-// accent colour, high contrast and reduced motion. Without a portal it falls
-// back to a light look with the default accent.
+// The look of the loading window: lsw-ui's own colours (Strata's palette and
+// accent), light or dark, high contrast and reduced motion as the desktop's
+// portal Settings say (GNOME, KDE, any desktop with a portal). Without a
+// portal it is light.
 struct Style {
     bool dark = false;
     bool contrast = false;
