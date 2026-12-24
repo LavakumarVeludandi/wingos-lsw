@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        68%{?dist}
+Release:        69%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later AND Apache-2.0%{?strata_prefix: AND OFL-1.1 AND ISC}
 URL:            https://github.com/LavakumarVeludandi/wingos-lsw
@@ -101,6 +101,13 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Thu Dec 24 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-69
+- System look follows the desktop's dark style (the portal's color-scheme)
+- Pages kept and shown at once; a machine's app grid no longer rebuilt at each showing
+- A taller title bar, the menu button in line, a band when scrolled under; one menu
+- The window's shadow drawn directly; smoother maximise and restore
+- The loading window in lsw-ui's look
+
 * Thu Dec 24 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-68
 - The old GTK app removed: programs open in lsw-ui's Open in Windows page
 - Escape closes menus and popups; pages opened in a popup keep Close
