@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        69%{?dist}
+Release:        70%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later AND Apache-2.0%{?strata_prefix: AND OFL-1.1 AND ISC}
 URL:            https://github.com/LavakumarVeludandi/wingos-lsw
@@ -101,6 +101,9 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Thu Dec 24 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-70
+- Fix: the app froze (an endless layout) on a machine page at some window sizes
+
 * Thu Dec 24 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-69
 - System look follows the desktop's dark style (the portal's color-scheme)
 - Pages kept and shown at once; a machine's app grid no longer rebuilt at each showing
