@@ -1,6 +1,6 @@
 Name:           wingos-lsw
 Version:        0.1.0
-Release:        71%{?dist}
+Release:        72%{?dist}
 Summary:        Windows apps as windows on a Linux Wayland desktop
 License:        GPL-3.0-or-later AND Apache-2.0%{?strata_prefix: AND OFL-1.1 AND ISC}
 URL:            https://github.com/LavakumarVeludandi/wingos-lsw
@@ -101,6 +101,9 @@ QT_QPA_PLATFORM=offscreen %ctest
 %{_datadir}/icons/hicolor/scalable/apps/org.wingos.lsw.App.svg
 
 %changelog
+* Thu Dec 24 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-72
+- Dragging the title bar moves the window: no phone pull-down menu at its top edge
+
 * Thu Dec 24 2026 veludandi <42834442+LavakumarVeludandi@users.noreply.github.com> - 0.1.0-71
 - The window has no shadow or grey haze around it: its edge is its edge
 
